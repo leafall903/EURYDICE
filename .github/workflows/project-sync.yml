@@ -1,0 +1,247 @@
+name: Project Board Sync
+
+on:
+  pull_request_target:
+    types: [closed]
+  issues:
+    types: [closed]
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    if: github.event_name == 'issues' || github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check PROJECT_SYNC_TOKEN
+        id: token
+        env:
+          PROJECT_SYNC_TOKEN: ${{ secrets.PROJECT_SYNC_TOKEN }}
+        run: |
+          if [ -z "$PROJECT_SYNC_TOKEN" ]; then
+            echo "::notice::PROJECT_SYNC_TOKEN is not configured; skipping Project #4 sync."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Sync EURYDICE Collaboration Board
+        if: steps.token.outputs.configured == 'true'
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.PROJECT_SYNC_TOKEN }}
+          script: |
+            const OWNER = "leafall903";
+            const PROJECT_NUMBER = 4;
+            const repoOwner = context.repo.owner;
+            const repoName = context.repo.repo;
+
+            // Never checks out PR code; operates strictly on GitHub event metadata.
+            const projectQuery = `
+              query($owner: String!, $number: Int!, $cursor: String) {
+                user(login: $owner) {
+                  projectV2(number: $number) {
+                    id
+                    fields(first: 50) {
+                      nodes {
+                        __typename
+                        ... on ProjectV2SingleSelectField {
+                          id
+                          name
+                          options { id name }
+                        }
+                        ... on ProjectV2Field {
+                          id
+                          name
+                        }
+                      }
+                    }
+                    items(first: 100, after: $cursor) {
+                      pageInfo { hasNextPage endCursor }
+                      nodes {
+                        id
+                        content {
+                          __typename
+                          ... on Issue {
+                            number
+                            state
+                          }
+                        }
+                        fieldValues(first: 20) {
+                          nodes {
+                            __typename
+                            ... on ProjectV2ItemFieldSingleSelectValue {
+                              name
+                              field { ... on ProjectV2FieldCommon { name } }
+                            }
+                            ... on ProjectV2ItemFieldTextValue {
+                              text
+                              field { ... on ProjectV2FieldCommon { name } }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            `;
+
+            const updateSelectMutation = `
+              mutation($projectId: ID!, $itemId: ID!, $fieldId: ID!, $optionId: String!) {
+                updateProjectV2ItemFieldValue(input: {
+                  projectId: $projectId
+                  itemId: $itemId
+                  fieldId: $fieldId
+                  value: { singleSelectOptionId: $optionId }
+                }) { projectV2Item { id } }
+              }
+            `;
+
+            let projectId = null;
+            let fields = new Map();
+            const items = [];
+            let cursor = null;
+
+            for (let page = 0; page < 5; page++) {
+              const res = await github.graphql(projectQuery, {
+                owner: OWNER,
+                number: PROJECT_NUMBER,
+                cursor,
+              });
+              const proj = res.user.projectV2;
+              projectId = proj.id;
+              if (page === 0) {
+                for (const f of proj.fields.nodes) {
+                  fields.set(f.name, f);
+                }
+              }
+              items.push(...proj.items.nodes);
+              if (!proj.items.pageInfo.hasNextPage) break;
+              cursor = proj.items.pageInfo.endCursor;
+            }
+
+            const statusField = fields.get("Status");
+            const gateField = fields.get("Verification Gate");
+            const optionId = (field, name) =>
+              field?.options?.find((o) => o.name === name)?.id;
+
+            const setSelect = async (itemId, field, value) => {
+              const oid = optionId(field, value);
+              if (!field || !oid) return;
+              await github.graphql(updateSelectMutation, {
+                projectId,
+                itemId,
+                fieldId: field.id,
+                optionId: oid,
+              });
+            };
+
+            const getText = (item, fieldName) => {
+              const v = item.fieldValues.nodes.find(
+                (n) =>
+                  n.__typename === "ProjectV2ItemFieldTextValue" &&
+                  n.field?.name === fieldName
+              );
+              return v?.text || "";
+            };
+
+            const getSelect = (item, fieldName) => {
+              const v = item.fieldValues.nodes.find(
+                (n) =>
+                  n.__typename === "ProjectV2ItemFieldSingleSelectValue" &&
+                  n.field?.name === fieldName
+              );
+              return v?.name || "";
+            };
+
+            const byIssue = new Map();
+            const byFid = new Map();
+            for (const item of items) {
+              if (item.content?.__typename !== "Issue") continue;
+              byIssue.set(item.content.number, item);
+              const fid = getText(item, "F-ID").trim();
+              if (fid) byFid.set(fid, item);
+            }
+
+            if (context.eventName === "pull_request_target") {
+              const pr = context.payload.pull_request;
+              const text = `${pr.title || ""}\n${pr.body || ""}`;
+              const matched = new Set();
+
+              const issueRe = /(?:Refs?|Fixes?|Closes?|Resolves?|Part of)\s+(?:leafall903\/EURYDICE)?#(\d+)/gi;
+              for (const m of text.matchAll(issueRe)) {
+                const num = Number(m[1]);
+                const item = byIssue.get(num);
+                if (item) matched.add(item);
+              }
+              const fidRe = /\b(F-[A-Z]\d{2})\b/g;
+              for (const m of text.matchAll(fidRe)) {
+                const item = byFid.get(m[1]);
+                if (item) matched.add(item);
+              }
+
+              for (const item of matched) {
+                if (item.content.state !== "OPEN") continue;
+                const num = item.content.number;
+                await setSelect(item.id, statusField, "REVIEW");
+                await setSelect(item.id, gateField, "Code Merged - Awaiting Live 104319");
+                await github.rest.issues.addLabels({
+                  owner: repoOwner,
+                  repo: repoName,
+                  issue_number: num,
+                  labels: ["evidence/live-pending"],
+                });
+                await github.rest.issues.createComment({
+                  owner: repoOwner,
+                  repo: repoName,
+                  issue_number: num,
+                  body: `Merged in #${pr.number}. Moved to \`REVIEW\` (\`evidence/live-pending\`) pending live verification.`,
+                });
+                core.info(`Advanced #${num} to REVIEW from PR #${pr.number}`);
+              }
+            } else if (context.eventName === "issues") {
+              const num = context.payload.issue.number;
+              const item = byIssue.get(num);
+              if (!item) {
+                core.info(`Issue #${num} is not on Project #${PROJECT_NUMBER}; skipping.`);
+                return;
+              }
+              await setSelect(item.id, statusField, "DONE");
+              await setSelect(item.id, gateField, "Live Accepted");
+              try {
+                await github.rest.issues.removeLabel({
+                  owner: repoOwner,
+                  repo: repoName,
+                  issue_number: num,
+                  name: "evidence/live-pending",
+                });
+              } catch (err) {
+                if (err.status !== 404) throw err;
+              }
+
+              const doneFids = new Set();
+              for (const [fid, it] of byFid.entries()) {
+                if (it.content.number === num || getSelect(it, "Status") === "DONE") {
+                  doneFids.add(fid);
+                }
+              }
+
+              for (const cand of items) {
+                if (cand.content?.__typename !== "Issue") continue;
+                if (getSelect(cand, "Status") !== "BLOCKED") continue;
+                const deps = [...new Set(getText(cand, "Dependencies").match(/\bF-[A-Z]\d{2}\b/g) || [])];
+                if (deps.length === 0) continue;
+                if (deps.every((d) => doneFids.has(d))) {
+                  await setSelect(cand.id, statusField, "READY");
+                  await github.rest.issues.createComment({
+                    owner: repoOwner,
+                    repo: repoName,
+                    issue_number: cand.content.number,
+                    body: `All prerequisite tasks (${deps.join(", ")}) are now \`DONE\`. Moved to \`READY\`.`,
+                  });
+                  core.info(`Unlocked #${cand.content.number} -> READY`);
+                }
+              }
+            }
