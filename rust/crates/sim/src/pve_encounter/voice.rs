@@ -1,11 +1,12 @@
 //! Build 104319 encounter cues and data-driven voice line timing table (48 kHz).
 
-use orpheus_core::parse_guid;
+use orpheus_core::{PVE_VOICE_REL, parse_guid};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     hash::{DefaultHasher, Hash, Hasher},
     io,
-    path::Path,
+    path::{Path, PathBuf},
     sync::OnceLock,
 };
 
@@ -52,6 +53,8 @@ struct RawBarrierLine {
 
 #[derive(Deserialize)]
 struct RawVoiceTable {
+    version: u32,
+    encounter_voice_set: String,
     narration: BTreeMap<String, Vec<(u16, u32)>>,
     defeat_lines: BTreeMap<String, Vec<DefeatLine>>,
     victory_lines: BTreeMap<String, (u16, u32)>,
@@ -92,125 +95,204 @@ struct EncounterVoiceTable {
     barrier_lines: Vec<BarrierLineBinding>,
 }
 
-static VOICE_TABLE: OnceLock<EncounterVoiceTable> = OnceLock::new();
+struct LoadedTable {
+    origin: PathBuf,
+    sha256: String,
+    table: EncounterVoiceTable,
+}
+
+// Active rooms retain static slices into this table. Never replace their data.
+static VOICE_TABLE: OnceLock<LoadedTable> = OnceLock::new();
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+
+fn at(path: &Path, error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+}
+
+fn guid(section: &str, text: &str) -> io::Result<u64> {
+    parse_guid(text).ok_or_else(|| invalid(format!("invalid GUID in {section}")))
+}
+
+fn by_guid<T>(section: &str, rows: BTreeMap<String, T>) -> io::Result<BTreeMap<u64, T>> {
+    let mut result = BTreeMap::new();
+    for (key, value) in rows {
+        if result.insert(guid(section, &key)?, value).is_some() {
+            return Err(invalid(format!("duplicate GUID in {section}")));
+        }
+    }
+    Ok(result)
+}
 
 fn parse_voice_table(raw_text: &str) -> io::Result<EncounterVoiceTable> {
-    let raw: RawVoiceTable = serde_json::from_str(raw_text).map_err(|e| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("pve_voice_174.json: {e}"),
-        )
-    })?;
-    let narration = raw
-        .narration
-        .into_iter()
-        .filter_map(|(k, v)| {
-            let code = u16::from_str_radix(k.trim_start_matches("0x"), 16).ok()?;
-            Some((STIMULUS | u64::from(code), v))
-        })
-        .collect();
-    let defeat_lines = raw
-        .defeat_lines
-        .into_iter()
-        .filter_map(|(k, v)| Some((parse_guid(&k)?, v)))
-        .collect();
-    let victory_lines = raw
-        .victory_lines
-        .into_iter()
-        .filter_map(|(k, v)| Some((parse_guid(&k)?, v)))
-        .collect();
-    let gate_lines = raw
-        .gate_lines
-        .into_iter()
-        .filter_map(|(k, g)| {
-            let stim = parse_guid(&k)?;
-            let by_attacker = g
-                .by_attacker
-                .into_iter()
-                .filter_map(|(hk, v)| Some((parse_guid(&hk)?, v)))
-                .collect();
-            Some((
-                stim,
-                GateLineBinding {
-                    default: g.default,
-                    by_attacker,
-                },
-            ))
-        })
-        .collect();
-    let body_voice_sets = raw
-        .body_voice_sets
-        .into_iter()
-        .filter_map(|(k, v)| {
-            Some((
-                parse_guid(&k)?,
-                BodyVoiceSetBinding {
-                    default_set: parse_guid(&v.default_set)?,
-                    theme_skin: parse_guid(&v.theme_skin)?,
-                    encounter_set: parse_guid(&v.encounter_set)?,
-                },
-            ))
-        })
-        .collect();
-    let body_intro_lines = raw
-        .body_intro_lines
-        .into_iter()
-        .filter_map(|(k, v)| Some((parse_guid(&k)?, v)))
-        .collect();
-    let barrier_lines = raw
-        .barrier_lines
-        .into_iter()
-        .filter_map(|b| {
-            Some(BarrierLineBinding {
-                hero: parse_guid(&b.hero)?,
-                stimulus: parse_guid(&b.stimulus)?,
-                line: b.line,
-                samples: b.samples,
-                opponents: b.opponents,
-            })
-        })
-        .collect();
+    let raw: RawVoiceTable = serde_json::from_str(raw_text).map_err(|e| invalid(e.to_string()))?;
+    if raw.version != 1 {
+        return Err(invalid(format!(
+            "unsupported PvE voice version {}",
+            raw.version
+        )));
+    }
+    if guid("encounter_voice_set", &raw.encounter_voice_set)? != ENCOUNTER_VOICE_SET {
+        return Err(invalid("unexpected encounter_voice_set"));
+    }
+    let mut narration = BTreeMap::new();
+    for (key, value) in raw.narration {
+        let code = u16::from_str_radix(key.strip_prefix("0x").unwrap_or(&key), 16)
+            .map_err(|_| invalid("invalid narration stimulus"))?;
+        if narration
+            .insert(STIMULUS | u64::from(code), value)
+            .is_some()
+        {
+            return Err(invalid("duplicate narration stimulus"));
+        }
+    }
+    let mut gate_lines = BTreeMap::new();
+    for (stimulus, group) in by_guid("gate_lines", raw.gate_lines)? {
+        gate_lines.insert(
+            stimulus,
+            GateLineBinding {
+                default: group.default,
+                by_attacker: by_guid("gate_lines.by_attacker", group.by_attacker)?,
+            },
+        );
+    }
+    let mut body_voice_sets = BTreeMap::new();
+    for (hero, binding) in by_guid("body_voice_sets", raw.body_voice_sets)? {
+        body_voice_sets.insert(
+            hero,
+            BodyVoiceSetBinding {
+                default_set: guid("default_set", &binding.default_set)?,
+                theme_skin: guid("theme_skin", &binding.theme_skin)?,
+                encounter_set: guid("encounter_set", &binding.encounter_set)?,
+            },
+        );
+    }
+    let mut barrier_lines = Vec::new();
+    for line in raw.barrier_lines {
+        barrier_lines.push(BarrierLineBinding {
+            hero: guid("barrier_lines.hero", &line.hero)?,
+            stimulus: guid("barrier_lines.stimulus", &line.stimulus)?,
+            line: line.line,
+            samples: line.samples,
+            opponents: line.opponents,
+        });
+    }
     Ok(EncounterVoiceTable {
         narration,
-        defeat_lines,
-        victory_lines,
+        defeat_lines: by_guid("defeat_lines", raw.defeat_lines)?,
+        victory_lines: by_guid("victory_lines", raw.victory_lines)?,
         victory_default: raw.victory_default,
         gate_lines,
         body_voice_sets,
-        body_intro_lines,
+        body_intro_lines: by_guid("body_intro_lines", raw.body_intro_lines)?,
         barrier_lines,
     })
 }
 
-/// Explicitly initialize the PvE voice table from runtime JSON (no fixture fallback).
-pub fn init_voice_table_from_json(raw_text: &str) -> io::Result<()> {
-    let table = parse_voice_table(raw_text)?;
-    if VOICE_TABLE.set(table).is_err() {
-        orpheus_core::log_warn!(
-            "pve_voice",
-            "voice table already initialized; ignoring duplicate load"
-        );
+fn bind_table(origin: &Path, text: &str, sha256: String) -> io::Result<()> {
+    if VOICE_TABLE
+        .get()
+        .is_some_and(|active| active.sha256 == sha256)
+    {
+        return Ok(());
+    }
+    let table = parse_voice_table(text).map_err(|error| at(origin, error))?;
+    let active = VOICE_TABLE.get_or_init(|| LoadedTable {
+        origin: origin.to_owned(),
+        sha256: sha256.clone(),
+        table,
+    });
+    if active.sha256 != sha256 {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!(
+                "PvE voice table {} ({sha256}) conflicts with active {} ({})",
+                origin.display(),
+                active.origin.display(),
+                active.sha256,
+            ),
+        ));
     }
     Ok(())
 }
 
-/// Explicitly load the PvE voice table from `path` (fails if missing or corrupt).
-pub fn load_voice_table(path: &Path) -> io::Result<()> {
-    let raw_text = std::fs::read_to_string(path)?;
-    init_voice_table_from_json(&raw_text)
+/// Explicitly initialize the PvE voice table from runtime JSON (no fixture fallback).
+pub fn init_voice_table_from_json(raw_text: &str) -> io::Result<()> {
+    bind_table(
+        Path::new("<in-memory PvE voice table>"),
+        raw_text,
+        format!("{:x}", Sha256::digest(raw_text.as_bytes())),
+    )
 }
 
-fn voice_table() -> &'static EncounterVoiceTable {
-    #[cfg(test)]
-    if VOICE_TABLE.get().is_none() {
-        init_voice_table_from_json(include_str!(
-            "../../../../../fixtures/behavior/pve-voice-fallback-v1.json"
-        ))
-        .expect("pve-voice fallback fixture must be valid");
+/// Explicitly load a standalone table. Scene preparation also verifies pack membership.
+pub fn load_voice_table(path: &Path) -> io::Result<()> {
+    let text = std::fs::read_to_string(path).map_err(|error| at(path, error))?;
+    bind_table(
+        path,
+        &text,
+        format!("{:x}", Sha256::digest(text.as_bytes())),
+    )
+}
+
+pub(crate) fn prepare_for_scene(runtime: &Path, required: bool) -> io::Result<()> {
+    #[derive(Deserialize)]
+    struct Manifest {
+        schema: String,
+        sha256: BTreeMap<String, String>,
     }
-    VOICE_TABLE
-        .get()
-        .expect("PvE encounter voice table must be loaded via load_voice_table before use")
+
+    if !required {
+        return Ok(());
+    }
+    let path = runtime.join(PVE_VOICE_REL);
+    let manifest = runtime.join("manifest.json");
+    // Parse exactly the bytes whose digest was checked, even on repeated loads.
+    let text = std::fs::read_to_string(&path).map_err(|error| at(&path, error))?;
+    let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
+    let data = std::fs::read(&manifest).map_err(|error| at(&manifest, error))?;
+    let pack: Manifest =
+        serde_json::from_slice(&data).map_err(|error| at(&manifest, invalid(error.to_string())))?;
+    if pack.schema != "orpheus-runtime-copy-v1" {
+        return Err(at(
+            &manifest,
+            invalid("unsupported runtime manifest schema"),
+        ));
+    }
+    let expected = pack.sha256.get(PVE_VOICE_REL).ok_or_else(|| {
+        at(
+            &manifest,
+            invalid(format!("missing entry for {PVE_VOICE_REL}")),
+        )
+    })?;
+    if !expected.eq_ignore_ascii_case(&digest) {
+        return Err(at(
+            &path,
+            invalid(format!("SHA-256 mismatch with {}", manifest.display())),
+        ));
+    }
+    bind_table(&path, &text, digest)
+}
+
+fn voice_table() -> Option<&'static EncounterVoiceTable> {
+    if let Some(active) = VOICE_TABLE.get() {
+        return Some(&active.table);
+    }
+    #[cfg(test)]
+    {
+        // Unit tests without a pack must never claim the production binding.
+        static FIXTURE: OnceLock<EncounterVoiceTable> = OnceLock::new();
+        Some(FIXTURE.get_or_init(|| {
+            parse_voice_table(include_str!(
+                "../../../../../fixtures/behavior/pve-voice-fallback-v1.json"
+            ))
+            .expect("PvE voice fixture must be valid")
+        }))
+    }
+    #[cfg(not(test))]
+    None
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -232,7 +314,7 @@ pub fn intro_cue(node: &Node) -> Option<IntroCue> {
         .and_then(Value::as_str)?;
     let (narrator, delay_ms) = match target {
         crate::schema::classes::ENTITY_TAG_METADATA
-            if voice_table().narration.contains_key(&stimulus) =>
+            if voice_table()?.narration.contains_key(&stimulus) =>
         {
             (true, 0)
         }
@@ -265,12 +347,12 @@ pub fn victory_cue(node: &Node) -> bool {
             })
 }
 
-pub fn victory_line(hero: Option<u64>) -> (u64, u64) {
-    let table = voice_table();
+pub fn victory_line(hero: Option<u64>) -> Option<(u64, u64)> {
+    let table = voice_table()?;
     let (line, samples) = hero
         .and_then(|h| table.victory_lines.get(&h).copied())
         .unwrap_or(table.victory_default);
-    (line_guid(line), u64::from(samples.div_ceil(48)))
+    Some((line_guid(line), u64::from(samples.div_ceil(48))))
 }
 
 pub fn gate_cue(node: &Node) -> Option<u64> {
@@ -278,7 +360,7 @@ pub fn gate_cue(node: &Node) -> Option<u64> {
         .field("m_stimulus")
         .and_then(|cfg| cfg.get("m_voiceStimulus"))
         .and_then(asset_guid)?;
-    if !voice_table().gate_lines.contains_key(&stimulus) {
+    if !voice_table()?.gate_lines.contains_key(&stimulus) {
         return None;
     }
     matches_voice(node, stimulus, true, 0).then_some(stimulus)
@@ -319,7 +401,7 @@ fn matches_voice(node: &Node, stimulus: u64, narrator: bool, delay_ms: u16) -> b
 }
 
 pub fn gate_lines(stimulus: u64, attacker_hero: Option<u64>) -> Lines {
-    let Some(group) = voice_table().gate_lines.get(&stimulus) else {
+    let Some(group) = voice_table().and_then(|table| table.gate_lines.get(&stimulus)) else {
         return &[];
     };
     if let Some(hero) = attacker_hero {
@@ -347,8 +429,7 @@ pub fn select_line(lines: Lines, anchor: u32, variation: &mut u64) -> Option<(u6
 pub fn intro_lines(cue: IntroCue, hero: u64, skin: Option<u64>) -> Lines {
     if cue.narrator {
         return voice_table()
-            .narration
-            .get(&cue.stimulus)
+            .and_then(|table| table.narration.get(&cue.stimulus))
             .map(Vec::as_slice)
             .unwrap_or(&[]);
     }
@@ -462,7 +543,7 @@ pub fn speech_submission(
 }
 
 pub fn body_voice_set(hero: u64, skin: Option<u64>) -> Option<u64> {
-    let binding = voice_table().body_voice_sets.get(&hero)?;
+    let binding = voice_table()?.body_voice_sets.get(&hero)?;
     match skin {
         None => Some(binding.default_set),
         Some(skin) if skin == binding.theme_skin => Some(binding.encounter_set),
@@ -471,14 +552,14 @@ pub fn body_voice_set(hero: u64, skin: Option<u64>) -> Option<u64> {
 }
 
 fn body_lines(definition: u64) -> Option<Lines> {
-    voice_table()
+    voice_table()?
         .body_intro_lines
         .get(&definition)
         .map(Vec::as_slice)
 }
 
 pub fn boss_speech(hero: u64, skin: Option<u64>, stimulus: u64) -> Option<BossSpeech> {
-    let table = voice_table();
+    let table = voice_table()?;
     if let Some(rows) = table.defeat_lines.get(&stimulus) {
         return Some(BossSpeech::Defeat(rows.as_slice()));
     }
@@ -534,7 +615,7 @@ pub fn voice_draw(anchor: u32, variation: &mut u64) -> f64 {
 pub fn boss_duration(handle: u32, stimulus: u64, mode: bool) -> Option<f64> {
     let duration = |samples: u32| f64::from(samples) / 48_000.0;
     if !mode {
-        let table = voice_table();
+        let table = voice_table()?;
         if let Some(barrier) = table
             .barrier_lines
             .iter()
@@ -551,7 +632,7 @@ pub fn boss_duration(handle: u32, stimulus: u64, mode: bool) -> Option<f64> {
                 .map(|(_, samples)| duration(*samples));
         }
     } else {
-        let table = voice_table();
+        let table = voice_table()?;
         if let Some(rows) = table.defeat_lines.get(&stimulus) {
             return rows
                 .iter()
@@ -580,6 +661,152 @@ pub struct DefeatLine {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn synthetic_pack(root: &Path, text: &str) {
+        let path = root.join(PVE_VOICE_REL);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+        let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
+        let manifest = json!({
+            "schema":"orpheus-runtime-copy-v1",
+            "sha256":{(PVE_VOICE_REL):digest}
+        });
+        std::fs::write(root.join("manifest.json"), manifest.to_string()).unwrap();
+    }
+
+    #[test]
+    fn preflight_checks_missing_corrupt_and_conflicting_packs_in_fresh_processes() {
+        const CASE: &str = "ORPHEUS_TEST_PVE_VOICE_PREFLIGHT";
+        let Ok(case) = std::env::var(CASE) else {
+            // Each process starts without a binding, regardless of parallel unit tests.
+            let name = "pve_encounter::voice::tests::preflight_checks_missing_corrupt_and_conflicting_packs_in_fresh_processes";
+            for case in ["missing", "corrupt", "a", "b"] {
+                let output = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", name])
+                    .env(CASE, case)
+                    .output()
+                    .unwrap();
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                assert!(
+                    output.status.success() && stdout.contains("1 passed"),
+                    "{case}: {stdout} {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            return;
+        };
+
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../../fixtures/behavior/pve-voice-preflight-v1.json"
+        ))
+        .unwrap();
+        let table = |index: usize| {
+            let mut table = fixture["table"].clone();
+            for key in ["victory_default", "victory_lines"] {
+                table[key] = fixture["packs"][index][key].clone();
+            }
+            table
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join(PVE_VOICE_REL);
+        // Even a prior fixture lookup must not admit a missing production table.
+        assert!(voice_table().is_some());
+        assert!(VOICE_TABLE.get().is_none());
+        let reject = |kind, needle: &str| {
+            prepare_for_scene(root, false).unwrap();
+            let error = prepare_for_scene(root, true).unwrap_err();
+            assert_eq!(error.kind(), kind);
+            let reason = error.to_string();
+            assert!(reason.contains(&root.display().to_string()), "{reason}");
+            assert!(reason.contains(needle), "{reason}");
+            assert!(VOICE_TABLE.get().is_none());
+        };
+        let index = match case.as_str() {
+            "missing" => {
+                reject(io::ErrorKind::NotFound, "pve_voice_174.json");
+                0
+            }
+            "corrupt" => {
+                synthetic_pack(root, "{");
+                reject(io::ErrorKind::InvalidData, "pve_voice_174.json");
+                for (field, bad) in [
+                    ("version", json!(2)),
+                    ("encounter_voice_set", json!("0x1")),
+                    ("victory_lines", json!({"bad-guid":[1,48]})),
+                ] {
+                    let mut invalid = table(0);
+                    invalid[field] = bad;
+                    synthetic_pack(root, &invalid.to_string());
+                    reject(io::ErrorKind::InvalidData, field);
+                }
+                synthetic_pack(root, &table(0).to_string());
+                std::fs::write(&path, table(1).to_string()).unwrap();
+                reject(io::ErrorKind::InvalidData, "SHA-256 mismatch");
+                let manifest = root.join("manifest.json");
+                std::fs::write(
+                    &manifest,
+                    r#"{"schema":"orpheus-runtime-copy-v1","sha256":{}}"#,
+                )
+                .unwrap();
+                reject(io::ErrorKind::InvalidData, "missing entry");
+                std::fs::write(&manifest, r#"{"schema":"other","sha256":{}}"#).unwrap();
+                reject(io::ErrorKind::InvalidData, "manifest schema");
+                std::fs::remove_file(manifest).unwrap();
+                reject(io::ErrorKind::NotFound, "manifest.json");
+                1
+            }
+            "a" => 0,
+            "b" => 1,
+            _ => panic!("unexpected preflight case"),
+        };
+        let candidate = table(index).to_string();
+        synthetic_pack(root, &candidate);
+        prepare_for_scene(root, true).unwrap();
+        prepare_for_scene(root, true).unwrap();
+        let other = tempfile::tempdir().unwrap();
+        synthetic_pack(other.path(), &candidate);
+        prepare_for_scene(other.path(), true).unwrap();
+        let replacement = table(1 - index).to_string();
+        for changed in [other.path(), root] {
+            synthetic_pack(changed, &replacement);
+            prepare_for_scene(changed, false).unwrap();
+            let error = prepare_for_scene(changed, true).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+            for origin in [root, changed] {
+                assert!(error.to_string().contains(&origin.display().to_string()));
+            }
+        }
+        let expected = |key: &str| {
+            let (line, ms): (u16, u64) =
+                serde_json::from_value(fixture["packs"][index][key].clone()).unwrap();
+            (line_guid(line), ms)
+        };
+        let (line, ms) = expected("expected_default");
+        assert_ne!(victory_line(None), Some((line, ms + 1)));
+        assert_eq!(victory_line(None), Some((line, ms)));
+        assert_eq!(victory_line(Some(43)), Some((line, ms)));
+        assert_eq!(victory_line(Some(42)), Some(expected("expected_selected")));
+    }
+
+    #[test]
+    #[ignore = "tier:t3a-runtime: requires the 104319 derived PvE voice table and manifest"]
+    fn prepared_victory_durations_match_derived_sample_counts() {
+        let runtime = crate::test_support::runtime::shared_runtime_104319();
+        let root = runtime.root_dir();
+        prepare_for_scene(root, true).unwrap();
+        let raw: RawVoiceTable =
+            serde_json::from_slice(&std::fs::read(root.join(PVE_VOICE_REL)).unwrap()).unwrap();
+        assert!(!raw.victory_lines.is_empty());
+        let choices = raw
+            .victory_lines
+            .into_iter()
+            .map(|(key, row)| (Some(parse_guid(&key).unwrap()), row));
+        for (hero, (line, samples)) in std::iter::once((None, raw.victory_default)).chain(choices) {
+            let millis = (u64::from(samples) * 1000).div_ceil(48_000);
+            assert_eq!(victory_line(hero), Some((line_guid(line), millis)));
+        }
+    }
 
     #[test]
     fn shared_boss_speech_contract() {

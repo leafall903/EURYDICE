@@ -400,10 +400,6 @@ impl SceneAssets {
         let pools = Arc::new(PoolCatalog::from_graphs(&graphs)?);
         let mut combat_voice = CombatVoiceCatalog::load(runtime.join(COMBAT_VOICE_CATALOG))?;
         combat_voice.bind_multikill_exclusions(&graphs);
-        let pve_voice_path = runtime.join(orpheus_core::PVE_VOICE_REL);
-        if pve_voice_path.is_file() {
-            crate::pve_encounter::voice::load_voice_table(&pve_voice_path)?;
-        }
         let npc_profiles_path = runtime.join(orpheus_core::NPC_PROFILES_REL);
         if npc_profiles_path.is_file() {
             crate::pve_encounter::navigation::load_npc_profiles(&npc_profiles_path)?;
@@ -685,6 +681,12 @@ impl SceneAssets {
         start_mode: Option<u32>,
         custom_rules: Option<&crate::pvp_rules::CustomModeRules>,
     ) -> io::Result<PreparedScene> {
+        map.pve_encounter = self
+            .graphs
+            .mode_scripts(map.mode_guid)
+            .is_some_and(|s| s.is_pve_encounter());
+        // A shared scene cache hit must not bypass the current runtime's manifest.
+        crate::pve_encounter::voice::prepare_for_scene(&self.runtime_root, map.pve_encounter)?;
         self.prepare_voice_placements(&mut map)?;
         let receivers = crate::game_combat::placed_messages::prepare(
             &self.graphs,
@@ -737,10 +739,6 @@ impl SceneAssets {
                 .filter_map(|placement| placement.spec.placeable)
                 .collect();
         }
-        map.pve_encounter = self
-            .graphs
-            .mode_scripts(map.mode_guid)
-            .is_some_and(|s| s.is_pve_encounter());
         let (junkenstein_gate, junkenstein_anchors) = if map.pve_encounter {
             let (gate, anchors) =
                 read_junkenstein_map(&self.junkenstein_map_world, &map, &self.graphs)?;
@@ -1373,4 +1371,36 @@ mod spawn_anchors;
 
 fn invalid(error: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, error.to_string())
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "tier:t3a-runtime: requires 104319 practice and encounter mode graphs"]
+fn prepared_scene_checks_voice_dependencies_only_for_encounter_modes() {
+    let runtime = crate::test_support::runtime::shared_runtime_104319();
+    let mut assets = SceneAssets::load(runtime.root_dir()).unwrap();
+    // Keep the loaded graphs and collision data, and direct only this handle's
+    // runtime lookups at an empty root. The authorized pack stays read-only.
+    let isolated = tempfile::tempdir().unwrap();
+    assets.runtime_root = isolated.path().to_path_buf();
+    let card = JunkensteinCard::from_index(0x16f).unwrap();
+    let encounter = runtime
+        .maps()
+        .game_map(
+            crate::game_content::JUNKENSTEIN_MAP,
+            card.mode,
+            "Fixture",
+            false,
+            &[card.players, 0],
+        )
+        .unwrap();
+    let Err(error) = assets.prepare(encounter) else {
+        panic!("missing PvE voice dependency admitted");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    assert!(error.to_string().contains("pve_voice_174.json"), "{error}");
+    let mut practice = GameMap::practice_range();
+    practice.pve_encounter = true; // stale caller hint must not override graph metadata
+    let scene = assets.prepare(practice).unwrap();
+    assert!(!scene.map().pve_encounter);
 }
