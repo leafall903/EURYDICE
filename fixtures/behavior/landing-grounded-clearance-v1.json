@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "case_id": "landing-grounded-clearance-v1",
+  "target_build": 104319,
+  "source": "Synthetic level aim with the shared placement selector. The ray resolves feet before the standing capsule is tested against the same geometry.",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "pending",
+  "selector": {
+    "version": 1,
+    "missing": [],
+    "bodies": {},
+    "graphs": [{
+      "index": 1,
+      "header": {
+        "m_nodesBitCount": 4,
+        "m_statesBitCount": 4,
+        "m_remoteSyncNodesBitCount": 4,
+        "m_syncVarsBitCount": 4
+      },
+      "fields": {},
+      "items": 2,
+      "containers": {},
+      "unknown_nodes": [],
+      "states": [1],
+      "entries": [],
+      "remote": [],
+      "sync_vars": [],
+      "nodes": [{
+        "pos": 1,
+        "class": "STU_4C96470A",
+        "uid": 1,
+        "rid": 0,
+        "remote": 0,
+        "state": 0,
+        "client_only": false,
+        "server_only": false,
+        "fields": {
+          "m_6386E7B4": {"m_value": 35},
+          "m_60B6AF94": {"m_value": 1.5},
+          "m_33C8E790": {"m_value": 0.8}
+        }
+      }]
+    }]
+  },
+  "samples": [
+    {"edge": 40.0, "ceiling": null, "feet": [0.0, 0.0, 35.0]},
+    {"edge": 40.0, "ceiling": 1.65, "feet": null},
+    {"edge": 40.0, "ceiling": 3.0, "feet": [0.0, 0.0, 35.0]},
+    {"edge": 30.0, "ceiling": null, "feet": null}
+  ]
+}

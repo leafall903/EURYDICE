@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "case_id": "room-flag-possession-v1",
+  "target_build": 104319,
+  "source": "Synthetic paired team bases, the existing capture rule, room body generations and a tied match at the regulation deadline.",
+  "evidence": "RoomSimulation samples live body positions during finish_tick. Check disconnect, replacement, team change, death, delayed pickup and the deciding capture.",
+  "client_acceptance": "Pending owner and observer checks of possession icons, returning and dropped flags, overtime and single victory presentation.",
+  "input": {
+    "bases": [[0, 0, 0], [12, 0, 0]],
+    "drop": [6, 0, 0],
+    "damage": 350,
+    "pickup_frame": 120,
+    "regulation_ticks": 2,
+    "pickup_after_ticks": 64
+  },
+  "expected": {
+    "capture": [1, 0],
+    "revoked": [0, 0]
+  }
+}

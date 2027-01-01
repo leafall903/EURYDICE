@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "case_id": "script-status-source-admission-v1",
+  "input": {
+    "recipient": 52,
+    "sender": 57,
+    "sender_parameter": "0x0A4000000000006B",
+    "optional_parameter": "0x0A4000000000006C",
+    "direct_source": {
+      "$": "STU_111DA905",
+      "m_81A364DE": {"$": "STUConfigVarDynamic", "m_identifier": 303, "m_60DB8F99": false}
+    },
+    "compound_source": {
+      "$": "STU_DFAB9029",
+      "m_6B74147E": {"$": "STUConfigVarDynamic", "m_identifier": 303, "m_60DB8F99": false},
+      "m_E865541B": {"$": "STUConfigVarDynamic", "m_identifier": 304, "m_60DB8F99": false}
+    }
+  },
+  "expected": {
+    "direct_source_entity": 57,
+    "unresolved_descriptor": "STU_DFAB9029",
+    "retained_instances_after_refusal": 0
+  }
+}

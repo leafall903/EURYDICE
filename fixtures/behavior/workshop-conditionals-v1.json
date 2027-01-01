@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "case_id": "workshop-conditionals-v1",
+  "target_build": 104319,
+  "evidence": "synthetic-rust",
+  "source": "Three-argument If-Then-Else and the existing conditional operator in the Workshop text reader.",
+  "client_acceptance": "Check exported conditional syntax and random draw order in an original client.",
+  "actions": [
+    "Global.Left = True ? False ? 11 : 12 : 13;",
+    "Global.Right = False ? 14 : True ? 15 : 16;",
+    "Global.Priority = True || False && 1 + 2 == 4 ? 17 : 18;",
+    "Global.Indexed = (False ? Array(19, 20) : Array(21, 22))[1];",
+    "Global.Call = If-Then-Else(True, Global.Left, Random Real(0, 1));",
+    "Global.Roll = False ? Random Real(0, 1) : If-Then-Else(False, Random Real(0, 1), Random Real(0, 1));",
+    "Global.Next = Random Real(0, 1);"
+  ],
+  "expected": {"Left": 12, "Right": 15, "Priority": 17, "Indexed": 22, "Call": 12},
+  "reference": [
+    "Global.Roll = Random Real(0, 1);",
+    "Global.Next = Random Real(0, 1);"
+  ],
+  "invalid": [
+    "If-Then-Else()",
+    "If-Then-Else(True, 7)",
+    "If-Then-Else(False, 7, 8, 9)",
+    "True ? 1 : If-Then-Else(False, 2)",
+    "False ? 1",
+    "True ? : 2"
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "case_id": "surface-target-delayed-floor-v1",
+  "target_build": 104319,
+  "source": "Synthetic surface control with a dynamic lower bound supplied by a sibling state after activation. Forward input approaches a platform edge over empty space.",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "pending",
+  "publish_after_seconds": 0.048,
+  "release_after_seconds": 0.64,
+  "early_abort_seconds": 0.02,
+  "platform_edge": 0.8,
+  "minimum_y": -4.0,
+  "climb_height": 5.0,
+  "stay_under_roof": true
+}

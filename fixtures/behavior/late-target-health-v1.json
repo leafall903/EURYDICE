@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "case_id": "late-target-health-v1",
+  "target_build": 104319,
+  "source": {
+    "basis": "Synthetic practice target and independent viewers. A delayed predecessor receipt must not erase the next body's cumulative health."
+  },
+  "evidence": "rust-synthetic",
+  "client_acceptance": "pending",
+  "input": {
+    "initial_body": 3221233152,
+    "hit_points": 100,
+    "finish_damage": 120,
+    "subsequent_hits": [20, 35],
+    "respawn_ms": 3000,
+    "viewer_hero": 207165582859063517
+  },
+  "expected": {
+    "transition": [[3221233152, 3], [3221233153, 1]],
+    "current_health": 45,
+    "retired_before_create": [[3221233152, 3]],
+    "intermediate_health": 80,
+    "coalesced_transition": [[3221233152, 3], [3221233154, 1]]
+  }
+}

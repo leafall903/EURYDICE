@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "script": [
+    "rule(\"Global\") { event { Ongoing - Global; } actions {",
+    "Create Effect(All Players(All Teams), Sphere, Color(Red), Vector(0,0,0), 1, None);",
+    "Create HUD Text(All Players(All Teams), Null, Null, \"room\");",
+    "Wait(0.016, Ignore Condition); Global.E = Last Created Entity; Global.T = Last Text ID; } }",
+    "rule(\"Owners\") { event { Ongoing - Each Player; } actions {",
+    "Set Player Variable(Event Player, Before, Last Created Entity);",
+    "Set Player Variable(Event Player, Prior, Last Text ID);",
+    "Create Effect(Event Player, Sphere, Color(Red), Event Player, 1, None);",
+    "Create HUD Text(Event Player, Null, Null, \"private\");",
+    "Wait(0.016, Ignore Condition);",
+    "Set Player Variable(Event Player, E, Last Created Entity);",
+    "Set Player Variable(Event Player, T, Last Text ID);",
+    "If(Slot Of(Event Player) == 0);",
+    "Destroy Effect(Last Created Entity); Destroy HUD Text(Last Text ID);",
+    "Destroy Effect(Last Created Entity); Destroy HUD Text(Last Text ID); End; } }"
+  ],
+  "created_tick": 6,
+  "resumed_tick": 7,
+  "global": [
+    1,
+    2
+  ],
+  "first": [
+    3,
+    4
+  ],
+  "second": [
+    5,
+    6
+  ],
+  "remaining_marks": [
+    1,
+    5
+  ],
+  "remaining_texts": [
+    2,
+    6
+  ],
+  "departure": [
+    "rule(\"seats\") { event { Ongoing - Global; } actions {",
+    "Create Effect(All Players(All Teams), Sphere, Color(Red), Local Player, 1, None);",
+    "Create Icon(All Players(All Teams), Local Player, Flag, None, Color(White), True);",
+    "Create HUD Text(Local Player, Null, Null, \"private\", Left, 0, Null, Null, Color(White), None);",
+    "Create HUD Text(All Players(All Teams), Null, Null, \"original roster\", Top, 0, Null, Null, Color(White), None); } }"
+  ]
+}

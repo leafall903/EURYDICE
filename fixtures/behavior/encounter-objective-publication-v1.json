@@ -1,0 +1,18 @@
+{
+  "source": "Current encounter and ECS objective binding.",
+  "schema_version": 1,
+  "case_id": "encounter-objective-publication-v1",
+  "target_build": 104319,
+  "evidence": "synthetic-rust",
+  "input": {
+    "capacity": 2000.0,
+    "damage": 500.0
+  },
+  "expected": {
+    "remaining_after_hit": 0.75,
+    "idle_ticks": 3,
+    "after_fault": "The placed gate survives without a stale live objective.",
+    "after_rebind": "The replacement encounter starts with its own intact objective."
+  },
+  "client_acceptance": "pending"
+}

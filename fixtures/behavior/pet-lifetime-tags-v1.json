@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "case_id": "pet-lifetime-tags.synthetic.v1",
+  "target_build": 104319,
+  "definition": "0x0400000000F00281",
+  "authored": "0x0D60000000F00011",
+  "granted": "0x0D60000000F00012",
+  "excluded": "0x0D60000000F00013",
+  "control": {"graph": 80, "duration": 8, "extended_duration": 20},
+  "startup_retry": {"spawn_health": 85, "live_health": 42, "failed_attempts": 2},
+  "first_play": {"reject_graph": 84, "accept_graph": 85, "retire_graph": 86, "unexpected_exit": false},
+  "operations": [
+    { "graph": 82, "commit": false, "present": false },
+    { "graph": 80, "commit": true, "present": true },
+    { "graph": 80, "commit": true, "present": true },
+    { "graph": 81, "commit": true, "present": false },
+    { "graph": 80, "commit": true, "present": true },
+    { "graph": 83, "commit": false, "present": true }
+  ]
+}

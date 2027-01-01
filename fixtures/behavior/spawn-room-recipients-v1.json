@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "case_id": "spawn-room-recipients-v1",
+  "target_build": 104319,
+  "source": "Placed friendly volume publishes separate stack, health and prompt parameters. The body branches independently on each parameter. Synthetic competing providers, wounds, boundary crossings and same-tick body replacements exercise the generated scripts. Replacing the spatial sample must not advance any script clock or heal other recipients twice.",
+  "evidence": "prepared-runtime-rust",
+  "client_acceptance": "pending",
+  "input": {
+    "prompt_slot": 979,
+    "qualification_slot": 980,
+    "step_ms": 16,
+    "ticks": 6,
+    "damage": 100,
+    "outside_vertical_offset": 40
+  },
+  "expected": {
+    "prompt_disabled": [true, false],
+    "qualification_disabled": [false, true],
+    "inside": [true, true],
+    "outside": [false, false],
+    "healing_per_second": 400,
+    "pulse_ms": 48
+  }
+}

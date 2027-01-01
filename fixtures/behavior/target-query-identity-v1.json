@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "case_id": "target-query-identity-v1",
+  "target_build": 104319,
+  "source": "Synthetic room actors exercise CurrentPossessor and PossessedBody on the same captured frame, separately from pet ownership and kill attribution.",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "pending",
+  "input": {
+    "seated_ally": 7001,
+    "seated_enemy": 7002,
+    "unseated": 7003,
+    "player": 7004,
+    "player_controller": 7100,
+    "replacement": 7005,
+    "reused_generation": 3
+  },
+  "expected": {
+    "uncontrolled": 0,
+    "ordinary_body_owner": 0
+  }
+}

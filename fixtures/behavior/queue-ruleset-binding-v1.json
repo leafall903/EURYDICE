@@ -1,0 +1,151 @@
+{
+  "schema_version": 1,
+  "case_id": "queue-ruleset-binding",
+  "target_build": 104319,
+  "source": "00224f66 rust/crates/lobby/src/queue_catalog.rs::QueueCatalog::candidates and sim/src/game_content.rs::MapCatalog",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "pending",
+  "scope": "Rust lobby and simulation, retail 104319. Rotation includes unmatched, malformed and unconfigured entries.",
+  "input": {
+    "alternates": {
+      "queues": {
+        "cards": {"1": {
+          "maps": [{"map": "11", "modes": ["41", "43"]}],
+          "rulesets": [
+            {"mode": "41", "ruleset": "71", "team_sizes": {"blue": 3, "red": 2}},
+            {"mode": "43", "ruleset": "72", "free_for_all": true, "players": 4}
+          ]
+        }},
+        "variants": {"11": [{"celebration": "0x0D800000000100FF", "map": "14"}]}
+      },
+      "maps": {
+        "0x0B": {"name": "⟦A⟧", "state": "Enabled", "modes": ["0x29"], "spawns": [{"team": 0, "position": [1, 0, 0]}, {"team": 1, "position": [2, 0, 0]}]},
+        "0x0E": {"name": "⟦B⟧", "state": "Enabled", "modes": ["0x2B"], "spawns": [{"ffa": true, "position": [3, 0, 0]}]}
+      },
+      "graphs": {
+        "version": 1, "graphs": [], "bodies": {}, "missing": [],
+        "preset_mode_variables": {
+          "0x0000000000000029": {"0x0000000000000047": {}},
+          "0x000000000000002B": {"0x0000000000000048": {}}
+        }
+      },
+      "expected": [[14, 43, 72, true, [4, 0]], [11, 41, 71, false, [3, 2]]]
+    },
+    "events": [
+      "0x0D800000000100FF"
+    ],
+    "queues": {
+      "cards": {
+        "1": {
+          "maps": [
+            {
+              "map": "10",
+              "modes": [
+                "40"
+              ]
+            },
+            {
+              "map": "11",
+              "modes": [
+                "41"
+              ]
+            },
+            {
+              "map": "12",
+              "modes": [
+                "42"
+              ]
+            },
+            {
+              "map": "13",
+              "modes": [
+                "43"
+              ]
+            }
+          ],
+          "rulesets": [
+            {
+              "mode": "44",
+              "ruleset": "70",
+              "players": 12
+            },
+            {
+              "mode": "41",
+              "ruleset": "71",
+              "team_sizes": {
+                "blue": 3,
+                "red": 2
+              }
+            },
+            {
+              "mode": "42",
+              "ruleset": "invalid",
+              "players": 8
+            },
+            {
+              "mode": "43",
+              "players": 4
+            }
+          ]
+        }
+      },
+      "variants": {
+        "11": [
+          {
+            "celebration": "0x0D800000000100FF",
+            "map": "14"
+          }
+        ]
+      }
+    },
+    "maps": {
+      "0x0B": {
+        "state": "Disabled",
+        "modes": [
+          "0x29"
+        ]
+      },
+      "0x0E": {
+        "state": "Enabled",
+        "modes": [
+          "0x29"
+        ]
+      },
+      "0x0D": {
+        "state": "Enabled",
+        "modes": [
+          "0x2B"
+        ]
+      }
+    }
+  },
+  "expected": [
+    [
+      14,
+      41,
+      71,
+      [
+        3,
+        2
+      ]
+    ],
+    [
+      11,
+      41,
+      71,
+      [
+        3,
+        2
+      ]
+    ],
+    [
+      13,
+      43,
+      null,
+      [
+        2,
+        2
+      ]
+    ]
+  ]
+}

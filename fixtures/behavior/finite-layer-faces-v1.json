@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "case_id": "finite-layer-faces.synthetic.v1",
+  "target_build": 104319,
+  "evidence": "synthetic",
+  "input": {
+    "translation": [1.5, 0.0, -2.0],
+    "vertices": [
+      [0.0, 0.40625, -4.0], [0.0, 0.40625, 8.0], [12.0, 0.40625, -4.0],
+      [0.0, 0.375, 8.0], [0.0, 0.375, -4.0], [-12.0, 0.375, -4.0],
+      [0.0, 0.40625, 8.0], [0.0, 0.40625, -4.0], [-12.0, 0.40625, -4.0]
+    ],
+    "overlapping_face": [6, 7, 8],
+    "offset": 0.0009765625
+  },
+  "expected": {
+    "ordinary_first_triangle": 0,
+    "normal": [0.0, 1.0, 0.0],
+    "left_height": 0.375,
+    "right_height": 0.40625
+  }
+}

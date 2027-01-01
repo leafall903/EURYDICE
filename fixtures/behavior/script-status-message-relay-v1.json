@@ -1,0 +1,19 @@
+{
+  "target_build": 104319,
+  "source": "Directed status message admission and the stock bot recipient queue.",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "Check whether a live recipient responds once after a frame boundary.",
+  "schema_version": 1,
+  "case_id": "script-status-message-relay-v1",
+  "input": {
+    "return_topic": "0x02400000000000D1",
+    "retired_definition": "0x0400000000F00284",
+    "unknown_wire": 93
+  },
+  "expected": {
+    "live_requests": 1,
+    "retired_requests": 0,
+    "unknown_requests": 0,
+    "delivery_delay_frames": 1
+  }
+}

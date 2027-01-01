@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "case_id": "continuous-health-target-scope-v1",
+  "target_build": 104319,
+  "source": "Synthetic continuous ModifyHealth using a dynamic period and an array of recipients. Evaluating one recipient must leave the complete selection intact even on a rejected period.",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "pending",
+  "input": {
+    "source": 2684354817,
+    "targets": [2684354818, 2684354819],
+    "amount": 125,
+    "periods": [0, -1, 2]
+  },
+  "expected": {
+    "tick_ms": 48,
+    "valid_delta": 3.0
+  }
+}

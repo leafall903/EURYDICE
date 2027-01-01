@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "case_id": "bot-return-search-lease.synthetic.v1",
+  "target_build": 104319,
+  "evidence": "synthetic",
+  "source": "Two training bodies return on a flat floor. The long leg exceeds the direct probe span.",
+  "client_acceptance": "Observe recovery at the end of knockback, after a gate closes during or after planning, and as a moving cart crosses the route.",
+  "input": {
+    "lanes": [-2.0, 2.0],
+    "short_distance": 3.0,
+    "long_distance": 19.0,
+    "tactical_waypoint": [4.0, 0.0, 10.0],
+    "second_impulse": [5.0, 0.0, 0.0],
+    "gate_position": [0.0, 1.5, 9.0],
+    "gate_extents": [14.0, 1.5, 0.75],
+    "cart_positions": [[8.0, 0.0, 14.0], [7.0, 0.0, 14.0], [0.0, 0.0, 14.0], [0.0, 0.0, 5.0]],
+    "cart_radius": 1.0,
+    "tick_limit": 600
+  },
+  "expected": {
+    "room_quota": 16,
+    "first_grants": [0, 1, 0, 1],
+    "request_ticks": [1, 2, 1, 2],
+    "charges": [16, 16, 3, 3],
+    "settling_grants_with_waiter": [1, 0],
+    "stale_path_invalidations": 1,
+    "arrival_radius": 0.05
+  }
+}

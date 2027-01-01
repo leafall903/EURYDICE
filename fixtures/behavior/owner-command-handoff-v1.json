@@ -1,0 +1,23 @@
+{
+  "source": "Owner command admission before and after a body replacement.",
+  "schema_version": 1,
+  "case_id": "owner-command-handoff-v1",
+  "evidence": "rust-headless-synthetic",
+  "target_build": 104319,
+  "input": {
+    "pick_offset": 4,
+    "follow_up_offset": 7,
+    "first_command_offset": 1
+  },
+  "expected": {
+    "first_scripted_pick": "Do not pose or acknowledge queued input at or before VM startup.",
+    "rejected_pick": "The original mover and VM keep every valid queued command.",
+    "continuing_history": "A processed frame anchors the next body even when the room is ahead.",
+    "empty_queue": "An idle input pump creates no new pose or button edge.",
+    "recovered_fire_frames": 4,
+    "split_recovery": "The original mover consumes the full recovery and its final release before any asynchronous replacement.",
+    "next_command": "A queued but unstarted command belongs to the new body.",
+    "failed_mod_pick": "Do not discard wheel input when the body was not replaced."
+  },
+  "client_acceptance": "pending"
+}

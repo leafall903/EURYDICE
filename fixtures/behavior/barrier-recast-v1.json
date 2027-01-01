@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "case_id": "barrier-recast-v1",
+  "target_build": 104319,
+  "source": "Synthetic landed receiver with authored body pools, plus unrelated repeatable deployments under the room owner limit.",
+  "evidence": "RoomSimulation creates, records retirement and rebuilds late-join snapshots and authoritative collision queries.",
+  "client_acceptance": "Pending owner and observer checks of the old barrier disappearing and only the new location blocking shots.",
+  "input": {
+    "pools": [
+      {"m_0D09D2D9": "0x0D800000000000C7", "m_value": {"m_value": 600}},
+      {"m_0D09D2D9": "0x0D800000000000DD", "m_value": {"m_value": 0}},
+      {"m_0D09D2D9": "0x0D800000000006C8", "m_value": {"m_value": 0}}
+    ],
+    "receiver": {
+      "model": "000000007101.00C",
+      "resource": "000000007102.098",
+      "triangles": [
+        [[-4,-4,2],[4,-4,2],[4,4,2]],
+        [[-4,-4,2],[4,4,2],[-4,4,2]]
+      ],
+      "default_flags": 7,
+      "overrides": []
+    }
+  },
+  "expected": {
+    "retirements_on_rejection": 0,
+    "barriers_after_recast": 2,
+    "owner_count_unchanged_at_limit": true
+  }
+}

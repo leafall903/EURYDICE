@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "case_id": "target-query-eye-pitch-v1",
+  "target_build": 104319,
+  "source": "Synthetic profiled eye tracker with a one-target limit. A lower-ID hostile actor shares the upper ally's position. Input pitch is negative upward, unlike the script elevation operand.",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "pending",
+  "eye": [0.0, 1.5, 0.0],
+  "actors": [
+    [7400, 1, [0.0, 5.6, 5.0]],
+    [7401, 0, [0.0, 5.6, 5.0]],
+    [7402, 0, [0.0, -4.4, 5.0]],
+    [7403, 0, [0.0, 0.6, 5.0]]
+  ],
+  "samples": [
+    [100, -8192, 7401],
+    [105, 8192, 7401],
+    [106, 8192, 7402],
+    [112, 0, 7403]
+  ]
+}

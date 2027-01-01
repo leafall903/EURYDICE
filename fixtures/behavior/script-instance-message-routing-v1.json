@@ -1,0 +1,43 @@
+{
+  "target_build": 104319,
+  "source": "Compiled message operands and resource overrides for nested instances.",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "Check one intended remote action and no duplicate in the receiver view.",
+  "schema_version": 1,
+  "case_id": "script-instance-message-routing-v1",
+  "input": {
+    "topics": ["0x02400000000000A1", "0x02400000000000A2"],
+    "selection_keys": ["0x0A90000000000045", "0x0A90000000000046"],
+    "lookup": {
+      "$": "STU_919FD47C",
+      "m_expression": {
+        "m_dynamicVars": [
+          {"$":"STUConfigVarDynamic","m_identifier":86},
+          {"$":"STUConfigVarDynamic","m_identifier":87}
+        ],
+        "m_opcodes": [8, 0, 8, 1, 17, 0]
+      }
+    },
+    "sender": 65,
+    "reserved_target": 536870911,
+    "wrong_slot_type": "0x0240000000000007",
+    "wide_slot": "0x0A40000000010007",
+    "payload": 83,
+    "topic_slot": 75,
+    "wrapper_graph": "0x0580000000000049",
+    "leaf_graph": "0x0580000000000048",
+    "wrapper_slot": "0x0D8000000000004D",
+    "sync": {
+      "$": "STUStatescriptRemoteSyncVar",
+      "m_0D09D2D9": "0x0D8000000000004B",
+      "m_56341592": 0
+    }
+  },
+  "expected": {
+    "remote_literal_with_parameters": {"broadcasts": 1, "frame_actions": 0},
+    "child_count_per_root": 2,
+    "routes_per_instance": 1,
+    "projections_per_instance": 1,
+    "subscriptions_after_rebinding": 2
+  }
+}

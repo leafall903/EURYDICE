@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "case_id": "objective-overtime-chases-v1",
+  "target_build": 104319,
+  "source": "Timed and Control objective graphs start a rate-driven burn on loss of contact. The overtime clock also drives separate capacity and held-contact chases after the authored delay. Synthetic samples cover per-viewer activation, late join, skipped contact and reliable replay.",
+  "evidence": "synthetic-reference",
+  "client_acceptance": "pending",
+  "input": {
+    "retouch": 2.03,
+    "leave": 2.13,
+    "before_delay": 14.9,
+    "held": 16.0,
+    "late_held": 16.5,
+    "depart": 16.8,
+    "return": 17.0,
+    "settled": 30.1,
+    "control_burn_offsets": [1.0, 4.0, 5.0, 5.125],
+    "timed_decay_states": [135, 139],
+    "control_decay_states": [79, 78],
+    "countdown_fields": [
+      {
+        "m_out_Var": {"$": "STUConfigVarDynamic", "m_identifier": 42, "m_60DB8F99": 1},
+        "m_EB0FC261": {"$": "STUConfigVarDynamic", "m_identifier": 6971, "m_60DB8F99": 1},
+        "m_destination": {"$": "STUConfigVarInt", "m_value": 0}
+      },
+      {
+        "m_out_Var": {"$": "STUConfigVarDynamic", "m_identifier": 6971, "m_60DB8F99": 0},
+        "m_destination": {"$": "STUConfigVarFloat", "m_value": 0.0}
+      },
+      {
+        "m_out_Var": {"$": "STUConfigVarDynamic", "m_identifier": 6971, "m_60DB8F99": 1},
+        "m_destination": {"$": "STUConfigVarFloat", "m_value": 1.5}
+      },
+      {
+        "m_out_Var": {"$": "STUConfigVarDynamic", "m_identifier": 6971, "m_60DB8F99": 1},
+        "m_destination": {"$": "STUConfigVarInt", "m_value": 0}
+      }
+    ],
+    "initializer_outputs": [
+      {"$": "STUConfigVarExpression", "m_expression": {"m_dynamicVars": [{"$": "STUConfigVarDynamic", "m_identifier": 42}], "m_opcodes": [8, 7, 0]}},
+      {"$": "STUConfigVarExpression", "m_expression": {"m_dynamicVars": [{"$": "STUConfigVarDynamic", "m_identifier": 31}], "m_opcodes": [8, 0, 0]}},
+      {"$": "STUConfigVarDynamic", "m_identifier": 31}
+    ]
+  },
+  "expected": {
+    "first_seed": 4.999,
+    "late_seed": 2.99,
+    "restart_seed": 4.9,
+    "decay_rate": 0.23333333333333334,
+    "minimum_fraction": 0.3,
+    "held_seed": 4.766666666666667,
+    "late_held_seed": 4.65,
+    "depart_seed": 3.966666666666667,
+    "return_seed": 4.533333333333333,
+    "settled_capacity": 1.5,
+    "bound_instance_variable": 31,
+    "countdown_state": 3,
+    "countdown_at_one_second": 4.0,
+    "control_burn_remaining": [4.0, 1.0, 0.0, 0.0],
+    "control_active": [true, true, true, false],
+    "control_existing_seed": [4.0, 4.0, null, null],
+    "control_late_seed": [4.0, 1.0, null, null],
+    "epoch_replays_equal_seed": true,
+    "epoch_extra_wire_bits": 0
+  }
+}

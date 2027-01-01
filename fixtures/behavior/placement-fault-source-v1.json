@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "case_id": "placement-fault-source-v1",
+  "target_build": 104319,
+  "source": "Synthetic direct ENTITY message and timer entries with a bounded burst of state activations.",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "Check the first failed receiver and frame in room diagnostics, and confirm the independent room keeps advancing.",
+  "input": {
+    "sender": 5,
+    "receiver": 6,
+    "peer": 7,
+    "area": 9,
+    "timer_seconds": 0.04,
+    "state_burst": 1001,
+    "pending_limit": 16384,
+    "prior_team": 1
+  },
+  "expected": {
+    "frame": 2,
+    "cases": [
+      {"trigger":"message","team":false,"send":false,"recovery":"unproven"},
+      {"trigger":"message","team":true,"send":false,"recovery":"shared_team_changed"},
+      {"trigger":"message","team":true,"send":true,"recovery":"published"},
+      {"trigger":"timer","team":true,"send":true,"recovery":"published"}
+    ]
+  }
+}

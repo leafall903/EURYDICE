@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "case_id": "continuous-self-heal-v1",
+  "target_build": 104319,
+  "source": "Synthetic nested dual-sided ModifyHealth states. The outer state follows a selected recipient while the inner state explicitly names its own body in all three roles.",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "pending",
+  "input": {
+    "owner": 2684354817,
+    "other": 2684354818,
+    "selected_rate": 125,
+    "replacement_rate": 250,
+    "self_fields": {
+      "m_DD792FF0": 3,
+      "m_7B2B3F5C": 1,
+      "m_8B707686": 0,
+      "m_95F1FB0B": {"$": "STUConfigVarInt", "m_value": 1},
+      "m_FA3ECC43": {"$": "STU_B5A0CAF0", "m_EE729DCB": 0},
+      "m_modifyHealth": {
+        "$": "STUStatescriptModifyHealth",
+        "m_93CDFD2F": 0,
+        "m_instigator": {"$": "STU_B5A0CAF0", "m_EE729DCB": 0},
+        "m_724CBA57": {"$": "STU_B5A0CAF0", "m_EE729DCB": 0},
+        "m_loadout": {"$": "STUConfigVarLoadout", "m_loadout": "0x0B9000000000000A"},
+        "m_148F3152": [{"$": "STUStatescriptModifyHealthTag", "m_EE3055BD": {"$": "STUConfigVarIdentifier", "m_identifier": "0x0D800000000003A1"}}],
+        "m_amount": {"$": "STU_919FD47C", "m_configVars": null, "m_expression": {"$": "STUConfigVarExpressionData", "m_D99EF254": [62.5], "m_opcodes": [6, 0, 0]}}
+      }
+    }
+  },
+  "expected": {
+    "tick_ms": 48,
+    "self_delta": 3.0,
+    "selected_delta": 6.0,
+    "replacement_delta": 12.0
+  }
+}

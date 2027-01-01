@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "case_id": "room-link-retirement.synthetic-policy.v1",
+  "target_build": 104319,
+  "source": {
+    "revision": "00224f664dfe7fce1941455f23e10c1dcd8336c6",
+    "paths": ["rust/src/game_connection.rs", "rust/src/game_service/router.rs", "rust/src/game_service/room_thread.rs"],
+    "basis": "Synthetic interleaving of a router terminal event and a same-room send before the queued command is consumed. Additional fault injection leaves an old room member behind a reassigned connection."
+  },
+  "evidence": "synthetic-recovery-policy",
+  "client_acceptance": "pending",
+  "input": {
+    "peers": 2,
+    "terminal_events": ["fin", "leave_grace", "silence"],
+    "leave_grace_ms": 1000,
+    "silence_ms": 10000,
+    "replacement_room": [5, 9],
+    "stale_cleanup": ["duplicate_expiry", "room_fault"],
+    "late_lobby_error": true
+  },
+  "expected": {
+    "survivor_count": 1,
+    "survivor_first_message": 20300,
+    "disconnects": 1,
+    "faults": 0,
+    "missing_link_fault": "invariant",
+    "replacement_pending": true,
+    "stale_cancellation": false,
+    "current_cancellation": true
+  }
+}

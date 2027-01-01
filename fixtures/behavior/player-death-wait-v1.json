@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "case_id": "player-death-wait-v1",
+  "target_build": 104319,
+  "evidence": "rust-headless-synthetic",
+  "input": {
+    "respawn_ms": 3000,
+    "sample_ms": 1500
+  },
+  "expected": {
+    "camera_delay_ms": 1500,
+    "camera_component": 44,
+    "remaining_seconds": [3.0, 1.5, 0.0],
+    "remaining_ratios": [1.0, 0.5, 0.0],
+    "camera_fields": ["own_body", "acknowledged_live_ally_or_self", "own_body"],
+    "retry": "Only the latest camera revision for this dead body may retry.",
+    "admission": "Wait for reliable notice admission or silence expiry before replacing the body."
+  },
+  "client_acceptance": "pending"
+}
