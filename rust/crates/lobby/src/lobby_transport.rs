@@ -13,6 +13,11 @@ use orpheus_wire::jam_framing::{self, FrameReader};
 use orpheus_wire::jam_handshake::Channel;
 
 const KEEPALIVE: Duration = Duration::from_secs(10);
+// Inbound payload budget, excluding the u24 header. The OpenWatch Team's
+// internal/lobby/server.go documents a 65,229-byte Workshop paste and larger
+// exports. Keep its 1 MiB bulk allowance even across several TCP reads.
+// This is a service budget, not a limit on outbound lobby state.
+const MAX_INBOUND_PAYLOAD: usize = 1024 * 1024;
 
 /// Protocol CRC, message ID and its decoded fields.
 pub type LobbyMessage = (u32, u32, Fields);
@@ -47,7 +52,7 @@ impl LobbyTransport {
     pub fn from_peer(stream: PeerStream, channel: Channel) -> Self {
         Self {
             stream,
-            reader: FrameReader::new(channel.rx),
+            reader: FrameReader::with_limit(channel.rx, MAX_INBOUND_PAYLOAD),
             tx: channel.tx,
             pending: VecDeque::new(),
             before_handoff: 0,
@@ -120,7 +125,13 @@ impl LobbyTransport {
         mut poll: impl FnMut(&mut Self) -> io::Result<bool>,
     ) -> io::Result<Option<Event>> {
         let mut data = [0; 65_536];
-        while poll(self)? {
+        loop {
+            if self.pending.is_empty() {
+                self.check_framing()?;
+            }
+            if !poll(self)? {
+                return Ok(None);
+            }
             while let Some(frame) = self.pending.pop_front() {
                 // Every frame counts, including controls and discarded groups.
                 let old = self.before_handoff != 0;
@@ -131,6 +142,9 @@ impl LobbyTransport {
                 }
             }
 
+            // The final buffered frames might all be controls. Propagate a
+            // terminal header error through the session before another read.
+            self.check_framing()?;
             match self.stream.read(&mut data) {
                 Ok(0) => return Ok(None),
                 Ok(count) => self.pending.extend(self.reader.feed(&data[..count])),
@@ -152,7 +166,13 @@ impl LobbyTransport {
                 Err(error) => return Err(error),
             }
         }
-        Ok(None)
+    }
+
+    fn check_framing(&self) -> io::Result<()> {
+        match self.reader.error() {
+            Some(error) => Err(io::Error::new(io::ErrorKind::InvalidData, error)),
+            None => Ok(()),
+        }
     }
 
     fn handle_frame(&mut self, frame: Vec<u8>) -> io::Result<Option<Event>> {
@@ -197,8 +217,168 @@ impl LobbyTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
     use std::net::{Ipv4Addr, TcpListener};
     use std::thread;
+
+    fn budget() -> serde_json::Value {
+        let contract: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../fixtures/behavior/jam-framing-v1.json"
+        ))
+        .unwrap();
+        let bounds = &contract["bounded_reader"];
+        assert_eq!(bounds["lobby_payload_limit"], MAX_INBOUND_PAYLOAD);
+        bounds.clone()
+    }
+
+    fn peers() -> (TcpStream, LobbyTransport) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client
+            .set_write_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        let channel = Channel {
+            rx: Jam::new(&[1; 32]),
+            tx: Jam::new(&[2; 32]),
+            seq: 42,
+        };
+        let mut transport = LobbyTransport::new(stream, channel).unwrap();
+        transport.set_deadline(Some(Instant::now() + Duration::from_secs(10)));
+        (client, transport)
+    }
+
+    #[test]
+    fn oversized_header_ends_only_its_peer_after_the_valid_prefix() {
+        let declared = budget()["lobby_payload_limit"].as_u64().unwrap() as usize + 1;
+        let mut wire = Vec::new();
+        let mut tx = Jam::new(&[1; 32]);
+        // The same three complete payloads as the framing example, plus a
+        // final control that produces no event before the bad header.
+        let group = *b"RAIN";
+        let mut announce = vec![jam_framing::CONTROL_WIRE, jam_framing::ANNOUNCE];
+        announce.extend_from_slice(&1u32.to_le_bytes());
+        announce.extend_from_slice(&group);
+        for frame in [
+            announce.as_slice(),
+            &[],
+            b"\x01\x2bbirch#021",
+            &jam_framing::CONNECTED,
+        ] {
+            jam_framing::send_frame(&mut wire, &mut tx, frame).unwrap();
+        }
+        let valid = wire.len();
+        let mut header = (declared as u32).to_be_bytes();
+        tx.crypt_in_place(&mut header[1..]);
+        wire.extend_from_slice(&header[1..]);
+        let expected = Some(Event::Message {
+            crc: u32::from_le_bytes(group),
+            offset: 0x2b,
+            body: b"birch#021".to_vec(),
+        });
+        for buffered in [true, false] {
+            let (mut client, mut peer) = peers();
+            if buffered {
+                // Force controls, data and the oversized header into one read.
+                peer.pending.extend(peer.reader.feed(&wire));
+                peer.mark_custom_handoff();
+            } else {
+                // Keep the connection open. No payload or EOF is required.
+                client.write_all(&wire).unwrap();
+            }
+            assert_eq!(peer.receive().unwrap(), Some(Event::Announced));
+            assert_eq!(peer.receive().unwrap(), expected);
+            assert_eq!(peer.event_predates_custom_handoff(), buffered);
+            let error = peer.receive().unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(
+                error
+                    .get_ref()
+                    .unwrap()
+                    .downcast_ref::<jam_framing::FrameTooLong>(),
+                Some(&jam_framing::FrameTooLong {
+                    declared,
+                    limit: MAX_INBOUND_PAYLOAD
+                })
+            );
+            assert_eq!(peer.before_handoff, 0);
+            assert!(peer.pending.is_empty());
+            assert!(!peer.reader.has_partial_frame());
+            assert_eq!(
+                peer.receive_until(|_| panic!("polled terminated peer"))
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
+
+            let (mut next, mut independent) = peers();
+            next.write_all(&wire[..valid]).unwrap();
+            assert_eq!(independent.receive().unwrap(), Some(Event::Announced));
+            assert_eq!(independent.receive().unwrap(), expected);
+        }
+    }
+
+    #[test]
+    #[ignore = "tier:t3a-runtime: requires the separately prepared 104319 lobby schemas"]
+    fn prepared_custom_settings_payloads_fit_lobby_frame_budget() {
+        use crate::lobby_custom_room::{GAME_REQUEST, LAST_SETTINGS_PART, is_edit};
+        use orpheus_wire::jam_codec::Value;
+
+        let root = std::path::PathBuf::from(std::env::var_os("ORPHEUS_RUNTIME_DIR").unwrap());
+        let schemas = Schemas::load(root.join("data/schemas_174.json")).unwrap();
+        let lengths: Vec<usize> =
+            serde_json::from_value(budget()["settings_sample_lengths"].clone()).unwrap();
+        assert_eq!(lengths.last(), Some(&MAX_INBOUND_PAYLOAD));
+        assert!(lengths.windows(2).all(|pair| pair[0] < pair[1]));
+        for wire_len in [65_535, 65_536, 65_537] {
+            assert!(lengths.contains(&(wire_len - 3)));
+        }
+        let base = schemas.base(GAME_REQUEST).unwrap();
+        let offset = u8::try_from(LAST_SETTINGS_PART - base).unwrap();
+        let mut fields = schemas.empty(GAME_REQUEST, LAST_SETTINGS_PART).unwrap();
+        let overhead = 2 + schemas
+            .encode(GAME_REQUEST, LAST_SETTINGS_PART, &fields)
+            .unwrap()
+            .len();
+        let mut tx = Jam::new(&[1; 32]);
+        let mut wire = Vec::new();
+        for &length in &lengths {
+            // Only synthetic text is used. Count the client wire and offset
+            // in the payload, and the u24 envelope separately.
+            assert!((overhead..=MAX_INBOUND_PAYLOAD).contains(&length));
+            fields.insert(0x168, Value::String("q".repeat(length - overhead)));
+            let mut frame = vec![1, offset];
+            frame.extend(
+                schemas
+                    .encode(GAME_REQUEST, LAST_SETTINGS_PART, &fields)
+                    .unwrap(),
+            );
+            assert_eq!(frame.len(), length);
+            jam_framing::send_frame(&mut wire, &mut tx, &frame).unwrap();
+        }
+
+        let (mut client, mut peer) = peers();
+        peer.groups.push(GAME_REQUEST);
+        let sender = thread::spawn(move || client.write_all(&wire));
+        for length in lengths {
+            let Some(Event::Message { crc, offset, body }) = peer.receive().unwrap() else {
+                panic!("missing settings frame of {length} bytes")
+            };
+            let id = base + u32::from(offset);
+            assert_eq!(
+                (crc, id, body.len() + 2),
+                (GAME_REQUEST, LAST_SETTINGS_PART, length)
+            );
+            let decoded = schemas.decode(crc, id, &body, true).unwrap();
+            assert_eq!(
+                decoded.get(&0x168),
+                Some(&Value::String("q".repeat(length - overhead)))
+            );
+            assert!(is_edit(&(crc, id, decoded)));
+        }
+        sender.join().unwrap().unwrap();
+        assert_eq!(peer.receive().unwrap(), None);
+    }
 
     #[test]
     fn custom_handoff_marks_buffered_frames_and_only_the_partial_frame_already_started() {
@@ -322,7 +502,6 @@ mod tests {
         ] {
             jam_framing::send_frame(&mut outgoing, &mut tx, frame).unwrap();
         }
-        use std::io::Write;
         client.write_all(&outgoing).unwrap();
         let mut replies = [0; 15];
         client.read_exact(&mut replies).unwrap();
