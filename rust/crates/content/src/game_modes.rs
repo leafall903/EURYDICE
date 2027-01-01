@@ -21,6 +21,10 @@ fn parse_guid(text: &str) -> Option<u64> {
         .trim()
         .strip_prefix("0x")
         .or_else(|| text.trim().strip_prefix("0X"))?;
+    // from_str_radix accepts a leading '+' and would alias another catalog row.
+    if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
     u64::from_str_radix(hex, 16).ok()
 }
 
@@ -173,7 +177,10 @@ mod tests {
     #[test]
     fn blank_names_do_not_mask_invalid_mode_keys() {
         for key in locale_contract().invalid_keys {
-            let input = serde_json::json!({(key.as_str()): {"name": ""}});
+            let input = serde_json::json!({
+                "0x1": {"name": "Neighbor"},
+                (key.as_str()): {"name": ""}
+            });
             let error =
                 GameModeCatalog::from_json(&input.to_string()).expect_err("invalid mode key");
             assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{key}");
