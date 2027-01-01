@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "case_id": "workshop-beam-v1",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "Pending live-client comparison of dual-endpoint beam projection bindings.",
+  "source": "Synthetic Workshop script verifying stable ID lifetime, dual-endpoint reevaluation, frozen endpoints, audience filtering, target-departure retirement, and explicit teardown.",
+  "script": [
+    "rule(\"Dual endpoint beams\") {",
+    "  event { Ongoing - Global; }",
+    "  actions {",
+    "    Create Beam Effect(All Players(Team 1), Good Beam, Players In Slot(0, Team 1), Players In Slot(1, Team 1), Color(Green), Visible To and Position);",
+    "    Global.DynamicId = Last Created Entity;",
+    "    Create Beam Effect(All Players(All Teams), Grapple Beam, Position Of(Players In Slot(0, Team 1)), Position Of(Players In Slot(1, Team 1)), Color(Blue), None);",
+    "    Global.FrozenId = Last Created Entity;",
+    "    Wait(0.048, Ignore Condition);",
+    "    Destroy Effect(Global.FrozenId);",
+    "  }",
+    "}"
+  ]
+}

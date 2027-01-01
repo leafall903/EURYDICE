@@ -556,3 +556,94 @@ fn departing_players_lose_cached_eyes_frozen_audiences_and_attached_marks_immedi
         assert_eq!(room.workshop_hud_for(72), other);
     }
 }
+
+#[test]
+fn dual_endpoint_beam_lifecycle_fixture_preserves_ids_and_retires_cleanly() {
+    #[derive(serde::Deserialize)]
+    struct Fixture {
+        schema_version: u8,
+        script: Vec<String>,
+    }
+    let case: Fixture = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/workshop-beam-v1.json"
+    ))
+    .expect("dual-endpoint beam fixture");
+    assert_eq!(case.schema_version, 1);
+    let mut room = room_with_script(&case.script.join("\n"));
+    add_player(&mut room, 73, 2, 1);
+    room.player_body_by_owner_mut(73).unwrap().team = 1;
+
+    // Tick 1: both beams created with distinct stable IDs.
+    room.step_workshop_tick(1);
+    let dyn_id = match room.workshop_vm().unwrap().global_var("DynamicId") {
+        Some(WorkshopValue::Entity(id)) => *id,
+        other => panic!("expected entity id for DynamicId, got {other:?}"),
+    };
+    let frz_id = match room.workshop_vm().unwrap().global_var("FrozenId") {
+        Some(WorkshopValue::Entity(id)) => *id,
+        other => panic!("expected entity id for FrozenId, got {other:?}"),
+    };
+    assert_ne!(dyn_id, frz_id);
+    assert_eq!(room.workshop_hud_for(71).marks.len(), 2);
+    assert_eq!(room.workshop_hud_for(72).marks.len(), 2);
+    // Player 73 is on Team 2, so only sees the All Players frozen beam.
+    assert_eq!(room.workshop_hud_for(73).marks.len(), 1);
+    assert_eq!(room.workshop_hud_for(73).marks[0].id, frz_id);
+
+    // Move both endpoints on tick 2: dynamic beam updates both ends, frozen beam stays fixed.
+    let initial_dyn = room.workshop_hud_for(71).marks[0].position;
+    let initial_end = room.workshop_hud_for(71).marks[0].end.unwrap();
+    let move_to = |room: &mut RoomSimulation, owner: u32, pos: [f64; 3]| {
+        room.player_body_by_owner_mut(owner).unwrap().mover = Mover::new(
+            MoverSettings::default(),
+            Arc::new(ContactWorld::new(Vec::new()).expect("contact world")),
+            pos,
+            0,
+            8,
+        )
+        .expect("moved");
+    };
+    move_to(&mut room, 71, [4.0, 1.0, 0.0]);
+    move_to(&mut room, 72, [8.0, 2.0, 0.0]);
+    room.step_workshop_tick(2);
+    let dyn_mark = room
+        .workshop_hud_for(71)
+        .marks
+        .into_iter()
+        .find(|m| m.id == dyn_id)
+        .expect("dynamic beam keeps its ID");
+    assert_eq!(dyn_mark.position, [4.0, 1.0, 0.0]);
+    assert_eq!(dyn_mark.end, Some([8.0, 2.0, 0.0]));
+    let frz_mark = room
+        .workshop_hud_for(73)
+        .marks
+        .into_iter()
+        .find(|m| m.id == frz_id)
+        .expect("frozen beam keeps its ID");
+    assert_eq!(frz_mark.position, initial_dyn);
+    assert_eq!(frz_mark.end, Some(initial_end));
+
+    // Tick 4 executes explicit Destroy Effect(FrozenId), leaving DynamicId alive.
+    for tick in 3..=5 {
+        room.step_workshop_tick(tick);
+    }
+    assert!(
+        room.workshop_hud_for(73).marks.is_empty(),
+        "explicit destroy must tear down frozen beam"
+    );
+    assert!(
+        room.workshop_hud_for(71)
+            .marks
+            .iter()
+            .any(|m| m.id == dyn_id),
+        "dynamic beam must survive frozen beam teardown"
+    );
+
+    // Departing endpoint 72 retires the dynamic beam cleanly without snapping to origin.
+    assert!(room.retire_player_owner(72).is_some());
+    room.step_workshop_tick(6);
+    assert!(
+        room.workshop_hud_for(71).marks.is_empty(),
+        "departed target must retire dual-endpoint beam"
+    );
+}
