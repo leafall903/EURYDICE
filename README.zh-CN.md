@@ -5,17 +5,26 @@
 [![License: OpenWatch Snapshot 1.0](https://img.shields.io/badge/License-OpenWatch_Snapshot_1.0-orange.svg)](LICENSE)
 [![Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/tqukqjAk7)
 
-[English](README.md) · [Releases](https://github.com/leafall903/EURYDICE/releases) · [架构文档](docs/NATIVE_SERVER_ARCHITECTURE.md) · [Lua Mod 文档](docs/LUA_MOD_API.md) · [进度状态](docs/STATE.md) · [路线图](docs/ROADMAP.md)
+[English](README.md) · [协作看板](https://github.com/users/leafall903/projects/4) · [Releases](https://github.com/leafall903/EURYDICE/releases) · [架构文档](docs/NATIVE_SERVER_ARCHITECTURE.md) · [Lua Mod 文档](docs/LUA_MOD_API.md) · [进度状态](docs/STATE.md) · [路线图](docs/ROADMAP.md) · [CLA](CLA.md)
 
 > **EURYDICE** 是从 [ORPHEUS](https://github.com/leafall903/ORPHEUS) 衍生出的独立仓库，采用 **OpenWatch Snapshot License — Version 1.0**（`LicenseRef-OpenWatch-Snapshot-1.0`），用于将 OpenWatch 的 `1.74.0.0.104319` 实现移植到 Rust。上游 ORPHEUS 继续保持 MIT 协议独立演进。
 
-《守望先锋 1》（`1.74.0.0.104319`）开源服务端，使用 Rust 编写。包含本地战网登录、大厅与 62.5 Hz 对局服（支持训练靶场、怪鼠复仇与自定义房间），首次启动直接从本地 1.74 客户端提取所需数据，支持创意工坊脚本（`.ow`）、Lua 5.4 Mod 与网页 3D 调试视图。
+《守望先锋 1》（`1.74.0.0.104319`）非商业源码可用服务端，使用 Rust 编写。包含本地战网登录、大厅与 62.5 Hz 对局服（支持训练靶场、怪鼠复仇与自定义房间），首次启动直接从本地 1.74 客户端提取所需数据，支持创意工坊脚本（`.ow`）、Lua 5.4 Mod 与网页 3D 调试视图。
+
+## 项目定位与多人协作
+
+- **与 ORPHEUS / OpenWatch 的关系：** EURYDICE 衍生自 [ORPHEUS](https://github.com/leafall903/ORPHEUS)（MIT），采用 **OpenWatch Snapshot License 1.0**（`LicenseRef-OpenWatch-Snapshot-1.0`），用于快速将 OpenWatch 的 `1.74.0.0.104319` Go 实现移植到 Rust，而不影响 ORPHEUS 的 MIT 自由度。代码保持 `ORPHEUS -> EURYDICE` 单向同步。
+- **唯一协作入口：** 所有任务规划与实时进度均以 [EURYDICE Collaboration Board](https://github.com/users/leafall903/projects/4) 为准，包含 **12 个子系统 Epic**（`#6`–`#17`）和 **147 张去重 F-ID 任务卡**（`#18`–`#164`）。
+- **状态与认领规则：** 使用 `READY`、`BLOCKED`、`IN_PROGRESS`、`REVIEW`、`DONE`、`DEFERRED` 六种状态。
+  - **单任务单负责人：** 认领前必须确认前置依赖全部为 `DONE`、无已有负责人、且与活跃任务/开放 PR 无文件冲突。
+  - **代码合并与实机验收分离：** 代码合并后仅进入 `REVIEW`（`evidence/live-pending`），**不解锁**后继依赖；完成全部验收（含 `104319` 实机验收）标记为 `DONE` 后才关单并解锁 `BLOCKED` 后继任务。
+  - **CLA：** 向 EURYDICE 提交 PR 或代码被合并即视为同意 [CLA.md](CLA.md)。
 
 ## 快速开始
 
 需要 Windows 与本地 Overwatch `1.74.0.0.104319` 客户端（`_retail_\Overwatch.exe`）。
 
-前往 [Releases](https://github.com/leafall903/ORPHEUS/releases) 下载最新压缩包，解压后在目录中运行：
+前往 [Releases](https://github.com/leafall903/EURYDICE/releases) 下载最新压缩包，解压后在目录中运行：
 
 ```powershell
 .\eurydice.exe play --game "D:\Overwatch" --windowed
