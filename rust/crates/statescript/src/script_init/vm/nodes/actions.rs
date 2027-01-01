@@ -631,11 +631,112 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             self.write(target, root)?;
             return Ok(true);
         }
-        if indexed && !field(fields, "m_key").is_null() {
-            self.report(site, Issue::UnsupportedField("SetVar map key"));
-            return Ok(false);
-        }
         let index = field(fields, "m_index");
+        let key = field(fields, "m_key");
+        if indexed && !key.is_null() {
+            if !index.is_null() {
+                self.report(site, Issue::UnsupportedField("SetVar map key"));
+                return Ok(false);
+            }
+            // A linked provider or foreign entity requires its own read/write
+            // transaction. Never publish a local shadow of its effective value.
+            if destination.variable.id == 0
+                || !field(field(fields, "m_out_Var"), "m_entity").is_null()
+                || (matches!(destination.variable.scope, script_expr::Scope::Entity)
+                    && !field(fields, "m_entity").is_null())
+                || self
+                    .machine
+                    .links
+                    .get(&target)
+                    .is_some_and(|links| !links.is_empty())
+            {
+                self.report(site, Issue::UnsupportedField("SetVar map destination"));
+                return Ok(false);
+            }
+            let Some(key) = self.evaluate(id, node, key, None) else {
+                return Ok(false);
+            };
+            if key == Value::Null {
+                self.report(site, Issue::UnsupportedField("SetVar map key"));
+                return Ok(false);
+            }
+            let mut rows = match self.machine.value(target, None) {
+                Value::Null => Vec::new(),
+                Value::Map(rows) => rows,
+                _ => {
+                    self.report(site, Issue::UnsupportedField("SetVar map storage"));
+                    return Ok(false);
+                }
+            };
+            // Ordered single-key update, after OpenWatch Team (2026),
+            // internal/game/script/nodes/actions.go, store (file SHA-256 d05e3227dbf4,
+            // LicenseRef-OpenWatch-Snapshot-1.0). Match the same first row as
+            // script_expr::index, retaining its original key and duplicate rows.
+            if let Some((_, slot)) = rows.iter_mut().find(|(entry, _)| equal(entry, &key)) {
+                *slot = value;
+            } else {
+                if rows.len() >= usize::from(u16::MAX) {
+                    self.report(
+                        site,
+                        Issue::UnsupportedField("SetVar map exceeds the wire count"),
+                    );
+                    return Ok(false);
+                }
+                rows.push((key, value));
+            }
+            // A dynamic input can refer back to the old map. Bound the
+            // resulting value, not just the depth of its source expression.
+            fn storage_cost(value: &Value, depth: usize, cost: &mut usize) -> bool {
+                if depth >= script_expr::MAX_CONFIG_DEPTH {
+                    return false;
+                }
+                match value {
+                    Value::Array(items) => {
+                        *cost += items.len();
+                        items.iter().all(|item| storage_cost(item, depth + 1, cost))
+                    }
+                    Value::Map(rows) => {
+                        *cost += rows.len();
+                        rows.iter().all(|(k, v)| {
+                            storage_cost(k, depth + 1, cost) && storage_cost(v, depth + 1, cost)
+                        })
+                    }
+                    Value::IdentifierMap(map) => map.entries().all(|(_, v)| {
+                        *cost += 1;
+                        storage_cost(v, depth + 1, cost)
+                    }),
+                    _ => true,
+                }
+            }
+            let next = Value::Map(rows);
+            let mut cost = 0;
+            if !storage_cost(&next, 0, &mut cost) {
+                self.report(site, Issue::Expression(EvalError::NestingExceeded));
+                return Ok(false);
+            }
+            self.machine.work_left =
+                self.machine
+                    .work_left
+                    .checked_sub(cost)
+                    .ok_or(InitFault::WorkBudget {
+                        limit: self.machine.max_work,
+                        operation: "SetVar map storage",
+                    })?;
+            // The compact writer selects a different key width for an
+            // all-integer map. Check the staged shape before notifying readers.
+            if crate::script_wire::write_value(
+                &mut orpheus_wire::bits::BitWriter::new(),
+                &next,
+                crate::script_wire::ValueEncoding::Compact,
+            )
+            .is_err()
+            {
+                self.report(site, Issue::UnsupportedField("SetVar map wire value"));
+                return Ok(false);
+            }
+            self.write(target, next)?;
+            return Ok(true);
+        }
         if indexed && !index.is_null() {
             let index = if index.is_object() {
                 let Some(value) = self.evaluate(id, node, index, None) else {
@@ -745,5 +846,354 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             count: count.wrapping_add(1),
             fresh_at: (now / FRAME_MS > start / FRAME_MS).then_some(now),
         }
+    }
+}
+
+#[cfg(test)]
+mod keyed_write_tests {
+    use super::*;
+    use crate::script_init::{
+        Component, EmptyWorld, MAX_INIT_WORK, Root,
+        tests::{graph, node, plug, store, var},
+    };
+    use crate::script_wire::{ValueEncoding, Variables, write_value};
+    use orpheus_wire::bits::BitWriter;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    fn fixture() -> Json {
+        let data: Json = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../fixtures/behavior/statescript-keyed-write-v1.json"
+        )))
+        .unwrap();
+        assert_eq!(data["schema_version"], 1);
+        assert_eq!(data["case_id"], "statescript-keyed-write-v1");
+        data
+    }
+
+    fn scalar(input: &Json) -> Value {
+        match input {
+            Json::Bool(v) => Value::Bool(*v),
+            Json::Null => Value::Null,
+            _ => Value::Integer(input.as_i64().unwrap()),
+        }
+    }
+
+    fn rows(input: &Json) -> Value {
+        Value::Map(
+            input
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| (scalar(&row[0]), scalar(&row[1])))
+                .collect(),
+        )
+    }
+
+    fn action(pos: u16, mut fields: Json, next: Option<u16>) -> Json {
+        if let Some(next) = next {
+            fields["m_outPlug"] = plug(&[(next, "m_inPlug")], &[]);
+        }
+        node(pos, "STUStatescriptActionSetVar", None, fields)
+    }
+
+    #[test]
+    fn entry_overwrites_first_equal_key_and_appends_in_order() {
+        let f = fixture();
+        let input = &f["input"];
+        let expected = &f["expected"];
+        let mut nodes = vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({"m_outPlug":plug(&[(1,"m_inPlug")],&[])}),
+            ),
+            action(
+                1,
+                json!({"m_out_Var":var(10,false), "m_key":input["draw_key"], "m_value":input["replacement"]}),
+                Some(2),
+            ),
+        ];
+        for step in input["steps"].as_array().unwrap() {
+            let pos = u16::try_from(nodes.len()).unwrap();
+            nodes.push(action(
+                pos,
+                json!({"m_out_Var":var(10,false),"m_key":step["key"],"m_value":step["value"]}),
+                Some(pos + 1),
+            ));
+        }
+        nodes.push(action(
+            5,
+            json!({"m_out_Var":var(11,false),"m_value":var(10,false)}),
+            Some(6),
+        ));
+        let mut root = Root::new(1, 42);
+        root.variables.insert(10, rows(&input["initial"]));
+        for (i, key) in [json!(5), json!(false), json!(3), input["absent"].clone()]
+            .iter()
+            .enumerate()
+        {
+            let slot = 20 + i as u32;
+            root.variables.insert(slot, scalar(key));
+            let lookup = json!({"$":"STU_919FD47C", "m_expression":{
+                "m_opcodes":[8,0,8,1,17,0], "m_dynamicVars":[var(10,false),var(slot,false)], "m_D99EF254":[]
+            }});
+            let pos = 6 + i as u16;
+            nodes.push(action(
+                pos,
+                json!({"m_out_Var":var(slot+10,false),"m_value":lookup}),
+                (i < 3).then_some(pos + 1),
+            ));
+        }
+        let component = Component::start(
+            Arc::new(store(vec![graph(42, nodes, json!([]), json!([0]))])),
+            42,
+            Variables::new(),
+            vec![root],
+            0,
+            &mut EmptyWorld,
+            MAX_INIT_WORK,
+        )
+        .unwrap();
+        let snapshot = component.snapshot().unwrap();
+        assert!(
+            snapshot.diagnostics.is_empty(),
+            "{:?}",
+            snapshot.diagnostics
+        );
+        let vars = &snapshot.instances[&1].variables;
+        let mut wrong = expected["rows"].clone();
+        wrong.as_array_mut().unwrap().swap(0, 1);
+        assert_ne!(vars[&11], rows(&wrong));
+        let ordered = rows(&expected["rows"]);
+        assert_eq!(vars[&11], ordered);
+        assert_eq!(vars[&10], ordered);
+        assert_eq!(
+            json!(component.random_checkpoint().draws),
+            expected["draws"]
+        );
+        for (i, item) in expected["readback"].as_array().unwrap().iter().enumerate() {
+            assert_eq!(vars[&(30 + i as u32)], scalar(item));
+        }
+        let mut actual = BitWriter::new();
+        let mut reference = BitWriter::new();
+        write_value(&mut actual, &vars[&10], ValueEncoding::Compact).unwrap();
+        write_value(&mut reference, &ordered, ValueEncoding::Compact).unwrap();
+        assert_eq!(actual, reference);
+    }
+
+    fn mounted(fields: Json, initial: Value) -> Component {
+        let nodes = vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({"m_outPlug":plug(&[(1,"m_beginPlug")],&[])}),
+            ),
+            node(
+                1,
+                "STUStatescriptStateBooleanSwitch",
+                Some(0),
+                json!({"m_condition":var(10,false)}),
+            ),
+            action(2, fields, Some(3)),
+            action(3, json!({"m_out_Var":var(11,false),"m_value":true}), None),
+        ];
+        let mut root = Root::new(1, 42);
+        root.variables.insert(10, initial);
+        Component::start(
+            Arc::new(store(vec![graph(42, nodes, json!([1]), json!([0]))])),
+            42,
+            Variables::new(),
+            vec![root, Root::new(2, 42)],
+            0,
+            &mut EmptyWorld,
+            MAX_INIT_WORK,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn instance_write_notifies_only_its_reader_and_retains_false() {
+        let f = fixture();
+        let step = &f["input"]["steps"][0];
+        let mut c = mounted(
+            json!({"m_out_Var":var(10,false),"m_key":var(12,false),"m_value":step["value"]}),
+            Value::Null,
+        );
+        c.set_instance_variable(1, 12, scalar(&step["key"]), &mut EmptyWorld)
+            .unwrap();
+        let switch = |c: &Component, instance: u16| {
+            c.snapshot().unwrap().instances[&instance].states[&0].kind
+        };
+        assert_eq!(switch(&c, 1), StateKind::BooleanSwitch(false));
+        assert!(c.run_host_action(1, 2, &mut EmptyWorld).unwrap());
+        c.run_now(&mut EmptyWorld).unwrap();
+        assert_eq!(switch(&c, 1), StateKind::BooleanSwitch(true));
+        assert_eq!(switch(&c, 2), StateKind::BooleanSwitch(false));
+        assert_eq!(c.instance_value(2, 10), Value::Null);
+        assert_eq!(c.instance_value(1, 11), Value::Bool(true));
+        let map = c.instance_value(1, 10);
+        assert_eq!(
+            map,
+            Value::Map(vec![(Value::Integer(0), Value::Bool(false))])
+        );
+        assert_eq!(
+            script_expr::index(map.clone(), &Value::Bool(false)),
+            Value::Bool(false)
+        );
+        assert_eq!(
+            script_expr::index(map, &scalar(&f["input"]["absent"])),
+            Value::Null
+        );
+    }
+
+    #[test]
+    fn invalid_destination_key_or_value_cannot_publish_or_continue() {
+        let f = fixture();
+        let original = rows(&f["input"]["initial"]);
+        let nested = json!({"$":"STU_919FD47C","m_expression":{
+            "m_opcodes":[8,0,6,0,17,0],"m_dynamicVars":[var(10,false)],"m_D99EF254":[0]
+        }});
+        let bad = json!({"$":"STUConfigVarDynamic","m_identifier":-1});
+        for (patch, before, reason) in [
+            (
+                json!({"m_index":0}),
+                original.clone(),
+                Some("SetVar map key"),
+            ),
+            (
+                json!({"m_out_Var":nested}),
+                original.clone(),
+                Some("combined expression/index destination"),
+            ),
+            (
+                json!({"m_out_Var":var(0,false)}),
+                original.clone(),
+                Some("SetVar map destination"),
+            ),
+            (json!({"m_out_Var":bad}), original.clone(), None),
+            (json!({"m_key":bad}), original.clone(), None),
+            (
+                json!({"m_value":bad,"m_key":f["input"]["draw_key"]}),
+                original.clone(),
+                None,
+            ),
+            (
+                json!({"m_key":var(74,false)}),
+                original.clone(),
+                Some("SetVar map key"),
+            ),
+            (
+                json!({"m_key":65536}),
+                original.clone(),
+                Some("SetVar map wire value"),
+            ),
+            (
+                json!({}),
+                Value::Array(vec![Value::Integer(1)]),
+                Some("SetVar map storage"),
+            ),
+            (
+                json!({}),
+                Value::IdentifierMap(Default::default()),
+                Some("SetVar map storage"),
+            ),
+            (
+                json!({"m_out_Var":var(10,true),"m_entity":var(52,false)}),
+                original.clone(),
+                Some("SetVar map destination"),
+            ),
+        ] {
+            let mut fields = json!({"m_out_Var":var(10,false),"m_key":5,"m_value":19});
+            fields
+                .as_object_mut()
+                .unwrap()
+                .extend(patch.as_object().unwrap().clone());
+            let mut c = mounted(fields, before.clone());
+            let revision = c.snapshot().unwrap().instances[&1].revision;
+            assert!(
+                !c.run_host_action(1, 2, &mut EmptyWorld).unwrap(),
+                "{patch}"
+            );
+            let snap = c.snapshot().unwrap();
+            assert_eq!(snap.instances[&1].revision, revision, "{patch}");
+            assert_eq!(snap.instances[&1].variables[&10], before);
+            assert!(!snap.instances[&1].variables.contains_key(&11));
+            assert!(!snap.variables.contains_key(&10));
+            assert_eq!(c.random_checkpoint().draws, 0);
+            assert_eq!(snap.diagnostics.len(), 1, "{patch}: {:?}", snap.diagnostics);
+            let diag = &snap.diagnostics[0];
+            assert_eq!(diag.site.node, Some(2));
+            if let Some(reason) = reason {
+                assert_eq!(diag.issue, Issue::UnsupportedField(reason));
+            } else {
+                assert!(matches!(diag.issue, Issue::Expression(_)));
+            }
+        }
+    }
+
+    #[test]
+    fn count_and_budget_fail_before_mutation_but_a_full_map_can_replace() {
+        let f = fixture();
+        let count = f["input"]["wire_limit"].as_u64().unwrap() as usize;
+        let original = Value::Map(
+            (0..count)
+                .map(|k| (Value::Integer(k as i64), Value::Integer(1)))
+                .collect(),
+        );
+        let fields = json!({"m_out_Var":var(10,false),"m_key":var(12,false),"m_value":42});
+        let mut c = mounted(fields.clone(), original.clone());
+        c.set_instance_variable(1, 12, Value::Integer(count as i64), &mut EmptyWorld)
+            .unwrap();
+        assert!(!c.run_host_action(1, 2, &mut EmptyWorld).unwrap());
+        assert_eq!(
+            c.snapshot().unwrap().diagnostics[0].issue,
+            Issue::UnsupportedField("SetVar map exceeds the wire count")
+        );
+        assert_eq!(c.instance_value(1, 10), original);
+        assert_eq!(c.instance_value(1, 11), Value::Null);
+        c.set_instance_variable(1, 12, Value::Integer(0), &mut EmptyWorld)
+            .unwrap();
+        assert!(c.run_host_action(1, 2, &mut EmptyWorld).unwrap());
+        let Value::Map(updated) = c.instance_value(1, 10) else {
+            panic!("expected map")
+        };
+        assert_eq!(updated.len(), count);
+        assert_eq!(updated[0], (Value::Integer(0), Value::Integer(42)));
+
+        let before = rows(&f["input"]["initial"]);
+        let nested = (1..script_expr::MAX_CONFIG_DEPTH)
+            .fold(Value::Integer(1), |v, _| Value::Array(vec![v]));
+        let mut c = mounted(
+            json!({"m_out_Var":var(10,false),"m_key":5,"m_value":var(12,false)}),
+            before.clone(),
+        );
+        c.set_instance_variable(1, 12, nested, &mut EmptyWorld)
+            .unwrap();
+        assert!(!c.run_host_action(1, 2, &mut EmptyWorld).unwrap());
+        assert_eq!(
+            c.snapshot().unwrap().diagnostics[0].issue,
+            Issue::Expression(EvalError::NestingExceeded)
+        );
+        assert_eq!(c.instance_value(1, 10), before);
+        assert_eq!(c.instance_value(1, 11), Value::Null);
+
+        let mut c = mounted(fields, before.clone());
+        c.set_instance_variable(1, 12, Value::Integer(5), &mut EmptyWorld)
+            .unwrap();
+        c.machine.max_work = 1;
+        assert!(matches!(
+            c.run_host_action(1, 2, &mut EmptyWorld),
+            Err(InitFault::WorkBudget {
+                operation: "SetVar map storage",
+                ..
+            })
+        ));
+        let vars = &c.machine.snapshot.instances[&1].variables;
+        assert_eq!(vars[&10], before);
+        assert!(!vars.contains_key(&11));
     }
 }

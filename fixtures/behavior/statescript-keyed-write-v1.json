@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "case_id": "statescript-keyed-write-v1",
+  "target_build": 104319,
+  "source": "Synthetic SetVar entries with duplicate ordered keys and a single-draw key expression.",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "Compare the order and typed values received after a keyed write in a normal room.",
+  "input": {
+    "initial": [[5, 11], [7, 12], [5, 13]],
+    "draw_key": {
+      "$": "STU_919FD47C",
+      "m_expression": {"m_opcodes": [14, 0, 14, 1, 69, 0], "m_dynamicVars": [], "m_D99EF254": []},
+      "m_configVars": [{"$": "STUConfigVarInt", "m_value": 5}, {"$": "STUConfigVarInt", "m_value": 5}]
+    },
+    "steps": [
+      {"key": 0, "value": false},
+      {"key": false, "value": 21},
+      {"key": 3, "value": false}
+    ],
+    "replacement": 41,
+    "absent": 99,
+    "wire_limit": 65535
+  },
+  "expected": {
+    "rows": [[5, 41], [7, 12], [5, 13], [0, 21], [3, false]],
+    "draws": 1,
+    "readback": [41, 21, false, null]
+  }
+}
