@@ -1488,3 +1488,6 @@ fn invalid_bind_host(value: &str) -> io::Error {
 fn invalid(error: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, error.to_string())
 }
+
+#[cfg(test)]
+mod chat_tests;
