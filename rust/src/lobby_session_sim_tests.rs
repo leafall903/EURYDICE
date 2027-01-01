@@ -201,7 +201,7 @@ fn mode_entity_variables(
     vars
 }
 
-fn handshake(client: &mut TcpStream) -> (Jam, Jam) {
+pub(crate) fn handshake(client: &mut TcpStream) -> (Jam, Jam) {
     fn proof(first: &[u8], second: &[u8]) -> [u8; 32] {
         use hmac::{Hmac, Mac};
         use sha2::Sha256;

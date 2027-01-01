@@ -1,8 +1,29 @@
 {
   "schema_version": 1,
   "case_id": "lobby-text-chat-v1",
+  "target_build": 104319,
   "source": {"basis": "Synthetic posts in a two-peer General channel and a solo Match channel."},
   "evidence": "rust-headless-synthetic",
-  "input": {"general": "Olá, lobby!", "match": "Olá, partida!", "other_channel": "wrong channel"},
-  "expected": {"general_members": 2, "match_members": 1, "general_kind": 7, "match_kind": 6}
+  "input": {
+    "general": "Olá, lobby!",
+    "match": "Olá, partida!",
+    "other_channel": "wrong channel",
+    "party": "Olá, grupo!",
+    "whisper": "Pronto? 好！",
+    "match_id": [18, 19],
+    "flags": 3,
+    "multibyte": "界",
+    "repeat": 1365
+  },
+  "expected": {
+    "general_members": 2,
+    "match_members": 1,
+    "general_kind": 7,
+    "match_kind": 6,
+    "general_recipients": ["Alpha", "Beta"],
+    "match_recipients": ["Gamma"],
+    "party_recipients": ["Alpha", "Gamma"],
+    "whisper_recipients": ["Gamma"],
+    "max_text_bytes": 4096
+  }
 }
