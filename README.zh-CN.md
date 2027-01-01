@@ -18,7 +18,7 @@
 前往 [Releases](https://github.com/leafall903/ORPHEUS/releases) 下载最新压缩包，解压后在目录中运行：
 
 ```powershell
-.\orpheus.exe play --game "D:\Overwatch" --windowed
+.\eurydice.exe play --game "D:\Overwatch" --windowed
 ```
 
 `--game` 仅首次运行需要指定，之后会自动记住路径，提取的运行数据缓存在 `%LOCALAPPDATA%\ORPHEUS\runtime-104319`。如果客户端停在登录界面，输入任意账号密码即可进入主菜单。加上 `--debug-port 3726 --debug-control` 可在 `http://127.0.0.1:3726` 打开网页 3D 视图与房间控制台。
@@ -27,13 +27,13 @@
 
 ![在 104319 客户端中运行的 VAXTA 瞄准训练模式](docs/assets/workshop-vaxta.jpg)
 
-ORPHEUS 可在自定义游戏中运行《守望先锋》创意工坊脚本（`.ow`）。试玩自带的瞄准训练模式：
+Eurydice 可在自定义游戏中运行《守望先锋》创意工坊脚本（`.ow`）。试玩自带的瞄准训练模式：
 
 1. 打开「开始游戏」>「游戏浏览器」>「创建」>「设置」
 2. 点击「导入代码」，输入 `VAXTA` 并按回车
 3. 返回后点击「开始」
 
-**使用自己的模式：** 将英文脚本文本保存为 `orpheus.exe` 旁的 `assets/workshop/MYMODE.ow`（文件名最多 8 个字符，仅限 `A-Z` 与 `0-9`），然后导入 `MYMODE`。代码从该文件夹读取，不会联网下载。想把模式里的文字换成中文，请看[翻译模式（英文）](docs/WORKSHOP.md#translating-a-mode)。
+**使用自己的模式：** 将英文脚本文本保存为 `eurydice.exe` 旁的 `assets/workshop/MYMODE.ow`（文件名最多 8 个字符，仅限 `A-Z` 与 `0-9`），然后导入 `MYMODE`。代码从该文件夹读取，不会联网下载。想把模式里的文字换成中文，请看[翻译模式（英文）](docs/WORKSHOP.md#translating-a-mode)。
 
 **已支持：** 规则、循环、子程序、变量、机器人、HUD 文本与地图文本、基础效果。包含未知动作、值或事件的规则会被跳过，未知名称会列在服务端日志中，其余规则照常运行。
 
@@ -53,16 +53,16 @@ cargo run --profile playtest --features "inspector,lua-mods" --bin orpheus -- pl
 加载创意工坊或 Lua Mod（对局期间在服务端终端输入 `reload` 回车可热重载）：
 
 ```powershell
-.\orpheus.exe play --workshop-script assets/workshop/parkour_and_arena.ow --mod-script assets/mods/custom_skins.lua
+.\eurydice.exe play --workshop-script assets/workshop/parkour_and_arena.ow --mod-script assets/mods/custom_skins.lua
 ```
 
 ## 独立开服与常用命令
 
 ```powershell
-orpheus serve --host 192.168.1.10   # 仅启动服务端（默认绑定 127.0.0.1）
-orpheus host                        # 监听局域网网卡开服
-orpheus join 192.168.1.10:1119      # 用本机客户端连接指定服务器
-orpheus doctor                      # 检查客户端路径、缓存与本地端口
+eurydice serve --host 192.168.1.10   # 仅启动服务端（默认绑定 127.0.0.1）
+eurydice host                        # 监听局域网网卡开服
+eurydice join 192.168.1.10:1119      # 用本机客户端连接指定服务器
+eurydice doctor                      # 检查客户端路径、缓存与本地端口
 cargo test --locked --workspace     # 运行测试套件（无需游戏文件）
 ```
 

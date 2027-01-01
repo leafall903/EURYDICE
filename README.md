@@ -18,7 +18,7 @@ Requires Windows and a local Overwatch `1.74.0.0.104319` client (`_retail_\Overw
 Download the latest archive from [Releases](https://github.com/leafall903/ORPHEUS/releases), extract it, and run:
 
 ```powershell
-.\orpheus.exe play --game "D:\Overwatch" --windowed
+.\eurydice.exe play --game "D:\Overwatch" --windowed
 ```
 
 `--game` is only needed on the first run — the path is saved afterwards, and extracted runtime data is cached in `%LOCALAPPDATA%\ORPHEUS\runtime-104319`. If the client shows a login screen, enter any username and password to reach the main menu. Add `--debug-port 3726 --debug-control` to enable the web 3D inspector at `http://127.0.0.1:3726`.
@@ -27,13 +27,13 @@ Download the latest archive from [Releases](https://github.com/leafall903/ORPHEU
 
 ![The VAXTA aim trainer running in the 104319 client](docs/assets/workshop-vaxta.jpg)
 
-ORPHEUS runs Overwatch Workshop scripts (`.ow`) in custom games. To play the bundled aim trainer:
+Eurydice runs Overwatch Workshop scripts (`.ow`) in custom games. To play the bundled aim trainer:
 
 1. `PLAY` > `GAME BROWSER` > `+ CREATE` > `SETTINGS`
 2. Click `Import Code`, type `VAXTA` and press Enter
 3. Go back and press `START`
 
-**Your own mode:** save its script text, in English, as `assets/workshop/MYMODE.ow` next to `orpheus.exe` (up to eight characters, `A-Z` and `0-9`) and import `MYMODE`. Codes are read from this folder, not from the internet. To play a mode in your own language, see [Translating a mode](docs/WORKSHOP.md#translating-a-mode).
+**Your own mode:** save its script text, in English, as `assets/workshop/MYMODE.ow` next to `eurydice.exe` (up to eight characters, `A-Z` and `0-9`) and import `MYMODE`. Codes are read from this folder, not from the internet. To play a mode in your own language, see [Translating a mode](docs/WORKSHOP.md#translating-a-mode).
 
 **Works:** rules, loops, subroutines, variables, dummy bots, HUD and in-world texts, basic effects. A rule with an unknown action, value or event is skipped, the unknown names are listed in the server log, and the other rules still run.
 
@@ -53,16 +53,16 @@ cargo run --profile playtest --features "inspector,lua-mods" --bin orpheus -- pl
 To load Workshop rules or Lua mods (type `reload` in the server console to hot-reload):
 
 ```powershell
-.\orpheus.exe play --workshop-script assets/workshop/parkour_and_arena.ow --mod-script assets/mods/custom_skins.lua
+.\eurydice.exe play --workshop-script assets/workshop/parkour_and_arena.ow --mod-script assets/mods/custom_skins.lua
 ```
 
 ## Dedicated Server & CLI
 
 ```powershell
-orpheus serve --host 192.168.1.10   # Dedicated server (defaults to 127.0.0.1)
-orpheus host                        # Host on all LAN interfaces
-orpheus join 192.168.1.10:1119      # Connect local client to a server
-orpheus doctor                      # Check client install, cache, and ports
+eurydice serve --host 192.168.1.10   # Dedicated server (defaults to 127.0.0.1)
+eurydice host                        # Host on all LAN interfaces
+eurydice join 192.168.1.10:1119      # Connect local client to a server
+eurydice doctor                      # Check client install, cache, and ports
 cargo test --locked --workspace     # Run test suite (no game files required)
 ```
 
