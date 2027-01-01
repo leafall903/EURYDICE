@@ -165,6 +165,34 @@ jobs:
               if (fid) byFid.set(fid, item);
             }
 
+            const isSatisfied = (status) => status === "REVIEW" || status === "DONE";
+
+            const unlockDependents = async (newlySatisfiedNums) => {
+              const satisfiedFids = new Set();
+              for (const [fid, it] of byFid.entries()) {
+                if (newlySatisfiedNums.has(it.content.number) || isSatisfied(getSelect(it, "Status"))) {
+                  satisfiedFids.add(fid);
+                }
+              }
+
+              for (const cand of items) {
+                if (cand.content?.__typename !== "Issue") continue;
+                if (getSelect(cand, "Status") !== "BLOCKED") continue;
+                const deps = [...new Set(getText(cand, "Dependencies").match(/\bF-[A-Z]\d{2}\b/g) || [])];
+                if (deps.length === 0) continue;
+                if (deps.every((d) => satisfiedFids.has(d))) {
+                  await setSelect(cand.id, statusField, "READY");
+                  await github.rest.issues.createComment({
+                    owner: repoOwner,
+                    repo: repoName,
+                    issue_number: cand.content.number,
+                    body: `All prerequisite tasks (${deps.join(", ")}) are merged (\`REVIEW\`/\`DONE\`). Unlocked to \`READY\`.`,
+                  });
+                  core.info(`Unlocked #${cand.content.number} -> READY`);
+                }
+              }
+            };
+
             if (context.eventName === "pull_request_target") {
               const pr = context.payload.pull_request;
               const text = `${pr.title || ""}\n${pr.body || ""}`;
@@ -182,6 +210,7 @@ jobs:
                 if (item) matched.add(item);
               }
 
+              const newlySatisfied = new Set();
               for (const item of matched) {
                 if (item.content.state !== "OPEN") continue;
                 const num = item.content.number;
@@ -199,7 +228,12 @@ jobs:
                   issue_number: num,
                   body: `Merged in #${pr.number}. Moved to \`REVIEW\` (\`evidence/live-pending\`) pending live verification.`,
                 });
+                newlySatisfied.add(num);
                 core.info(`Advanced #${num} to REVIEW from PR #${pr.number}`);
+              }
+
+              if (newlySatisfied.size > 0) {
+                await unlockDependents(newlySatisfied);
               }
             } else if (context.eventName === "issues") {
               const num = context.payload.issue.number;
@@ -221,27 +255,5 @@ jobs:
                 if (err.status !== 404) throw err;
               }
 
-              const doneFids = new Set();
-              for (const [fid, it] of byFid.entries()) {
-                if (it.content.number === num || getSelect(it, "Status") === "DONE") {
-                  doneFids.add(fid);
-                }
-              }
-
-              for (const cand of items) {
-                if (cand.content?.__typename !== "Issue") continue;
-                if (getSelect(cand, "Status") !== "BLOCKED") continue;
-                const deps = [...new Set(getText(cand, "Dependencies").match(/\bF-[A-Z]\d{2}\b/g) || [])];
-                if (deps.length === 0) continue;
-                if (deps.every((d) => doneFids.has(d))) {
-                  await setSelect(cand.id, statusField, "READY");
-                  await github.rest.issues.createComment({
-                    owner: repoOwner,
-                    repo: repoName,
-                    issue_number: cand.content.number,
-                    body: `All prerequisite tasks (${deps.join(", ")}) are now \`DONE\`. Moved to \`READY\`.`,
-                  });
-                  core.info(`Unlocked #${cand.content.number} -> READY`);
-                }
-              }
+              await unlockDependents(new Set([num]));
             }
