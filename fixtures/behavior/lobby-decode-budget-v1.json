@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "case_id": "lobby-decode-budget-v1",
+  "source": "Synthetic JAM layouts and loopback messages. Limits are host policy, independent of wire framing.",
+  "nested": {
+    "fields": [
+      {"type": 14, "off": 1, "count": 2, "array": false, "fields": [
+        {"type": 0, "off": 5, "count": -1, "array": true}
+      ]},
+      {"type": 12, "off": 2, "count": 0, "array": false},
+      {"type": 15, "off": 3, "count": 0, "array": false}
+    ],
+    "body": [2, 0, 0, 0, 1, 1, 0, 0, 0, 1, 255, 33, 0, 2, 0, 0, 0, 4, 8],
+    "expected": {
+      "nodes": 10,
+      "map_slots": 36,
+      "array_slots": 12,
+      "payload_bytes": 6,
+      "flags": [[true, false], [true]],
+      "text": "\ufffd!",
+      "blob": [4, 8]
+    }
+  },
+  "session": {
+    "login_names": ["first", "second"],
+    "array_elements": 4096,
+    "setting": 7,
+    "expected_settings_count": 4096
+  }
+}

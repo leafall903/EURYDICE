@@ -2,6 +2,8 @@
 //!
 //! This module assembles the currently ported initial messages for verification.
 //! The complete login and post-login handlers still have to be integrated.
+//! Phase-specific decode policy informed by OpenWatch internal/lobby/session.go
+//! (Copyright (C) 2026 OpenWatch Team, LicenseRef-OpenWatch-Snapshot-1.0).
 
 use std::{
     collections::BTreeMap,
@@ -15,7 +17,7 @@ use crate::{
     accounts::{Account, Accounts, account_id_for, battle_tag},
     battle_tag_query,
     collection::{Collection, HERO_CATALOG, PROGRESSION},
-    jam_codec::{Fields, Schemas, Value},
+    jam_codec::{CodecError, DecodeBudget, Fields, Schemas, Value},
     jam_handshake::handshake_io,
     lobby_arcade::Arcade,
     lobby_celebrations::Celebrations,
@@ -34,6 +36,12 @@ use crate::{
 const HELLO_TIMEOUT: Duration = Duration::from_secs(30);
 const DISCONNECT: u32 = 20503;
 const PING: u32 = 0xdda5_83ef;
+
+// Host policy, independent of framing. The 104319 login has 50 static field
+// entries and four variable arrays (including the 64-byte session key).
+// Allow thousands of extra elements and room for variable strings. Settings
+// carry many more nested arrays, so only authenticated peers use the full budget.
+const LOGIN_BUDGET: DecodeBudget = DecodeBudget::new(4096, 512 * 1024);
 
 pub struct LobbySession<'a> {
     transport: LobbyTransport,
@@ -221,8 +229,27 @@ impl<'a> LobbySession<'a> {
             if !accept(crc, id) {
                 continue;
             }
-            let Ok(fields) = self.schemas.decode(crc, id, &body, true) else {
-                continue;
+            let budget = if self.authenticated {
+                DecodeBudget::default()
+            } else {
+                LOGIN_BUDGET
+            };
+            let fields = match self
+                .schemas
+                .decode_with_budget(crc, id, &body, true, budget)
+            {
+                Ok(fields) => fields,
+                Err(
+                    error @ (CodecError::NodeBudgetExceeded | CodecError::AllocationBudgetExceeded),
+                ) => {
+                    orpheus_core::log_debug!(
+                        "lobby",
+                        "discarded JAM message group={crc:08X} id={id} authenticated={} reason={error}",
+                        self.authenticated
+                    );
+                    continue;
+                }
+                Err(_) => continue,
             };
             return Ok(Some((crc, id, fields)));
         }
@@ -483,7 +510,9 @@ mod tests {
         catalog::ItemDb,
         jam_cipher::Jam,
         jam_framing::{self, FrameReader},
-        lobby_custom_room::{GAME_REQUEST, is_practice_request as is_request},
+        lobby_custom_room::{
+            GAME_REQUEST, LAST_SETTINGS_PART, SAVE_SETTINGS, is_practice_request as is_request,
+        },
         lobby_presence::FRIENDS,
         lobby_ranked::{COMPETITIVE_CTF, Queue, RANKED},
     };
@@ -646,6 +675,166 @@ mod tests {
             ]
         );
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn lobby_decode_budget_recovers_and_switches_only_after_login() {
+        #[derive(serde::Deserialize)]
+        struct SessionCase {
+            login_names: [String; 2],
+            array_elements: u32,
+            setting: u8,
+            expected_settings_count: usize,
+        }
+
+        let contract: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../fixtures/behavior/lobby-decode-budget-v1.json"
+        ))
+        .unwrap();
+        let case: SessionCase = serde_json::from_value(contract["session"].clone()).unwrap();
+        // Small synthetic projections of the login and settings messages. The
+        // variable byte arrays have identical costs on either side of login.
+        let schemas = Schemas::from_json(
+            r#"{
+            "3C7E3468":{"21800":[
+                {"type":12,"off":120,"count":0,"array":false},
+                {"type":14,"off":184,"count":0,"array":false,"fields":[
+                    {"type":2,"off":32,"count":-1,"array":true}
+                ]}
+            ]},
+            "A6E53896":{"24008":[
+                {"type":14,"off":120,"count":0,"array":false,"fields":[
+                    {"type":2,"off":0,"count":-1,"array":true}
+                ]},
+                {"type":0,"off":976,"count":0,"array":false}
+            ]}
+        }"#,
+        )
+        .unwrap();
+        let temporary = tempfile::tempdir().unwrap();
+        let accounts = Accounts::new(
+            temporary.path().join("profiles"),
+            temporary.path().join("seed"),
+        )
+        .unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut announcement = vec![0, 0, 3, 0, 0, 0];
+        for group in [OUT_CONNECT, GAME_REQUEST, 0x1234_5678] {
+            announcement.extend_from_slice(&group.to_le_bytes());
+        }
+        let mut array = case.array_elements.to_le_bytes().to_vec();
+        array.resize(array.len() + case.array_elements as usize, case.setting);
+        let mut oversized = b"\x01\0discarded\0".to_vec();
+        oversized.extend_from_slice(&array);
+        let mut settings = vec![2, 0];
+        settings.extend_from_slice(&array);
+        settings.push(0);
+        for (index, name) in case.login_names.iter().enumerate() {
+            thread::scope(|scope| {
+                let server = scope.spawn(|| {
+                    let (stream, _) = listener.accept().unwrap();
+                    let mut session = LobbySession::accept(
+                        stream,
+                        index as u32 + 1,
+                        &[42; 64],
+                        &accounts,
+                        &schemas,
+                    )
+                    .unwrap()
+                    .unwrap();
+                    let LoginRequest::Prepared(login) = session
+                        .prepare_login(&accounts, || panic!("expected named login"))
+                        .unwrap()
+                    else {
+                        panic!("login after rejected body was lost");
+                    };
+                    assert_eq!(&login.account.name, name);
+                    let (group, id, fields) = session.receive_message().unwrap().unwrap();
+                    assert_eq!((group, id), (GAME_REQUEST, SAVE_SETTINGS));
+                    let Value::Struct(options) = &fields[&0x78] else {
+                        panic!("missing room options");
+                    };
+                    let Value::Array(values) = &options[&0] else {
+                        panic!("missing settings array");
+                    };
+                    assert_eq!(values.len(), case.expected_settings_count);
+                    let expected = Value::Unsigned(u64::from(case.setting));
+                    assert!(values.iter().all(|value| *value == expected));
+                    assert_eq!(fields[&0x3d0], Value::Bool(false));
+                });
+
+                let mut client = TcpStream::connect(address).unwrap();
+                client
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let (mut tx, rx) = handshake(&mut client);
+                let mut login = vec![1, 0];
+                login.extend_from_slice(name.as_bytes());
+                login.extend_from_slice(&[0; 5]); // terminator and empty key
+                let mut outgoing = Vec::new();
+                for frame in [
+                    announcement.as_slice(),
+                    &[3, 0],    // announced group without a schema
+                    &settings,  // ignored before login
+                    &oversized, // otherwise valid login exceeds the node budget
+                    &login,
+                    &[3, 0],
+                    &settings,
+                ] {
+                    jam_framing::send_frame(&mut outgoing, &mut tx, frame).unwrap();
+                }
+                client.write_all(&outgoing).unwrap();
+                client.shutdown(std::net::Shutdown::Write).unwrap();
+                let mut reply = Vec::new();
+                client.read_to_end(&mut reply).unwrap();
+                assert_eq!(
+                    FrameReader::new(rx).feed(&reply),
+                    [jam_framing::CONNECTED.to_vec()]
+                );
+                server.join().unwrap();
+            });
+        }
+    }
+
+    #[test]
+    #[ignore = "tier:t3a-runtime: requires the authorized 104319 lobby schemas"]
+    fn prepared_login_and_room_settings_fit_decode_budgets() {
+        let runtime = PathBuf::from(
+            std::env::var_os("ORPHEUS_RUNTIME_DIR").expect("set ORPHEUS_RUNTIME_DIR"),
+        );
+        let schemas = Schemas::load(runtime.join("data/schemas_174.json")).unwrap();
+        let mut login = schemas.empty(OUT_CONNECT, LOGIN_MESSAGE).unwrap();
+        let Value::Struct(bnet) = login.get_mut(&0xb8).unwrap() else {
+            panic!("missing login key structure");
+        };
+        let key = orpheus_bnet::bnet_session_key::session_key("Player").unwrap();
+        let bytes = key
+            .into_iter()
+            .map(|byte| Value::Unsigned(u64::from(byte)))
+            .collect();
+        bnet.insert(0x20, Value::Array(bytes));
+        let body = schemas.encode(OUT_CONNECT, LOGIN_MESSAGE, &login).unwrap();
+        let decoded = schemas
+            .decode_with_budget(OUT_CONNECT, LOGIN_MESSAGE, &body, true, LOGIN_BUDGET)
+            .unwrap();
+        assert_eq!(decoded, login);
+        assert_eq!(
+            lobby_login::identify(&decoded, false).unwrap(),
+            Login::Named {
+                name: "Player".into(),
+                tournament: false
+            }
+        );
+        for id in SAVE_SETTINGS..=LAST_SETTINGS_PART {
+            let body = schemas.encode(GAME_REQUEST, id, &Fields::new()).unwrap();
+            let decoded = schemas.decode(GAME_REQUEST, id, &body, true).unwrap();
+            assert_eq!(
+                schemas.encode(GAME_REQUEST, id, &decoded).unwrap(),
+                body,
+                "{id}"
+            );
+        }
     }
 
     fn handshake(client: &mut TcpStream) -> (Jam, Jam) {
