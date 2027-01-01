@@ -371,4 +371,51 @@ rule("sight and facing")
         let yaw = room.world.get::<BotState>(ecs).unwrap().bot.yaw;
         assert!((yaw - 16_384.0).abs() < 1.0, "facing +X, got {yaw}");
     }
+
+    #[test]
+    fn workshop_room_facing_fixture_reads_back_cardinals_wraparound_and_zero_vectors() {
+        #[derive(serde::Deserialize)]
+        struct Fixture {
+            schema_version: u8,
+            script: Vec<String>,
+            expected: std::collections::BTreeMap<String, f64>,
+        }
+        let case: Fixture = serde_json::from_str(include_str!(
+            "../../../../../fixtures/behavior/workshop-room-facing-v1.json"
+        ))
+        .expect("room facing fixture");
+        assert_eq!(case.schema_version, 1);
+        let program = parse_workshop(&case.script.join("\n")).expect("parse room facing fixture");
+        assert_eq!(program.unknown_summary_line(), None);
+        let heroes = crate::game_heroes::HeroCatalog::from_json(
+            r#"{"0x0000000000001001": {"name": "Dummy Alpha", "class": "Damage", "body": "0x0000000000002001"}}"#,
+        )
+        .expect("dummy catalog");
+        let mut room = RoomSimulation::new(Vec::new()).expect("room");
+        room.set_workshop_heroes(Arc::new(heroes));
+        room.attach_workshop_program(program);
+        for tick in 1..=6 {
+            room.step_workshop_tick(tick);
+        }
+        let vm = room.workshop_vm().expect("attached VM");
+        for (name, expected) in case.expected {
+            let Some(WorkshopValue::Number(actual)) = vm.global_var(&name) else {
+                panic!("missing numeric result for {name}");
+            };
+            assert!(actual.is_finite(), "{name} must be finite, got {actual}");
+            assert!(
+                (actual - expected).abs() < 0.05,
+                "{name} = {actual}, expected {expected}"
+            );
+        }
+        for name in ["AfterZeroYaw", "AfterZeroPitch"] {
+            let Some(WorkshopValue::Number(actual)) = vm.global_var(name) else {
+                panic!("missing numeric result for {name}");
+            };
+            assert!(
+                actual.is_finite(),
+                "{name} must remain finite after zero vector"
+            );
+        }
+    }
 }
