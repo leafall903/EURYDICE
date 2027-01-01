@@ -63,6 +63,8 @@ mod arrays_entities;
 mod begin_activate;
 mod begin_state;
 mod target_tag;
+#[cfg(test)]
+mod tests;
 
 impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
     pub(in crate::script_init) fn run_node(
@@ -75,8 +77,30 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         if node.host_event_kind().is_some() || !self.observed_server_path(id, node) {
             return Ok(false);
         }
+        #[cfg(feature = "node-observations")]
+        if self.machine.snapshot.node_observations.window.is_some() {
+            let site = self.site(id, node);
+            return self
+                .dispatch_node(id, node, caller, depth)
+                .inspect_err(|fault| self.machine.observe_dispatch_fault(site, fault));
+        }
+        self.dispatch_node(id, node, caller, depth)
+    }
+
+    fn dispatch_node(
+        &mut self,
+        id: u16,
+        node: &Node,
+        caller: Option<StateKey>,
+        depth: usize,
+    ) -> Result<bool, InitFault> {
         self.spend("node execution")?;
-        if is_entry(node) || node.declares_forward_action() {
+        if is_entry(node) {
+            return self.follow(id, node, "m_outPlug", None, depth);
+        }
+        if node.declares_forward_action() {
+            #[cfg(feature = "node-observations")]
+            self.machine.observe_declared_forward(self.site(id, node));
             return self.follow(id, node, "m_outPlug", None, depth);
         }
         match node.compiled().action_class {

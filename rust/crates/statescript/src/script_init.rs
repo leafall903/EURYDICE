@@ -292,7 +292,7 @@ mod component_ops;
 #[cfg(feature = "node-observations")]
 mod execution_window;
 #[cfg(feature = "node-observations")]
-pub use execution_window::{ExecutionEvent, ExecutionSample, ExecutionWindow};
+pub use execution_window::{ExecutionEvent, ExecutionSample, ExecutionWindow, ObservedNode};
 mod physics_contact;
 mod workshop_ops;
 pub use physics_contact::PhysicsContact;
