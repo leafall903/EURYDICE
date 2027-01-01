@@ -3,7 +3,7 @@
 Contributors are welcome across Rust implementation, behavior contracts, collision and navigation research, and 104319 client testing. Check [open issues](https://github.com/leafall903/EURYDICE/issues?q=is%3Aissue+is%3Aopen) for tasks and the [roadmap](docs/ROADMAP.md) for behaviors that still need verification.
 
 - **`main`:** Default branch and target for native Rust contributions.
-- **[ORPHEUS `archive/python` tag](https://github.com/leafall903/ORPHEUS/tree/cedec602c41ee14f158ea9fdd9f16d60e4f51f3d):** Archived Python reference server with reference tests, launchers, and data extractors.
+- **[ORPHEUS `cedec602` commit](https://github.com/leafall903/ORPHEUS/tree/cedec602c41ee14f158ea9fdd9f16d60e4f51f3d):** Archived Python reference server with reference tests, launchers, and data extractors.
 
 ---
 
@@ -27,7 +27,7 @@ git clone --branch main https://github.com/leafall903/EURYDICE.git
 cd EURYDICE
 ```
 
-Use [EURYDICE main](https://github.com/leafall903/EURYDICE/tree/main) as the base for Rust [pull requests](https://github.com/leafall903/EURYDICE/pulls). [Branch guide](docs/BRANCH_TRANSITION.md)
+Use [EURYDICE main](https://github.com/leafall903/EURYDICE/tree/main) as the base for Rust [pull requests](https://github.com/leafall903/EURYDICE/pulls).
 
 ---
 
@@ -70,7 +70,7 @@ To compare local cross-language gameplay evidence, see [the trace format, comman
 Conformance tests (`rust/tests/conformance.rs`) are split into two tiers (see [docs/CONFORMANCE_SUITE.md](docs/CONFORMANCE_SUITE.md) and [docs/GOLDEN_TRACE.md](docs/GOLDEN_TRACE.md)):
 
 1. **GitHub CI headless (default):** L1/L2 protocol & physics contracts, V2 32-hero case coverage, and offline pure-data Golden Trace replay (`golden_trace_offline_client_prediction_regression`). Run with `cargo test --locked --test conformance`.
-2. **Local live-client L3 (`#[ignore]`):** Requires a retail `104319` client (`Overwatch.exe`) and prepared runtime. Live suites live by hero/mechanism under `rust/tests/conformance/suites/` (`ui_and_mobility`, `barriers_and_absorbs`, `cc_cleanse_and_sustain`) and share reusable session/calibration/Golden-Trace helpers in `rust/tests/conformance/live_harness.rs`.
+2. **Local live-client L3 (`#[ignore]`):** Requires a retail `104319` client (local 104319 client) and prepared runtime. Live suites live by hero/mechanism under `rust/tests/conformance/suites/` (`ui_and_mobility`, `barriers_and_absorbs`, `cc_cleanse_and_sustain`) and share reusable session/calibration/Golden-Trace helpers in `rust/tests/conformance/live_harness.rs`.
    - Always compile-check ignored targets with `cargo test --locked --workspace --all-targets --no-run` (also enforced in CI).
    - Filter live runs with `ORPHEUS_CONFORMANCE_ONLY=<substring>` and optionally export pure-data Golden Traces with `ORPHEUS_EXPORT_GOLDEN_TRACE_DIR=<dir>`.
    - Never commit copyright assets, raw captures, or binaries; only pure-data Golden Trace JSONs (inputs + client prediction coordinates) belong under `fixtures/conformance/golden_traces/`.
