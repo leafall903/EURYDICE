@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "case_id": "create-parent-readback-v1",
+  "evidence": "Synthetic 104319 world records and script descriptors. No original-client certification.",
+  "scope": "One map inventory. Component 28 authorizes embedded movement, 72 a single entity field. Body generation changes on destroy and create. The graph fixture mounts a literal subscript at raw state 1, an external source is a separately created placement.",
+  "inventory": {
+    "definitions": {"901": [28, 72], "902": []},
+    "placements": [400, 401],
+    "literal_mount_classes": ["STU_37D754C8"]
+  },
+  "source": 2684355073,
+  "expected": {
+    "1": {"graph": 42, "source": null, "parent": null},
+    "2": {"graph": 43, "source": 2684355073, "parent": [1, 1]}
+  },
+  "unverified": "Nonliteral parent shapes, absent graph assets, other movement layouts, component payloads and mixed message channels are outside this fixture. Unknown shapes must never count as a successful read."
+}

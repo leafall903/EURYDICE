@@ -1245,3 +1245,317 @@ fn owner_timer_replacement_preserves_signed_time_steps_and_fifo_ties() {
         "040000f0a7d007780189b801022084860894130300",
     );
 }
+
+mod create_parent {
+    use super::*;
+    use crate::script_snapshot_wire::identity_test_reader::{
+        CreateReader, Descriptor, IdentityError as Error, Inventory,
+    };
+    use crate::world::{
+        self, Component, ComponentValue, Create, EntityUpdate, Movement, Operation,
+    };
+
+    #[derive(serde::Deserialize)]
+    struct Contract {
+        inventory: Inventory,
+        source: u32,
+        expected: BTreeMap<u16, Descriptor>,
+    }
+
+    fn contract() -> Contract {
+        serde_json::from_str(include_str!(
+            "../../../../../../fixtures/behavior/create-parent-readback-v1.json"
+        ))
+        .unwrap()
+    }
+
+    fn record(entity: u32, op: Operation) -> EntityUpdate {
+        EntityUpdate {
+            entity,
+            operation: Some(op),
+            ..Default::default()
+        }
+    }
+
+    fn create(index: u64, moving: bool) -> EntityUpdate {
+        let mut body = Create::new(index, Vec::new());
+        body.frame_back = 0;
+        body.movement = moving.then(Movement::default);
+        record(ENTITY, Operation::Create(Box::new(body)))
+    }
+
+    fn frame(tick: u32, records: &[&EntityUpdate]) -> Vec<u8> {
+        world::frame(tick, 0, &[], &[], records).unwrap()
+    }
+
+    impl Contract {
+        fn start(&self, script: &EntityUpdate) -> Vec<u8> {
+            frame(
+                12,
+                &[
+                    &record(self.source, Operation::Placeable(400)),
+                    &create(901, true),
+                    script,
+                ],
+            )
+        }
+
+        fn reject(
+            &self,
+            reader: &mut CreateReader,
+            graphs: &GraphStore,
+            data: &[u8],
+            tick: u32,
+            error: Error,
+        ) {
+            let before = reader.clone();
+            assert_eq!(
+                reader.receive(data, false, &self.inventory, graphs),
+                Err((Some(tick), error))
+            );
+            assert_eq!(*reader, before);
+        }
+    }
+
+    #[test]
+    fn nested_descriptors_read_back_in_both_views_and_converge_after_lost_ack_and_rejoin() {
+        let c = contract();
+        let (graphs, mut snapshot) = fixture();
+        snapshot.instances.get_mut(&2).unwrap().source_entity = Some(c.source);
+        let codecs = CodecTable::from_json(CODECS).unwrap();
+        let encoder = SnapshotEncoder::new(&graphs, &codecs);
+        for view in [View::Owner, View::Observer] {
+            let projected = encoder.project(&snapshot, view).unwrap().without_events();
+            let mut stream = BodyStream::new(ENTITY);
+            let full = encoder.queue_full(&mut stream, &projected).unwrap();
+            let mut peer = CreateReader::default();
+            stream.create_arrived();
+            peer.receive(
+                &c.start(&full.update),
+                view == View::Owner,
+                &c.inventory,
+                &graphs,
+            )
+            .unwrap();
+            let accepts =
+                |expected: &BTreeMap<u16, Descriptor>| peer.descriptors(ENTITY) == expected;
+            let mut mutation = c.expected.clone();
+            mutation.get_mut(&2).unwrap().parent = None;
+            assert!(!accepts(&mutation));
+            let mut mutation = c.expected.clone();
+            mutation.get_mut(&2).unwrap().source = None;
+            assert!(!accepts(&mutation));
+            assert!(accepts(&c.expected));
+            assert!(stream.arrived(full.last).advanced);
+            if view == View::Owner {
+                continue;
+            }
+
+            let mut fast_stream = BodyStream::new(ENTITY);
+            let fast_base = encoder.queue_full(&mut fast_stream, &projected).unwrap();
+            let mut fast = CreateReader::default();
+            fast_stream.create_arrived();
+            fast.receive(&c.start(&fast_base.update), false, &c.inventory, &graphs)
+                .unwrap();
+            assert!(fast_stream.arrived(fast_base.last).advanced);
+            let mut later = projected.clone();
+            later.instances.insert(3, later.instances[&2].clone());
+            let kind = DeltaKind::Observer { resend: false };
+            let acked = encoder
+                .queue_delta(&mut fast_stream, &later, kind, 16)
+                .unwrap()
+                .unwrap();
+            fast_stream.sent(acked.last);
+            fast.receive(&frame(13, &[&acked.update]), false, &c.inventory, &graphs)
+                .unwrap();
+            assert!(fast_stream.arrived(acked.last).advanced);
+            let first = encoder
+                .queue_delta(&mut stream, &later, kind, 16)
+                .unwrap()
+                .unwrap();
+            stream.sent(first.last);
+            peer.receive(&frame(13, &[&first.update]), false, &c.inventory, &graphs)
+                .unwrap();
+            assert!(!stream.lost(first.last).retry);
+            let repeated = encoder
+                .queue_delta(&mut stream, &later, kind, 16)
+                .unwrap()
+                .unwrap();
+            stream.sent(repeated.last);
+            peer.receive(
+                &frame(14, &[&repeated.update]),
+                false,
+                &c.inventory,
+                &graphs,
+            )
+            .unwrap();
+            assert!(stream.arrived(repeated.last).advanced);
+            assert_eq!(fast.descriptors(ENTITY), peer.descriptors(ENTITY));
+            let reconnect = encoder
+                .queue_full(&mut BodyStream::new(ENTITY), &later)
+                .unwrap();
+            let mut fresh = CreateReader::default();
+            fresh
+                .receive(&c.start(&reconnect.update), false, &c.inventory, &graphs)
+                .unwrap();
+            let mut expected = c.expected.clone();
+            expected.insert(3, expected[&2]);
+            assert_eq!(fresh.descriptors(ENTITY), &expected);
+            assert_eq!(peer.descriptors(ENTITY), &expected);
+
+            later.instances.remove(&1);
+            let orphan = encoder
+                .queue_delta(&mut stream, &later, kind, 16)
+                .unwrap()
+                .unwrap();
+            let data = frame(15, &[&orphan.update]);
+            c.reject(&mut peer, &graphs, &data, 15, Error::MissingParent(2, 1));
+        }
+    }
+
+    #[test]
+    fn invalid_parent_source_and_unproven_shapes_refuse_the_entire_frame() {
+        let c = contract();
+        let (graphs, snapshot) = fixture();
+        let codecs = CodecTable::from_json(CODECS).unwrap();
+        let encoder = SnapshotEncoder::new(&graphs, &codecs);
+        let projected = encoder.project(&snapshot, View::Observer).unwrap();
+        let script = |parent, source| {
+            let mut altered = projected.clone();
+            let child = Arc::make_mut(altered.instances.get_mut(&2).unwrap());
+            child.parent = Some(parent);
+            child.source_entity = Some(source);
+            encoder
+                .queue_full(&mut BodyStream::new(ENTITY), &altered)
+                .unwrap()
+                .update
+        };
+        let mut reader = CreateReader::default();
+        for (parent, source, error) in [
+            ((9, 1), c.source, Error::MissingParent(2, 9)),
+            ((1, 9), c.source, Error::InvalidState(1, 9)),
+            ((1, 0), c.source, Error::PendingParent(1, 0)),
+            ((1, 1), c.source + 1, Error::MissingSource(2, c.source + 1)),
+        ] {
+            c.reject(
+                &mut reader,
+                &graphs,
+                &c.start(&script(parent, source)),
+                12,
+                error,
+            );
+        }
+        let mut local = node(0, "STUStatescriptState", Some(0), json!({}));
+        local["client_only"] = json!(true);
+        let local = graph(42, vec![local], json!([0]), json!([]), json!([]), json!([]));
+        let child = graph(43, vec![], json!([]), json!([]), json!([]), json!([]));
+        let bundle = json!({"version":1,"bodies":{},"missing":[],"graphs":[local,child]});
+        let local_graphs = GraphStore::from_json(&serde_json::to_vec(&bundle).unwrap()).unwrap();
+        c.reject(
+            &mut reader,
+            &local_graphs,
+            &c.start(&script((1, 0), c.source)),
+            12,
+            Error::LocalScope(1, 0),
+        );
+        let valid = c.start(&script((1, 1), c.source));
+        let absent =
+            GraphStore::from_json(br#"{"version":1,"bodies":{},"missing":[],"graphs":[]}"#)
+                .unwrap();
+        c.reject(&mut reader, &absent, &valid, 12, Error::PendingGraph(42));
+        c.reject(
+            &mut reader,
+            &graphs,
+            &valid[..valid.len() - 2],
+            12,
+            Error::Truncated,
+        );
+        reader
+            .receive(&valid, false, &c.inventory, &graphs)
+            .unwrap();
+        assert_eq!(reader.descriptors(ENTITY), &c.expected);
+    }
+
+    #[test]
+    fn first_create_or_capability_error_preserves_the_previous_generation() {
+        let c = contract();
+        let (graphs, _) = fixture();
+        let update = record(
+            ENTITY,
+            Operation::Update(vec![Component {
+                index: 72,
+                fields: vec![Some(ComponentValue::Entity(c.source))],
+            }]),
+        );
+        let mut reader = CreateReader::default();
+        let first = frame(6, &[&update, &create(903, false)]);
+        c.reject(
+            &mut reader,
+            &graphs,
+            &first,
+            6,
+            Error::MissingCreate(ENTITY),
+        );
+        for (bad, fault) in [
+            (create(903, true), Error::UnknownDefinition(903)),
+            (create(902, true), Error::MissingCapability(ENTITY, 28)),
+            (
+                record(c.source, Operation::Placeable(399)),
+                Error::UnknownPlacement(399),
+            ),
+            (
+                record(c.source, Operation::Placeable(402)),
+                Error::UnknownPlacement(402),
+            ),
+        ] {
+            c.reject(&mut reader, &graphs, &frame(7, &[&bad]), 7, fault);
+        }
+        let truncated = frame(8, &[&create(901, true)]);
+        c.reject(
+            &mut reader,
+            &graphs,
+            &truncated[..truncated.len() - 2],
+            8,
+            Error::Truncated,
+        );
+        let start = frame(
+            10,
+            &[
+                &record(c.source, Operation::Placeable(401)),
+                &create(901, true),
+                &update,
+            ],
+        );
+        reader
+            .receive(&start, false, &c.inventory, &graphs)
+            .unwrap();
+        let retire = record(ENTITY, Operation::Destroy);
+        let replace = create(902, false);
+        let invalid = frame(11, &[&retire, &replace, &update]);
+        c.reject(
+            &mut reader,
+            &graphs,
+            &invalid,
+            11,
+            Error::MissingCapability(ENTITY, 72),
+        );
+        reader
+            .receive(&frame(12, &[&update]), false, &c.inventory, &graphs)
+            .unwrap();
+        reader
+            .receive(
+                &frame(13, &[&retire, &replace]),
+                false,
+                &c.inventory,
+                &graphs,
+            )
+            .unwrap();
+        c.reject(
+            &mut reader,
+            &graphs,
+            &frame(14, &[&update]),
+            14,
+            Error::MissingCapability(ENTITY, 72),
+        );
+    }
+}
