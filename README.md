@@ -3,6 +3,7 @@
 [![Build](https://github.com/leafall903/EURYDICE/actions/workflows/public-checks.yml/badge.svg?branch=main)](https://github.com/leafall903/EURYDICE/actions/workflows/public-checks.yml?query=branch%3Amain)
 [![Release](https://img.shields.io/github/v/release/leafall903/EURYDICE)](https://github.com/leafall903/EURYDICE/releases)
 [![License: OpenWatch Snapshot 1.0](https://img.shields.io/badge/License-OpenWatch_Snapshot_1.0-orange.svg)](LICENSE)
+[![Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/6TjFpGxMsW)
 
 [简体中文](README.zh-CN.md) · [Project Board](https://github.com/users/leafall903/projects/4) · [Issues](https://github.com/leafall903/EURYDICE/issues) · [Architecture](docs/NATIVE_SERVER_ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md) · [CLA](CLA.md)
 
