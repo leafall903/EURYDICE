@@ -803,3 +803,211 @@ fn workshop_icons_fixture_covers_audience_swap_movement_and_teardown() {
         assert!(restarted.marks.is_empty() && restarted.texts.is_empty());
     }
 }
+
+#[test]
+fn workshop_progress_fixture_keeps_independent_identities_and_clamps_views() {
+    #[derive(serde::Deserialize)]
+    struct Fixture {
+        schema_version: u8,
+        unit: String,
+        script: Vec<String>,
+        initial: [f64; 2],
+        updated: [f64; 2],
+        colors: [[u8; 4]; 2],
+        plain_hud: String,
+        plain_world: String,
+        world_bar_label: String,
+        limits: Vec<(String, f64)>,
+    }
+    let case: Fixture = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/workshop-progress-v1.json"
+    ))
+    .expect("workshop progress fixture");
+    assert_eq!(case.schema_version, 1);
+    assert_eq!(case.unit, "percent");
+
+    let en = case.script.join("\n");
+    use ScriptNameUse::{Call, Plain};
+    let zh = localized(
+        &en,
+        &[
+            ("创建进度条HUD文本", "Create Progress Bar HUD Text", Call),
+            (
+                "创建进度条地图文本",
+                "Create Progress Bar In-World Text",
+                Call,
+            ),
+            ("消除进度条HUD文本", "Destroy Progress Bar HUD Text", Call),
+            (
+                "消除进度条地图文本",
+                "Destroy Progress Bar In-World Text",
+                Call,
+            ),
+            (
+                "消除所有进度条HUD文本",
+                "Destroy All Progress Bar HUD Text",
+                Plain,
+            ),
+            (
+                "消除所有进度条地图文本",
+                "Destroy All Progress Bar In-World Text",
+                Plain,
+            ),
+            ("可见，值和颜色", "Visible To, Values, and Color", Plain),
+        ],
+    );
+    let pseudo_world = "[ŵøřŀđ-ƀäř]";
+    let pseudo = en.replace(&case.world_bar_label, pseudo_world);
+
+    for (label, script, expected_world_bar) in [
+        ("en", en.as_str(), case.world_bar_label.as_str()),
+        ("zhCN", zh.as_str(), case.world_bar_label.as_str()),
+        ("pseudo", pseudo.as_str(), pseudo_world),
+    ] {
+        let mut room = room_with_script(script);
+        for tick in [6, 7] {
+            room.step_workshop_tick(tick);
+            let vm = room.workshop_vm().expect("script vm");
+            let effect_id = match vm.global_var("EffectId") {
+                Some(WorkshopValue::Entity(id)) => *id,
+                other => panic!("{label}: expected EffectId entity, got {other:?}"),
+            };
+            let plain_hud_id = match vm.global_var("PlainHudId") {
+                Some(WorkshopValue::Number(n)) => *n as u32,
+                other => panic!("{label}: expected PlainHudId number, got {other:?}"),
+            };
+            let plain_world_id = match vm.global_var("PlainWorldId") {
+                Some(WorkshopValue::Number(n)) => *n as u32,
+                other => panic!("{label}: expected PlainWorldId number, got {other:?}"),
+            };
+            assert_ne!(plain_hud_id, plain_world_id);
+            assert_ne!(plain_hud_id, effect_id);
+
+            for (slot, owner) in [71, 72].into_iter().enumerate() {
+                let view = room.workshop_hud_for(owner);
+                let hud_bar = view
+                    .texts
+                    .iter()
+                    .find(|t| t.progress.is_some())
+                    .expect("HUD progress bar");
+                let world_bar = view
+                    .marks
+                    .iter()
+                    .find(|m| m.progress.is_some())
+                    .expect("world progress bar");
+                let hud_bar_id = match vm.player_var(owner, "HudBarId") {
+                    Some(WorkshopValue::Number(n)) => *n as u32,
+                    other => panic!("{label}: expected HudBarId, got {other:?}"),
+                };
+                let world_bar_id = match vm.player_var(owner, "WorldBarId") {
+                    Some(WorkshopValue::Number(n)) => *n as u32,
+                    other => panic!("{label}: expected WorldBarId, got {other:?}"),
+                };
+                assert_eq!(hud_bar.id, hud_bar_id, "{label}");
+                assert_eq!(world_bar.id, world_bar_id, "{label}");
+                assert_ne!(hud_bar.id, world_bar.id, "{label}");
+                assert_ne!(hud_bar.id, plain_hud_id, "{label}");
+                assert_ne!(world_bar.id, plain_world_id, "{label}");
+
+                let expected_val = if tick == 6 {
+                    case.initial[slot]
+                } else {
+                    case.updated[slot]
+                };
+                assert_eq!(hud_bar.progress, Some(expected_val), "{label}");
+                assert_eq!(hud_bar.text, format!("hud {expected_val}"), "{label}");
+                assert_eq!(
+                    hud_bar.bar_color,
+                    Some(case.colors[(tick - 6) as usize]),
+                    "{label}"
+                );
+                assert_eq!(world_bar.progress, Some(case.initial[slot]), "{label}");
+                assert_eq!(world_bar.bar_color, Some(case.colors[0]), "{label}");
+                assert_eq!(world_bar.text, expected_world_bar, "{label}");
+                assert!(view.texts.iter().any(|t| t.text == case.plain_hud));
+                assert!(view.marks.iter().any(|m| m.text == case.plain_world));
+            }
+        }
+
+        // Tick 8: Destroy All Progress Bar HUD Text preserves world bars and plain text.
+        room.step_workshop_tick(8);
+        for owner in [71, 72] {
+            let view = room.workshop_hud_for(owner);
+            assert!(view.texts.iter().all(|t| t.progress.is_none()), "{label}");
+            assert!(view.texts.iter().any(|t| t.text == case.plain_hud));
+            assert!(view.marks.iter().any(|m| m.progress.is_some()), "{label}");
+        }
+
+        // Tick 9: Destroy All Progress Bar In-World Text preserves plain world text and effect.
+        room.step_workshop_tick(9);
+        let after_all = room.workshop_hud_for(71);
+        assert!(after_all.marks.iter().all(|m| m.progress.is_none()));
+        assert!(after_all.marks.iter().any(|m| m.text == case.plain_world));
+        assert!(after_all.marks.iter().any(|m| m.effect == "sphere"));
+
+        // Late-join viewer 73 triggers Ongoing - Each Player and receives only their own fresh bars (slot 2 -> 90%).
+        add_player(&mut room, 73, 2, 1);
+        room.step_workshop_tick(10);
+        let late = room.workshop_hud_for(73);
+        let late_hud = late
+            .texts
+            .iter()
+            .find(|t| t.progress.is_some())
+            .expect("late-joiner receives fresh HUD progress bar");
+        assert_eq!(late_hud.progress, Some(90.0), "{label}");
+        assert_eq!(late_hud.text, "hud 90", "{label}");
+        let late_world = late
+            .marks
+            .iter()
+            .find(|m| m.progress.is_some())
+            .expect("late-joiner receives fresh world progress bar");
+        assert_eq!(late_world.progress, Some(90.0), "{label}");
+        assert_eq!(late_world.text, expected_world_bar, "{label}");
+        for owner in [71, 72] {
+            let existing = room.workshop_hud_for(owner);
+            assert!(
+                existing.texts.iter().all(|t| t.progress.is_none()),
+                "{label}"
+            );
+            assert!(
+                existing.marks.iter().all(|m| m.progress.is_none()),
+                "{label}"
+            );
+        }
+
+        // Restart leaves zero stale bars or texts.
+        room.attach_workshop_program(
+            parse_workshop("rule(\"empty\") { event { Ongoing - Global; } actions { } }")
+                .expect("empty program"),
+        );
+        room.step_workshop_tick(11);
+        let restarted = room.workshop_hud_for(71);
+        assert!(restarted.texts.is_empty() && restarted.marks.is_empty());
+    }
+
+    // Numeric boundaries clamp only the rendered views while preserving raw VM variable values.
+    for (input, expected) in case.limits {
+        let mut room = room_with_script(&format!(
+            r#"
+            rule("bounds") {{ event {{ Ongoing - Global; }} actions {{
+                Global.P = {input};
+                Create Progress Bar HUD Text(Local Player, Global.P, Null, Left, 0, Color(Red), Color(White), Values);
+                Global.H = Last Text ID;
+                Create Progress Bar In-World Text(Local Player, Global.P, Null, Vector(1,2,3), 1, Do Not Clip, Color(Red), Color(White), Values);
+                Global.W = Last Text ID;
+            }} }}
+        "#
+        ));
+        room.step_workshop_tick(5);
+        let view = room.workshop_hud();
+        assert_eq!(view.texts[0].progress, Some(expected));
+        assert_eq!(view.marks[0].progress, Some(expected));
+        let raw = input
+            .parse::<f64>()
+            .map_or(WorkshopValue::Null, WorkshopValue::Number);
+        assert_eq!(
+            room.workshop_vm().expect("script").global_var("P"),
+            Some(&raw)
+        );
+    }
+}
