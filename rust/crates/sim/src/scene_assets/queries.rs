@@ -172,6 +172,8 @@ impl<'a> BotQueries<'a> {
                 validated.push(start);
                 let mut prev = start;
                 let mut clear = true;
+                let on_goal_floor =
+                    |point: Vec3| (point[1] - destination[1]).abs() <= agent.step_up;
                 // A volume's anchor can be behind the mover. Try the actual
                 // destination with the same capsule and floor checks first.
                 let mut shortcut = route.same_volume;
@@ -180,7 +182,7 @@ impl<'a> BotQueries<'a> {
                 for waypoint in raw {
                     match walk_edge(self.ground, contacts, agent, prev, waypoint[0], waypoint[2]) {
                         EdgeQuery::Walkable(landed) => {
-                            if shortcut && (landed[1] - destination[1]).abs() > agent.step_up {
+                            if shortcut && !on_goal_floor(landed) {
                                 shortcut = false;
                                 continue;
                             }
@@ -200,7 +202,9 @@ impl<'a> BotQueries<'a> {
                         EdgeQuery::Error(err) => return Some(PathQuery::Error(err)),
                     }
                 }
-                if clear && validated.len() >= 2 {
+                // walk_edge projects XZ onto reachable ground. An anchor detour
+                // must end on the requested floor just like the direct edge.
+                if clear && validated.len() >= 2 && on_goal_floor(prev) {
                     return Some(PathQuery::Found(validated));
                 }
             }
@@ -580,5 +584,220 @@ impl<'a> BotQueries<'a> {
             aim([x + dz * width, middle, z - dx * width])
                 .or_else(|| aim([x - dz * width, middle, z + dx * width]))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        collision_cache::{Mesh, Triangle},
+        mover_settings::{MoverSettings, SOLDIER_BODY},
+        navigation::{EdgeQuery, walk_edge},
+    };
+    use orpheus_collision::{
+        contact_hull::box_hull,
+        contact_math::ContactFrame,
+        contact_world::{StaticGeometry, StaticShape},
+    };
+    use orpheus_physics::{nav_chunks::MapNavigation, nav_pathfinding::NavigationWorld};
+    use serde_json::json;
+
+    #[derive(Deserialize)]
+    struct Room {
+        mask: u16,
+        half_span: f32,
+        floors: [f32; 2],
+        start: Vec3,
+        above: Vec3,
+        goal: Vec3,
+        outside: Vec3,
+        navigation: MapNavigation,
+        center: [f32; 3],
+        door: [f32; 3],
+        sealed: [f32; 3],
+    }
+
+    fn fixture() -> (Room, serde_json::Value) {
+        let case: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../fixtures/behavior/navigation-door-v1.json"
+        ))
+        .unwrap();
+        let room: Room = serde_json::from_value(case["input"].clone()).unwrap();
+        assert_eq!(room.mask, MOVER_CATEGORY);
+        (room, case["expected"].clone())
+    }
+
+    impl Room {
+        fn ground(&self) -> CollisionScene {
+            let r = self.half_span;
+            let floors = self.floors.map(|y| Mesh {
+                vertices: vec![[-r, y, -r], [-r, y, r], [r, y, r], [r, y, -r]],
+                triangles: [[0, 1, 2], [2, 3, 0]]
+                    .map(|corners| Triangle {
+                        corners,
+                        wings: [-1; 3],
+                        mask: self.mask,
+                        surface: 0,
+                    })
+                    .to_vec(),
+            });
+            let cache = CollisionCache {
+                header: serde_json::from_value(json!({
+                    "meshes": [[4, 2], [4, 2]], "hulls": 0, "models": 0,
+                    "placements": 0, "identifiers": []
+                }))
+                .unwrap(),
+                meshes: floors.into(),
+                hulls: vec![],
+                models: vec![],
+                placements: vec![],
+            };
+            CollisionScene::movement_probe(&cache, &BTreeSet::new()).unwrap()
+        }
+
+        fn contacts(&self, half_extents: [f32; 3]) -> Arc<ContactWorld> {
+            let door = StaticShape::new(
+                StaticGeometry::Hull(Arc::new(box_hull(half_extents, self.mask))),
+                Some(ContactFrame {
+                    translation: self.center,
+                    ..ContactFrame::IDENTITY
+                }),
+            )
+            .unwrap();
+            Arc::new(ContactWorld::new(vec![door]).unwrap())
+        }
+    }
+
+    #[test]
+    fn door_retries_recheck_every_smoothed_edge_and_discard_failed_routes() {
+        let (room, expected) = fixture();
+        let ground = room.ground();
+        let nav = NavigationWorld::from_map_navigation(room.navigation.clone(), None);
+        let settings = MoverSettings::default();
+        let movers = MoverCatalog::with_entries([(SOLDIER_BODY, settings)]);
+        let agent = settings.nav_agent(room.mask);
+        let open = Arc::new(ContactWorld::new(vec![]).unwrap());
+        let closed = room.contacts(room.door);
+        let sealed = room.contacts(room.sealed);
+        let mut outcomes = Vec::new();
+        let frames = [&open, &closed, &sealed, &closed, &open];
+        for (frame, contacts) in frames.into_iter().enumerate() {
+            let queries = BotQueries::new(false, &movers, &ground, Some(contacts))
+                .with_navigation(Some(&nav));
+            if (1..=3).contains(&frame) {
+                assert_eq!(
+                    queries.tactical_walk(&agent, room.start, room.goal),
+                    None,
+                    "frame {frame}, shortcut and anchor must both be blocked"
+                );
+            }
+            let plan = |goal| queries.plan_walk(SOLDIER_BODY, room.mask, room.start, goal);
+            let outcome = match plan(room.goal) {
+                PathQuery::Found(path) => {
+                    assert_eq!(path.first(), Some(&room.start), "frame {frame}");
+                    assert_eq!(path.last(), Some(&room.goal), "frame {frame}");
+                    for pair in path.windows(2) {
+                        assert_eq!(
+                            walk_edge(
+                                &ground,
+                                Some(contacts),
+                                &agent,
+                                pair[0],
+                                pair[1][0],
+                                pair[1][2]
+                            ),
+                            EdgeQuery::Walkable(pair[1]),
+                            "frame {frame}, invalid smoothed edge {pair:?}"
+                        );
+                    }
+                    if path.len() == 2 { "direct" } else { "detour" }
+                }
+                PathQuery::NoPath => "no_path",
+                other => panic!("frame {frame}, unexpected {other:?}"),
+            };
+            outcomes.push(outcome);
+            if frame == 2 {
+                assert_eq!(plan(room.outside), PathQuery::Unknown);
+                assert_eq!(expected["outside"], "unknown");
+            }
+        }
+        let verify = |sequence: &serde_json::Value| {
+            assert_eq!(sequence.as_array().unwrap().len(), outcomes.len());
+            outcomes
+                .iter()
+                .enumerate()
+                .position(|(frame, outcome)| sequence[frame] != *outcome)
+        };
+        let mut stale = expected["sequence"].clone();
+        stale[4] = stale[2].clone();
+        assert_eq!(verify(&stale), Some(4));
+        assert_eq!(verify(&expected["sequence"]), None, "{outcomes:?}");
+    }
+
+    #[test]
+    fn a_shared_tactical_anchor_cannot_turn_a_lower_floor_loop_into_arrival_upstairs() {
+        let (room, expected) = fixture();
+        let ground = room.ground();
+        let nav = NavigationWorld::from_map_navigation(room.navigation.clone(), None);
+        let settings = MoverSettings::default();
+        let movers = MoverCatalog::with_entries([(SOLDIER_BODY, settings)]);
+        let open = Arc::new(ContactWorld::new(vec![]).unwrap());
+        let queries = BotQueries::new(false, &movers, &ground, Some(&open));
+        let plan =
+            |q: &BotQueries<'_>| q.plan_walk(SOLDIER_BODY, room.mask, room.start, room.above);
+
+        // Both endpoints are supported at identical XZ. The lower floor
+        // has at most 9 x 9 grid points, below the 128-expansion limit.
+        assert_eq!(room.start[0], room.above[0]);
+        assert_eq!(room.start[2], room.above[2]);
+        assert_eq!(queries.floor_below(room.start), Some(room.start[1]));
+        assert_eq!(queries.floor_below(room.above), Some(room.above[1]));
+        assert!(room.above[1] - room.start[1] > settings.step_up);
+        assert_eq!(expected["cross_floor"], "no_path");
+        assert_eq!(plan(&queries), PathQuery::NoPath);
+
+        // A failed same-volume shortcut tries the lower-floor anchor next.
+        // Reaching the destination's XZ via that anchor still lands downstairs.
+        let route = nav.tactical_route(room.start, room.above).unwrap();
+        assert!(route.same_volume);
+        let anchor = nav.volume_anchor(0).unwrap();
+        assert_ne!(anchor, room.start);
+        assert_eq!(route.waypoints, [anchor, room.above]);
+        let agent = settings.nav_agent(room.mask);
+        let walk = |from, target: Vec3| {
+            let edge = walk_edge(&ground, Some(&open), &agent, from, target[0], target[2]);
+            let EdgeQuery::Walkable(landed) = edge else {
+                panic!("edge {from:?} to {target:?}: {edge:?}");
+            };
+            landed
+        };
+        assert_eq!(walk(room.start, room.above), room.start);
+        let via = walk(room.start, anchor);
+        assert_eq!(via, anchor);
+        let landed = walk(via, room.above);
+        assert_eq!(landed, room.start);
+        assert!((landed[1] - room.above[1]).abs() > agent.step_up);
+        let queries = queries.with_navigation(Some(&nav));
+        assert_eq!(queries.tactical_walk(&agent, room.start, room.above), None);
+        assert_eq!(plan(&queries), PathQuery::NoPath);
+
+        // A projected intermediate anchor remains a valid detour around the
+        // closed door when both edges and the final landing are downstairs.
+        let closed = room.contacts(room.door);
+        let mut bypass = room.navigation.clone();
+        bypass.volumes[0].floor = [3.0, room.above[1], 0.0];
+        let bypass = NavigationWorld::from_map_navigation(bypass, None);
+        let queries =
+            BotQueries::new(false, &movers, &ground, Some(&closed)).with_navigation(Some(&bypass));
+        let detour = PathQuery::Found(vec![room.start, [3.0, room.start[1], 0.0], room.goal]);
+        assert_eq!(
+            queries.tactical_walk(&agent, room.start, room.goal),
+            Some(detour.clone())
+        );
+        assert_eq!(
+            queries.plan_walk(SOLDIER_BODY, room.mask, room.start, room.goal),
+            detour
+        );
     }
 }
