@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "case_id": "bot-return-navigation.synthetic.v1",
+  "target_build": 104319,
+  "evidence": "synthetic",
+  "source": "Shared flat floor and 19 m return from bot-return-search-lease-v1. Metres, Y up. A graph walk or forced drive takes over after the first slice or after admission. The replacement goal is within the grid's 0.75 m tolerance but above the mover's 0.5 m step.",
+  "client_acceptance": "pending",
+  "input": {
+    "interrupt_after": [1, 2],
+    "drive_ticks": 3,
+    "drive_speed": 4.5,
+    "lateral_target": 2.0,
+    "yaw": 8192,
+    "replacement": [0.0, 0.8, 18.75]
+  },
+  "expected": {
+    "restart_ticks": [5, 6],
+    "first_retry_delay": 60,
+    "quiet_ticks": 4
+  }
+}

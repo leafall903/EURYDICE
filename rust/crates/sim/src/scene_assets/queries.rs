@@ -127,8 +127,57 @@ impl<'a> BotQueries<'a> {
     pub fn rejoin_patrol(&self, bot: &mut Bot, tick: u32, category: u16) -> bool {
         let body = bot.spawn.body;
         bot.rejoin_patrol(tick, |start, destination| {
-            self.plan_walk(body, category, start, destination)
+            let Some(settings) = self.movers.for_body(body) else {
+                return PathQuery::Unknown;
+            };
+            let result = self.plan_walk(body, category, start, destination);
+            self.check_return_edges(&settings.nav_agent(category), start, destination, result)
         })
+    }
+
+    // A grid hit within goal_tolerance can consist of the start alone.
+    // The bot still walks to the actual anchor in that case, so check that
+    // implicit edge too. Feed each *landed* height into the next sweep.
+    fn check_return_edges(
+        &self,
+        agent: &NavAgent,
+        start: Vec3,
+        destination: Vec3,
+        mut result: PathQuery,
+    ) -> PathQuery {
+        use crate::navigation::{EdgeQuery, walk_edge};
+        let PathQuery::Found(path) = &mut result else {
+            return result;
+        };
+        if path.is_empty() {
+            return PathQuery::NoPath;
+        }
+        if path.len() == 1 {
+            path.push(destination);
+        }
+        let mut from = start;
+        for to in path.iter_mut().skip(1) {
+            match walk_edge(
+                self.ground,
+                self.contacts.map(Arc::as_ref),
+                agent,
+                from,
+                to[0],
+                to[2],
+            ) {
+                EdgeQuery::Walkable(landed) if (landed[1] - to[1]).abs() <= agent.step_up => {
+                    from = landed;
+                    *to = landed;
+                }
+                EdgeQuery::Unknown => return PathQuery::Unknown,
+                EdgeQuery::Error(error) => return PathQuery::Error(error),
+                _ => return PathQuery::NoPath,
+            }
+        }
+        if (from[1] - destination[1]).abs() > agent.step_up {
+            return PathQuery::NoPath;
+        }
+        result
     }
 
     pub(super) fn plan_walk(
@@ -799,5 +848,43 @@ mod tests {
             queries.plan_walk(SOLDIER_BODY, room.mask, room.start, room.goal),
             detour
         );
+    }
+
+    #[test]
+    fn return_hits_recheck_implicit_and_late_edges_against_the_current_layer() {
+        let (room, _) = fixture();
+        let ground = room.ground();
+        let settings = MoverSettings::default();
+        let movers = MoverCatalog::with_entries([(SOLDIER_BODY, settings)]);
+        let agent = settings.nav_agent(room.mask);
+        let empty = Arc::new(ContactWorld::new(vec![]).unwrap());
+        let sealed = room.contacts(room.sealed);
+        let check = |contacts: &Arc<ContactWorld>, goal, path| {
+            BotQueries::new(false, &movers, &ground, Some(contacts)).check_return_edges(
+                &agent,
+                room.start,
+                goal,
+                PathQuery::Found(path),
+            )
+        };
+        let near = [room.start[0], room.start[1], room.start[2] + 0.25];
+        assert_eq!(
+            check(&empty, near, vec![room.start]),
+            PathQuery::Found(vec![room.start, near])
+        );
+        assert_eq!(
+            check(&empty, room.above, vec![room.start]),
+            PathQuery::NoPath
+        );
+        let path = vec![room.start, near, room.goal];
+        assert_eq!(
+            check(&empty, room.goal, path.clone()),
+            PathQuery::Found(path.clone())
+        );
+        assert_eq!(
+            check(&sealed, near, path[..2].to_vec()),
+            PathQuery::Found(path[..2].to_vec())
+        );
+        assert_eq!(check(&sealed, room.goal, path), PathQuery::NoPath);
     }
 }

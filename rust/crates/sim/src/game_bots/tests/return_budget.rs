@@ -534,3 +534,184 @@ fn pending_return_does_not_follow_an_impulse_death_or_replacement() {
     assert!(!bot.has_anchor_return());
     assert_eq!(step(&mut scene, &patrol, 3).entity, None);
 }
+
+#[derive(Deserialize)]
+struct ReturnCase {
+    input: Interruption,
+    expected: Recovery,
+}
+
+#[derive(Deserialize)]
+struct Interruption {
+    interrupt_after: [u32; 2],
+    drive_ticks: u32,
+    drive_speed: f64,
+    lateral_target: f64,
+    yaw: i32,
+    replacement: [f64; 3],
+}
+
+#[derive(Deserialize)]
+struct Recovery {
+    restart_ticks: [u32; 2],
+    first_retry_delay: u32,
+    quiet_ticks: u32,
+}
+
+fn interrupted_return() -> ReturnCase {
+    let c: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/bot-return-navigation-v1.json"
+    ))
+    .unwrap();
+    assert_eq!(c["schema_version"], 1);
+    assert_eq!(c["case_id"], "bot-return-navigation.synthetic.v1");
+    assert_eq!(c["target_build"], 104319);
+    assert_eq!(c["evidence"], "synthetic");
+    serde_json::from_value(c).unwrap()
+}
+
+#[test]
+fn graph_walk_and_forced_drive_replace_pending_and_committed_returns() {
+    let Contract { input, expected } = contract();
+    let ReturnCase {
+        input: drive,
+        expected: recovery,
+    } = interrupted_return();
+    let patrol = PatrolScript::load().unwrap();
+    for forced in [false, true] {
+        let mut starts = Vec::new();
+        for after in drive.interrupt_after {
+            let mut bot = displaced(BOT_ENTITY, 0.0, input.long_distance);
+            Arc::get_mut(&mut bot.spawn).unwrap().yaw = drive.yaw;
+            let home = bot.spawn.position;
+            let mut scene = room(vec![bot]);
+            for tick in 1..=after {
+                let work = step(&mut scene, &patrol, tick);
+                assert_eq!(work.request_tick, Some(1));
+                assert_eq!(work.expanded, expected.charges[2 * (tick - 1) as usize]);
+            }
+            let bot = scene.simulation_mut().body_mut(BOT_ENTITY).unwrap();
+            assert_eq!(bot.return_search.is_some(), after == 1);
+            assert_eq!(bot.return_leg.is_some(), after == 2);
+            let destination = [drive.lateral_target, 0.0, input.long_distance];
+            let end = after + drive.drive_ticks;
+            for tick in after + 1..=end {
+                let (simulation, queries) = scene.bot_simulation();
+                let bot = simulation.body_mut(BOT_ENTITY).unwrap();
+                if forced {
+                    assert!(
+                        bot.follow_script_move(tick, destination, drive.drive_speed)
+                            .is_none()
+                    );
+                } else {
+                    queries.step_ai_walk(bot, tick, destination, drive.drive_speed);
+                }
+                assert!(bot.return_search.is_none() && bot.return_leg.is_none());
+                assert_eq!(bot.anchor_return, Some(home));
+                assert!(!bot.rejoin_patrol(tick, |_, _| panic!("return stole scripted steering")));
+                let work = step(&mut scene, &patrol, tick);
+                assert_eq!((work.entity, work.expanded), (None, 0));
+            }
+            let bot = scene.simulation_mut().body_mut(BOT_ENTITY).unwrap();
+            let start = bot.position;
+            assert!(start[0] > 0.0);
+            let yaw = bot.yaw;
+            if forced {
+                bot.end_script_move(end);
+            } else {
+                bot.end_walk_request(end);
+            }
+            assert_eq!(bot.yaw, yaw);
+            assert_eq!(bot.rejoin_destination(end + 1), Some(home));
+            let grant = step(&mut scene, &patrol, end + 1);
+            assert_eq!(grant.expanded, expected.room_quota);
+            starts.push(grant.request_tick.unwrap());
+            let bot = scene.simulation_mut().body_mut(BOT_ENTITY).unwrap();
+            let pending = bot.return_search.as_ref().unwrap();
+            assert_eq!((pending.start, pending.destination), (start, home));
+            let arrived = (end + 2..=input.tick_limit)
+                .find(|&tick| {
+                    step(&mut scene, &patrol, tick);
+                    !scene
+                        .simulation_mut()
+                        .body_mut(BOT_ENTITY)
+                        .unwrap()
+                        .has_anchor_return()
+                })
+                .expect("script release must resume the original return");
+            for tick in arrived + 1..=arrived + recovery.quiet_ticks {
+                let work = step(&mut scene, &patrol, tick);
+                assert_eq!((work.entity, work.expanded), (None, 0));
+                let bot = scene.simulation_mut().body_mut(BOT_ENTITY).unwrap();
+                assert!(planar_distance(bot.position, home) <= expected.arrival_radius);
+                assert_eq!(bot.yaw, f64::from(drive.yaw));
+                assert!(!bot.walking() && bot.return_search.is_none());
+            }
+        }
+        let mut stale = recovery.restart_ticks;
+        stale[0] = 1;
+        assert_ne!(starts, stale);
+        assert_eq!(starts, recovery.restart_ticks);
+    }
+}
+
+#[test]
+fn replacement_goal_discards_the_old_slice_and_backs_off_on_wrong_floor() {
+    let input = contract().input;
+    let case = interrupted_return();
+    let patrol = PatrolScript::load().unwrap();
+    let mut scene = room(vec![displaced(BOT_ENTITY, 0.0, input.long_distance)]);
+    let first = step(&mut scene, &patrol, 1);
+    assert_eq!(first.expanded, first.quota);
+    let goal = case.input.replacement;
+    let bot = scene.simulation_mut().body_mut(BOT_ENTITY).unwrap();
+    assert!(bot.return_search.is_some());
+    bot.anchor_return = Some(goal);
+    let retry = 2 + case.expected.first_retry_delay;
+    let work = step(&mut scene, &patrol, 2);
+    assert_eq!(
+        (work.request_tick, work.invalidated, work.expanded),
+        (Some(2), 1, 0)
+    );
+    for tick in 3..retry {
+        let work = step(&mut scene, &patrol, tick);
+        assert_eq!((work.entity, work.expanded), (None, 0), "tick {tick}");
+        let bot = scene.simulation_mut().body_mut(BOT_ENTITY).unwrap();
+        assert_eq!(bot.anchor_return, Some(goal));
+        assert_eq!(bot.rejoin_retry_tick, retry);
+        assert!(bot.return_search.is_none() && !bot.walking());
+    }
+    let lower = [goal[0], 0.0, goal[2]];
+    scene
+        .simulation_mut()
+        .body_mut(BOT_ENTITY)
+        .unwrap()
+        .anchor_return = Some(lower);
+    let work = step(&mut scene, &patrol, retry);
+    assert_eq!((work.request_tick, work.expanded), (Some(retry), 0));
+    let bot = scene.simulation_mut().body_mut(BOT_ENTITY).unwrap();
+    assert_eq!(bot.target, Some(lower));
+    assert_eq!(bot.rejoin_failures, 0);
+}
+
+#[test]
+fn replacing_an_accepted_anchor_drops_its_leg_before_the_next_stride() {
+    let input = contract().input;
+    let patrol = PatrolScript::load().unwrap();
+    let mut scene = room(vec![displaced(BOT_ENTITY, 0.0, input.short_distance)]);
+    assert_eq!(step(&mut scene, &patrol, 1).expanded, 0);
+    let bot = scene.simulation_mut().body_mut(BOT_ENTITY).unwrap();
+    assert!(bot.return_leg.is_some());
+    let start = bot.position;
+    let new_goal = [start[0] + 0.25, start[1], start[2]];
+    bot.anchor_return = Some(new_goal);
+    step(&mut scene, &patrol, 2);
+    let bot = scene.simulation_mut().body_mut(BOT_ENTITY).unwrap();
+    assert_eq!(bot.position, start);
+    assert!(!bot.walking() && bot.return_leg.is_none());
+    let work = step(&mut scene, &patrol, 3);
+    assert_eq!((work.request_tick, work.expanded), (Some(3), 0));
+    let bot = scene.simulation_mut().body_mut(BOT_ENTITY).unwrap();
+    assert_eq!(bot.return_leg, Some(new_goal));
+    assert_eq!(bot.target, Some(new_goal));
+}

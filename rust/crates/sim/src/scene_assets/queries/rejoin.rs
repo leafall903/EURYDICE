@@ -1,11 +1,15 @@
 //! One training return request per room tick. Only the fallback grid search
 //! is sliced. Valid tactical paths and short direct paths still finish at once.
+//! Design references for request ownership and cancellation: OpenWatch Team
+//! (C) 2026, LicenseRef-OpenWatch-Snapshot-1.0, internal/game/match/botway.go
+//! and internal/game/nav/path.go, snapshot manifest
+//! 366cb280e140513aee02d305fe150eb81956c6e9faa1560e4eb38d1d40f31ef1.
 use std::sync::Weak;
 
 use super::*;
 use crate::{
     game_bots::ReturnSearch,
-    navigation::{EdgeQuery, GridProgress, GridSearch, walk_edge},
+    navigation::{GridProgress, GridSearch},
 };
 
 // Keep the existing 128-node query limit across slices. Separate the room
@@ -32,6 +36,12 @@ pub(in crate::scene_assets) struct ReturnBudget {
     live: Weak<ContactWorld>,
     geometry_changed: bool,
     live_changed: bool,
+}
+
+impl ReturnSearch {
+    fn matches_request(&self, geometry: u64, start: Vec3, goal: Option<Vec3>) -> bool {
+        self.geometry == geometry && self.start == start && Some(self.destination) == goal
+    }
 }
 
 impl ReturnBudget {
@@ -116,10 +126,7 @@ impl ReturnBudget {
         let Some(pending) = &bot.return_search else {
             return;
         };
-        if pending.geometry != frame.geometry
-            || pending.start != bot.position
-            || bot.rejoin_destination(tick) != Some(pending.destination)
-        {
+        if !pending.matches_request(frame.geometry, bot.position, bot.rejoin_destination(tick)) {
             bot.return_search = None;
             frame.invalidated += 1;
         }
@@ -127,30 +134,21 @@ impl ReturnBudget {
 }
 
 impl BotQueries<'_> {
-    /// The grid traversed one immutable snapshot. If the live overlay moved,
-    /// verify each segment before allowing any of its waypoints to steer.
+    /// A stale overlay hit is retried against the new layer. A stable
+    /// obstruction goes through the normal failure backoff instead.
     fn current_return_path(&self, pending: &ReturnSearch, result: PathQuery) -> Option<PathQuery> {
         let changed = match (&pending.contacts, self.contacts) {
             (Some(snapshot), Some(live)) => !Arc::ptr_eq(snapshot, live),
             (None, None) => false,
             _ => true,
         };
-        if !changed {
-            return Some(result);
+        let hit = matches!(result, PathQuery::Found(_));
+        let checked =
+            self.check_return_edges(&pending.agent, pending.start, pending.destination, result);
+        if changed && hit && matches!(checked, PathQuery::NoPath | PathQuery::Unknown) {
+            return None;
         }
-        let PathQuery::Found(path) = &result else {
-            return Some(result);
-        };
-        let contacts = self.contacts.map(Arc::as_ref);
-        for pair in path.windows(2) {
-            let [x, y, z] = pair[1];
-            match walk_edge(self.ground, contacts, &pending.agent, pair[0], x, z) {
-                EdgeQuery::Walkable(point) if (point[1] - y).abs() <= pending.agent.step_up => {}
-                EdgeQuery::Error(error) => return Some(PathQuery::Error(error)),
-                _ => return None,
-            }
-        }
-        Some(result)
+        Some(checked)
     }
 
     pub(in crate::scene_assets) fn advance_rejoin(
@@ -160,20 +158,22 @@ impl BotQueries<'_> {
         category: u16,
         budget: &mut ReturnBudget,
     ) {
+        let frame = budget.frame.as_mut().expect("allocated return frame");
         let Some(destination) = bot.rejoin_destination(tick) else {
+            if bot.return_search.take().is_some() {
+                frame.invalidated += 1;
+            }
             return;
         };
-        let frame = budget.frame.as_mut().expect("allocated return frame");
         let Some(settings) = self.movers.for_body(bot.spawn.body) else {
             bot.rejoin_patrol(tick, |_, _| PathQuery::Unknown);
             return;
         };
         let agent = settings.nav_agent(category);
-        if bot
-            .return_search
-            .as_ref()
-            .is_some_and(|pending| pending.agent != agent)
-        {
+        if bot.return_search.as_ref().is_some_and(|pending| {
+            pending.agent != agent
+                || !pending.matches_request(frame.geometry, bot.position, Some(destination))
+        }) {
             bot.return_search = None;
             frame.invalidated += 1;
         }
