@@ -523,3 +523,43 @@ fn prepared_mirrored_anchors_keep_authored_orientation_without_network_spawns() 
         }
     }
 }
+
+#[test]
+fn scene_placement_candidates_fixture_distinguishes_missing_empty_and_deduplicates_mirrors() {
+    use super::skirmish::{CandidateField, classify_spawn_candidates, dedup_spawn_candidates};
+
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../fixtures/behavior/scene-placement-candidates-v1.json"
+    ))
+    .expect("scene placement candidates fixture");
+    assert_eq!(fixture["schema_version"].as_u64(), Some(1));
+
+    assert_eq!(
+        classify_spawn_candidates(&fixture["missing_entry"]),
+        CandidateField::Missing
+    );
+    assert_eq!(
+        classify_spawn_candidates(&fixture["empty_entry"]),
+        CandidateField::Empty
+    );
+    let CandidateField::Present(raw) = classify_spawn_candidates(&fixture["populated_entry"])
+    else {
+        panic!("expected present spawn candidates");
+    };
+    let deduped = dedup_spawn_candidates(raw);
+    assert_eq!(
+        deduped.len(),
+        fixture["expected_dedup_count"].as_u64().unwrap() as usize
+    );
+    let team_counts = [
+        deduped.iter().filter(|c| c.team == 0).count(),
+        deduped.iter().filter(|c| c.team == 1).count(),
+    ];
+    let expected_counts: [usize; 2] =
+        serde_json::from_value(fixture["expected_team_counts"].clone()).unwrap();
+    assert_eq!(team_counts, expected_counts);
+    // First-seen deterministic order preserved.
+    assert_eq!(deduped[0].position, [1.0, 2.0, 3.0]);
+    assert_eq!(deduped[1].position, [10.0, 2.0, -3.0]);
+    assert_eq!(deduped[2].position, [12.0, 2.0, -3.0]);
+}
