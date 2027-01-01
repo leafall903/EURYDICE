@@ -313,11 +313,12 @@ fn darts_and_a_teammates_burn_tick_independently_in_either_impact_order() {
         let burn = |s: &mut Scenario| {
             let target = s.bots[0];
             assert!(s.change(source, target, 1, HealthEffect::Damage(34.5)) < 0.0);
-            let mut status = s.room.actor_status_mut(target).unwrap();
-            status.dot_ticks = 310;
-            status.dot_per_tick = 100.0 / 310.0;
-            status.dot_source = source;
-            drop(status);
+            {
+                let mut status = s.room.actor_status_mut(target).unwrap();
+                status.dot_ticks = 310;
+                status.dot_per_tick = 100.0 / 310.0;
+                status.dot_source = source;
+            }
             let mut other = s.room.actor_status_mut(s.bots[1]).unwrap();
             other.dot_ticks = 310;
             other.dot_per_tick = 50.0 / 310.0;
