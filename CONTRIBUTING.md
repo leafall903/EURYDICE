@@ -75,6 +75,11 @@ Conformance tests (`rust/tests/conformance.rs`) are split into two tiers (see [d
    - Filter live runs with `ORPHEUS_CONFORMANCE_ONLY=<substring>` and optionally export pure-data Golden Traces with `ORPHEUS_EXPORT_GOLDEN_TRACE_DIR=<dir>`.
    - Never commit copyright assets, raw captures, or binaries; only pure-data Golden Trace JSONs (inputs + client prediction coordinates) belong under `fixtures/conformance/golden_traces/`.
 
+### Two-Phase Issue & Board Workflow
+
+- **Phase 1 (Offline PR → `REVIEW` + `evidence/live-pending`):** Coding, audit docs, synthetic MIT fixtures, headless/unit tests, and mutation checks do **not** require a live retail client. Do not mark an offline-implementable task as `BLOCKED` solely because a live client is unavailable. Upstream tasks in `REVIEW` (`evidence/live-pending`) satisfy dependency prerequisites and unlock downstream tasks to `READY`.
+- **Phase 2 (Live Acceptance → `DONE`):** Live-client verification runs post-merge before closing the issue to `DONE`.
+
 ---
 
 ## Prepared-Runtime Tests (`--ignored`)
