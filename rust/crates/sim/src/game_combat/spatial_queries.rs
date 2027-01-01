@@ -797,7 +797,6 @@ impl RoomSimulation {
             }
             #[cfg(any(test, feature = "inspector", feature = "test-support"))]
             {
-                let wall = blocking_wall.or(wall);
                 let (hit, end) = match wall {
                     Some(surface) => ("world", surface.point),
                     None => (
@@ -947,14 +946,12 @@ impl RoomSimulation {
                 killer: shot.source,
             };
             let instant_heal = if is_over_time_dart {
-                let rem = impact.damage * 0.75;
-                if let Some(mut entry) = self.actor_status_mut(impact.entity) {
-                    let existing = f64::from(entry.hot_ticks) * entry.hot_per_tick;
-                    entry.hot_ticks = 37;
-                    entry.hot_per_tick = (existing + rem) / 37.0;
-                    entry.hot_source = shot.source;
-                }
-                impact.damage * 0.25
+                self.begin_periodic_hit(
+                    shot.source,
+                    impact.entity,
+                    context.tick,
+                    HealthEffect::Heal(impact.damage),
+                )
             } else {
                 impact.damage
             };
@@ -978,14 +975,12 @@ impl RoomSimulation {
         }
         if is_over_time_dart {
             let mut dot_impact = impact;
-            dot_impact.damage = impact.damage * 0.25;
-            let rem = impact.damage * 0.75;
-            if let Some(mut entry) = self.actor_status_mut(impact.entity) {
-                let existing = f64::from(entry.dot_ticks) * entry.dot_per_tick;
-                entry.dot_ticks = 37;
-                entry.dot_per_tick = (existing + rem) / 37.0;
-                entry.dot_source = shot.source;
-            }
+            dot_impact.damage = self.begin_periodic_hit(
+                shot.source,
+                impact.entity,
+                context.tick,
+                HealthEffect::Damage(impact.damage),
+            );
             if self
                 .actors_index()
                 .players_by_wire

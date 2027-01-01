@@ -701,6 +701,7 @@ impl RoomScriptWorld<'_> {
             if let Some(frame) = self.spatial_frame() {
                 return Some(
                     frame.has_script_target(entity)
+                        || frame.controller_body(entity).is_some()
                         || frame.candidates().iter().any(|c| c.entity == entity),
                 );
             }

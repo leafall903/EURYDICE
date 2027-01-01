@@ -324,6 +324,7 @@ mod barrier_recast;
 mod barriers_and_walls;
 mod lamps_and_amps;
 mod mines_and_traps;
+mod symmetra;
 mod target_sweeps;
 mod transfer_clock;
 mod turrets_and_bob;

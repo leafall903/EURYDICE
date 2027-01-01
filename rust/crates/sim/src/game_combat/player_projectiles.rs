@@ -262,6 +262,7 @@ impl RoomSimulation {
                 piercing_impacts,
                 stuck_without_anchor_pos,
                 intercepted_actor,
+                first_bounce,
                 result,
             ) = {
                 let anchor_wire = self
@@ -302,6 +303,7 @@ impl RoomSimulation {
                     active.flight.detach_stuck_barrier();
                 }
                 active.flight.set_contact_interceptors(interceptors);
+                let was_airborne = !active.flight.touched_terrain;
                 let blast_radius = active.flight.blast_radius();
                 let direct_effect = active.flight.direct_effect();
                 let blast_effect = active.flight.blast_effect();
@@ -342,6 +344,7 @@ impl RoomSimulation {
                     piercing_impacts,
                     stuck_without_anchor.then_some(stuck_pos),
                     active.flight.intercepted_actor,
+                    was_airborne && active.flight.touched_terrain,
                     result,
                 )
             };
@@ -474,6 +477,9 @@ impl RoomSimulation {
             match result {
                 Ok(None) => {
                     self.position_projectile_controller(entity, context.tick);
+                    if first_bounce {
+                        self.notify_projectile_landing(entity, context.tick);
+                    }
                     self.report_rebound_position(entity, context.tick);
                     continue;
                 }
@@ -894,14 +900,12 @@ impl RoomSimulation {
                                 killer: owner.entity,
                             };
                             let instant_heal = if is_over_time_dart {
-                                let rem = impact.damage * 0.75;
-                                if let Some(mut entry) = self.actor_status_mut(impact.entity) {
-                                    let existing = f64::from(entry.hot_ticks) * entry.hot_per_tick;
-                                    entry.hot_ticks = 37;
-                                    entry.hot_per_tick = (existing + rem) / 37.0;
-                                    entry.hot_source = owner.entity;
-                                }
-                                impact.damage * 0.25
+                                self.begin_periodic_hit(
+                                    owner.entity,
+                                    impact.entity,
+                                    context.tick,
+                                    HealthEffect::Heal(impact.damage),
+                                )
                             } else {
                                 impact.damage
                             };
@@ -933,14 +937,12 @@ impl RoomSimulation {
                         }
                         if is_over_time_dart {
                             let mut dot_impact = *impact;
-                            dot_impact.damage = impact.damage * 0.25;
-                            let rem = impact.damage * 0.75;
-                            if let Some(mut entry) = self.actor_status_mut(impact.entity) {
-                                let existing = f64::from(entry.dot_ticks) * entry.dot_per_tick;
-                                entry.dot_ticks = 37;
-                                entry.dot_per_tick = (existing + rem) / 37.0;
-                                entry.dot_source = owner.entity;
-                            }
+                            dot_impact.damage = self.begin_periodic_hit(
+                                owner.entity,
+                                impact.entity,
+                                context.tick,
+                                HealthEffect::Damage(impact.damage),
+                            );
                             if self
                                 .actors_index()
                                 .players_by_wire
