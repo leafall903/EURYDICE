@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Login and Arcade now resolve seasonal event aliases in the same order and reject out-of-range event IDs.
 - Source-available Rust server workspace derived from ORPHEUS covering networking, ECS simulation, StateScript VM, scripting, collision/navigation, and runtime tooling.
 - Automated workspace quality gates (`code_quality_gates`), behavior fixtures, and reviewed mechanism decision register (`docs/fusion/README.md`).
 - CLA, code style guidelines, and streamlined developer documentation.
