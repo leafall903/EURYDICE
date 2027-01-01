@@ -21,12 +21,6 @@ This log records tested changes and their acceptance status. Entries are grouped
   stability guards once the client finishes unpacking (`ORPHEUS_RELAY_CLIENT_GUARD=1`
   by default; set `0` to disable or `extra` for extended mode).
 
-### License: GNU AGPLv3
-
-- ORPHEUS is now distributed under the [GNU Affero General Public License v3.0](LICENSE)
-  (`AGPL-3.0-only`). Preserved upstream and prior MIT copyright notices are kept in
-  [NOTICE](NOTICE).
-
 ### Native Workshop: scripts in any language
 
 - A script copied from a client in any of its 13 languages now loads from `Import Code`
