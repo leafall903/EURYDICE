@@ -157,3 +157,203 @@ fn rebinding_the_same_bot_preserves_its_waiting_creator_scope() {
     assert!(vm.hud_texts().is_empty());
     assert_eq!(vm.last_created(Some(9)).text, 0);
 }
+
+#[test]
+fn last_created_owner_fixture_isolates_waits_destroys_and_departure_reuse() {
+    use crate::{WorkshopEvent, WorkshopEventKind, WorkshopValue};
+
+    let raw = include_str!("../../../../fixtures/behavior/workshop-last-owner-v1.json");
+    let start = raw
+        .find("\"script\": [")
+        .map(|i| i + "\"script\": [".len())
+        .expect("script array");
+    let end = raw[start..].find("\n  ]").expect("script end") + start;
+    let source = raw[start..end]
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let trimmed = line.trim_end_matches(',').trim();
+            trimmed
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .expect("quoted line")
+                .replace("\\\"", "\"")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let program = parse_workshop(&source).expect("parse last-owner fixture");
+    assert_eq!(program.unknown_summary_line(), None);
+    let mut vm = WorkshopVm::new(program);
+
+    let player_a = WorkshopPlayerState {
+        entity: 1,
+        slot: 0,
+        alive: true,
+        ..Default::default()
+    };
+    let player_b = WorkshopPlayerState {
+        entity: 2,
+        slot: 1,
+        alive: true,
+        ..Default::default()
+    };
+    let both = WorkshopWorldSnapshot {
+        tick: 6,
+        players: vec![player_a.clone(), player_b.clone()],
+        ..Default::default()
+    };
+    vm.step_tick(&both);
+    // Tick 7 resumes all suspended waits in the same tick.
+    vm.step_tick(&WorkshopWorldSnapshot {
+        tick: 7,
+        players: vec![player_a.clone(), player_b.clone()],
+        ..Default::default()
+    });
+
+    // Global handles are isolated from both event players.
+    assert_eq!(vm.global_var("GE"), Some(&WorkshopValue::Entity(1)));
+    assert_eq!(vm.global_var("GT"), Some(&WorkshopValue::Number(2.0)));
+
+    // Before creating anything, each player sees empty owner handles.
+    assert_eq!(vm.player_var(1, "BeforeE"), Some(&WorkshopValue::Null));
+    assert_eq!(
+        vm.player_var(1, "BeforeT"),
+        Some(&WorkshopValue::Number(0.0))
+    );
+    assert_eq!(vm.player_var(2, "BeforeE"), Some(&WorkshopValue::Null));
+    assert_eq!(
+        vm.player_var(2, "BeforeT"),
+        Some(&WorkshopValue::Number(0.0))
+    );
+
+    // After wait resume, each player reads only its own created handles.
+    assert_eq!(vm.player_var(1, "E"), Some(&WorkshopValue::Entity(3)));
+    assert_eq!(vm.player_var(1, "T"), Some(&WorkshopValue::Number(5.0)));
+    assert_eq!(vm.player_var(2, "E"), Some(&WorkshopValue::Entity(6)));
+    assert_eq!(vm.player_var(2, "T"), Some(&WorkshopValue::Number(8.0)));
+
+    // Wrong-class destroys leave Player A's handles untouched.
+    assert_eq!(
+        vm.player_var(1, "WrongClassKeptE"),
+        Some(&WorkshopValue::Entity(3))
+    );
+    assert_eq!(
+        vm.player_var(1, "WrongClassKeptT"),
+        Some(&WorkshopValue::Number(5.0))
+    );
+
+    // Valid + repeated destroys clear only Player A's effect & HUD text.
+    assert_eq!(vm.player_var(1, "AfterE"), Some(&WorkshopValue::Null));
+    assert_eq!(
+        vm.player_var(1, "AfterT"),
+        Some(&WorkshopValue::Number(0.0))
+    );
+    assert_eq!(vm.last_created(None).entity, 1);
+    assert_eq!(vm.last_created(None).text, 2);
+    assert_eq!(vm.last_created(Some(2)).entity, 6);
+    assert_eq!(vm.last_created(Some(2)).text, 8);
+
+    // Multilingual display strings stay intact.
+    assert_eq!(
+        vm.hud_texts().get(&2).map(|h| h.text.as_str()),
+        Some("Global EN / 中文 / [!!_Pséudo_!!]")
+    );
+    assert!(
+        vm.mark_views()
+            .iter()
+            .any(|m| m.id == 4 && m.text == "World EN / 中文 / [!!_Téxt_!!]")
+    );
+
+    // Viewer decoupling: when Player A leaves, Global's entity survives with only Player B viewing.
+    let only_b = WorkshopWorldSnapshot {
+        tick: 8,
+        players: vec![player_b.clone()],
+        ..Default::default()
+    };
+    vm.dispatch_event(
+        &only_b,
+        WorkshopEvent {
+            kind: WorkshopEventKind::PlayerLeftMatch,
+            event_player: Some(1),
+            attacker: None,
+            victim: None,
+            healer: None,
+            damage: 0.0,
+            critical: false,
+        },
+    );
+    vm.step_tick(&only_b);
+    let global_mark = vm
+        .mark_views()
+        .iter()
+        .find(|m| m.id == 1)
+        .expect("global mark survives player A departure");
+    assert_eq!(global_mark.audience, vec![2]);
+    assert!(vm.created_entities.contains_key(&6));
+    assert!(!vm.created_entities.contains_key(&4));
+
+    // When Player B leaves, Player B's owned objects and latest handles are retired.
+    let empty = WorkshopWorldSnapshot {
+        tick: 9,
+        players: vec![],
+        ..Default::default()
+    };
+    vm.dispatch_event(
+        &empty,
+        WorkshopEvent {
+            kind: WorkshopEventKind::PlayerLeftMatch,
+            event_player: Some(2),
+            attacker: None,
+            victim: None,
+            healer: None,
+            damage: 0.0,
+            critical: false,
+        },
+    );
+    assert!(!vm.created_entities.contains_key(&6));
+    assert!(!vm.created_entities.contains_key(&7));
+    assert!(!vm.hud_texts().contains_key(&8));
+    assert_eq!(vm.last_created(Some(2)).entity, 0);
+    assert_eq!(vm.last_created(Some(2)).text, 0);
+    assert!(vm.created_entities.contains_key(&1));
+    assert!(vm.hud_texts().contains_key(&2));
+
+    // New player reusing entity 2 & slot 1 must not inherit or be affected by stale handles.
+    let rejoined = WorkshopWorldSnapshot {
+        tick: 10,
+        players: vec![player_b],
+        ..Default::default()
+    };
+    vm.dispatch_event(
+        &rejoined,
+        WorkshopEvent {
+            kind: WorkshopEventKind::PlayerJoinedMatch,
+            event_player: Some(2),
+            attacker: None,
+            victim: None,
+            healer: None,
+            damage: 0.0,
+            critical: false,
+        },
+    );
+    assert_eq!(
+        vm.player_var(2, "RejoinBeforeE"),
+        Some(&WorkshopValue::Null)
+    );
+    assert_eq!(
+        vm.player_var(2, "RejoinBeforeT"),
+        Some(&WorkshopValue::Number(0.0))
+    );
+    assert_eq!(
+        vm.player_var(2, "RejoinAfterE"),
+        Some(&WorkshopValue::Entity(9))
+    );
+    assert_eq!(
+        vm.player_var(2, "RejoinAfterT"),
+        Some(&WorkshopValue::Number(10.0))
+    );
+    assert!(vm.created_entities.contains_key(&9));
+    assert!(vm.hud_texts().contains_key(&10));
+}
