@@ -946,7 +946,7 @@ impl RoomScriptWorld<'_> {
             Value::Asset(hero) => Some(hero),
             _ => None,
         };
-        let (line, duration) = victory_line(hero);
+        let (line, duration) = victory_line(hero)?;
         self.world
             .resource_mut::<RoomEventsOutboxResource>()
             .mode_voice_requests

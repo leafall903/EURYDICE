@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "case_id": "pve-voice-preflight.synthetic.v1",
+  "evidence": "Synthetic 48 kHz sample counts and two runtime manifests. No sound assets.",
+  "table": {
+    "version": 1,
+    "encounter_voice_set": "0x07A000000000013B",
+    "narration": {},
+    "defeat_lines": {},
+    "gate_lines": {},
+    "body_voice_sets": {},
+    "body_intro_lines": {},
+    "barrier_lines": []
+  },
+  "packs": [
+    {
+      "victory_default": [19, 48001],
+      "victory_lines": {"0x000000000000002A": [20, 48]},
+      "expected_default": [19, 1001],
+      "expected_selected": [20, 1]
+    },
+    {
+      "victory_default": [21, 96000],
+      "victory_lines": {"0x000000000000002A": [22, 49]},
+      "expected_default": [21, 2000],
+      "expected_selected": [22, 2]
+    }
+  ]
+}
