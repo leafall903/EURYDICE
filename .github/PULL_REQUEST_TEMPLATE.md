@@ -2,6 +2,16 @@
 
 <!-- Describe the change, the behavior it affects, and the related issue if available. -->
 
+## Mechanism review
+
+<!-- For behavior changes, complete the lines below. Otherwise replace them with N/A and give the reason.
+If there is no match, explain the demonstrated gap and how you compared both implementations. -->
+
+- [CMP register](https://github.com/leafall903/EURYDICE/blob/main/docs/fusion/README.md) entry, decision and Fusion Task ID (if applicable)
+- Current behavior, retail 104319 evidence and remaining unknowns
+- What you retained, adopted or excluded and why (include source and attribution for reused material)
+- Any departure from the decision, affected consumers, regression plan and link to prior maintainer review
+
 ## Verification
 
 <!-- Check the lanes you ran. Record the commands or steps and the outcome, including failures or skips. -->
