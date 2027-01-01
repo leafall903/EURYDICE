@@ -2,21 +2,49 @@
   "schema_version": 1,
   "case_id": "jam-framing.synthetic-stream.v1",
   "target_build": 104319,
-  "source": {
-    "revision": "fc347fc4c2140a698d1cb2be84b0d81c8665d801",
-    "paths": [
-      "src/ow174/jam/cipher.py",
-      "src/ow174/jam/framing.py"
-    ]
-  },
+  "source": "Independent synthetic framing example for EURYDICE. rust/crates/wire/src/jam_framing.rs defines a three-byte big-endian payload length and little-endian group announcements. The fixed 64 wire bytes combine the six framed inputs with the zero-key known answer in rust/crates/wire/src/jam_cipher.rs (zero_key_matches_the_python_keystream). rust/crates/lobby/src/lobby_transport.rs sets the local 1 MiB inbound policy. Settings samples straddle a 64 KiB read with the three-byte envelope included in the read and excluded from the payload.",
   "evidence": "synthetic-reference",
   "client_acceptance": "pending",
   "input": {
-    "key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-    "payloads_hex": ["0002", "010774657374", "", "0003"]
+    "key_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+    "payloads_hex": [
+      "0000010000005241494e",
+      "",
+      "012b626972636823303231",
+      "015c68656c69756d2d747261792f33363021",
+      "0003",
+      "012c00fe7f"
+    ]
   },
   "expected": {
-    "wire_hex": "f07e5ff1cad51c0b744ad2b8ad40cca01db0ed24334d",
-    "payloads_hex": ["0002", "010774657374", "", "0003"]
+    "wire_hex": "6e8de983dc3155fe530e86e7e491d3a53df4124bd4dae972d93909c9a2a8c455174c0108ef6ab6f8b808270b52c750d5c21834c22940eb1adfa2ef2bdcb7a226",
+    "payloads_hex": [
+      "0000010000005241494e",
+      "",
+      "012b626972636823303231",
+      "015c68656c69756d2d747261792f33363021",
+      "0003",
+      "012c00fe7f"
+    ]
+  },
+  "bounded_reader": {
+    "exact_payload_limit": 18,
+    "smaller_payload_limit": 17,
+    "rejected_after_bytes": 33,
+    "delivered_payloads_hex": [
+      "0000010000005241494e",
+      "",
+      "012b626972636823303231"
+    ],
+    "lobby_payload_limit": 1048576,
+    "settings_sample_lengths": [
+      1021,
+      65532,
+      65533,
+      65534,
+      196629,
+      1048575,
+      1048576
+    ]
   }
 }
