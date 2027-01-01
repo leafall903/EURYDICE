@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "case_id": "workshop-viewer-v1",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "Pending live-client comparison of viewer-local expressions and host identity.",
+  "source": "Synthetic Workshop script verifying separate Host Player, Event Player, and Local Player viewer resolution while executing shared actions once.",
+  "script": [
+    "rule(\"Shared action\") {",
+    "  event { Ongoing - Global; }",
+    "  actions {",
+    "    Global.ExecCount += 1;",
+    "    Global.Host = Host Player;",
+    "  }",
+    "}"
+  ],
+  "host_entity": 10,
+  "guest_entity": 20,
+  "dummy_entity": 30
+}

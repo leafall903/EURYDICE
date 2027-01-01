@@ -380,6 +380,7 @@ impl WorkshopVm {
                 healer: task.healer,
                 critical: task.critical,
                 damage: task.damage,
+                viewer: None,
                 current_array_element: None,
                 current_array_index: None,
             };
@@ -423,6 +424,7 @@ impl WorkshopVm {
                         healer: None,
                         critical: false,
                         damage: 0.0,
+                        viewer: None,
                         current_array_element: None,
                         current_array_index: None,
                     };
@@ -457,6 +459,7 @@ impl WorkshopVm {
                             healer: None,
                             critical: false,
                             damage: 0.0,
+                            viewer: None,
                             current_array_element: None,
                             current_array_index: None,
                         };
@@ -516,6 +519,7 @@ impl WorkshopVm {
                 healer: event.healer,
                 critical: event.critical,
                 damage: event.damage,
+                viewer: None,
                 current_array_element: None,
                 current_array_index: None,
             };
@@ -1104,13 +1108,21 @@ impl WorkshopVm {
                 }
                 "event was critical hit" => WorkshopValue::Bool(ctx.critical),
                 "objective index" => WorkshopValue::Number(ctx.world.objective_index as f64),
-                "local player" | "host player" => ctx
+                "host player" => ctx
                     .world
                     .players
                     .iter()
                     .filter(|p| !p.is_dummy_bot)
                     .min_by_key(|p| p.slot)
                     .map_or(WorkshopValue::Null, |p| WorkshopValue::Entity(p.entity)),
+                "local player" => ctx.viewer.map(WorkshopValue::Entity).unwrap_or_else(|| {
+                    ctx.world
+                        .players
+                        .iter()
+                        .filter(|p| !p.is_dummy_bot)
+                        .min_by_key(|p| p.slot)
+                        .map_or(WorkshopValue::Null, |p| WorkshopValue::Entity(p.entity))
+                }),
                 "current map" => WorkshopValue::String(ctx.world.map_name.clone()),
                 "last created entity" => {
                     let id = self.last_created(ctx.event_player).entity;
@@ -1220,6 +1232,28 @@ impl WorkshopVm {
             _ => [0.0; 3],
         }
     }
+    /// Evaluate a read-only expression for a specific viewer while keeping event player separate.
+    pub fn eval_for_viewer(
+        &mut self,
+        expr: &WorkshopExpr,
+        world: &WorkshopWorldSnapshot,
+        event_player: Option<u32>,
+        viewer: u32,
+    ) -> WorkshopValue {
+        let ctx = EvalContext {
+            world,
+            event_player,
+            attacker: None,
+            victim: None,
+            healer: None,
+            critical: false,
+            damage: 0.0,
+            viewer: Some(viewer),
+            current_array_element: None,
+            current_array_index: None,
+        };
+        self.eval_expr(expr, &ctx)
+    }
 }
 
 pub(crate) struct EvalContext<'a> {
@@ -1230,6 +1264,7 @@ pub(crate) struct EvalContext<'a> {
     pub(crate) healer: Option<u32>,
     pub(crate) critical: bool,
     pub(crate) damage: f64,
+    pub(crate) viewer: Option<u32>,
     pub(crate) current_array_element: Option<&'a WorkshopValue>,
     pub(crate) current_array_index: Option<usize>,
 }

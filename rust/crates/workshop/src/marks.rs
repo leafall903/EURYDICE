@@ -267,6 +267,7 @@ impl WorkshopVm {
                 healer: None,
                 critical: false,
                 damage: 0.0,
+                viewer: None,
                 current_array_element: None,
                 current_array_index: None,
             };

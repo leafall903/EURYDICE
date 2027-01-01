@@ -250,6 +250,7 @@ impl WorkshopVm {
                 healer: source.healer,
                 critical: source.critical,
                 damage: source.damage,
+                viewer: None,
                 current_array_element: None,
                 current_array_index: None,
             };
