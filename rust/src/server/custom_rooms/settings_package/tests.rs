@@ -179,3 +179,280 @@ fn only_an_absent_package_allows_legacy_script_lookup() {
     assert!(SettingsPackage::read(&path).is_err());
     assert!(SettingsPackage::read(dir.path()).is_err());
 }
+
+#[test]
+fn workshop_settings_room_fixture_imports_bilingually_rolls_back_and_clears_controls() {
+    use crate::{
+        contact_world::ContactWorld, game_combat::PlayerBodyState, game_replication::BodyId,
+        mover::Mover, mover_settings::MoverSettings,
+    };
+    use orpheus_workshop::{ScriptName, ScriptNameUse};
+    use std::sync::Arc;
+
+    let contract: Json = serde_json::from_str(include_str!(
+        "../../../../../fixtures/behavior/workshop-settings-room-v1.json"
+    ))
+    .unwrap();
+    assert_eq!(contract["schema_version"].as_u64(), Some(1));
+
+    let en_script = contract["script"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| line.as_str().unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let mut zh_script = en_script.clone();
+    let mut zh_names = Vec::new();
+    for (word, english, usage) in [
+        ("设置", "settings", ScriptNameUse::Block),
+        ("主要", "main", ScriptNameUse::Block),
+        ("模式名称", "Mode Name", ScriptNameUse::Plain),
+        ("说明", "Description", ScriptNameUse::Plain),
+        ("规则", "rule", ScriptNameUse::Block),
+        ("事件", "event", ScriptNameUse::Block),
+        ("动作", "actions", ScriptNameUse::Block),
+        ("持续 - 全局", "Ongoing - Global", ScriptNameUse::Plain),
+        (
+            "持续 - 每名玩家",
+            "Ongoing - Each Player",
+            ScriptNameUse::Plain,
+        ),
+        ("事件玩家", "Event Player", ScriptNameUse::Plain),
+        ("设置重力", "Set Gravity", ScriptNameUse::Call),
+        ("开始按住按钮", "Start Holding Button", ScriptNameUse::Call),
+        ("按钮", "Button", ScriptNameUse::Call),
+        ("主要攻击模式", "Primary Fire", ScriptNameUse::Plain),
+    ] {
+        zh_script = zh_script.replace(english, word);
+        zh_names.push(ScriptName {
+            name: word.into(),
+            english: english.into(),
+            r#use: usage,
+        });
+    }
+    assert_ne!(zh_script, en_script);
+    let names = ScriptNames::new(BTreeMap::from([("zhCN".into(), zh_names)]));
+
+    let pseudo_name = "[Şÿñŧħëŧîç-Møđë]";
+    let pseudo_desc = "[Şÿñŧħëŧîç-Đëşç]";
+    let pseudo_script = en_script
+        .replace(
+            contract["expected_mode_name"].as_str().unwrap(),
+            pseudo_name,
+        )
+        .replace(
+            contract["expected_description"].as_str().unwrap(),
+            pseudo_desc,
+        );
+
+    let make_pkg = |script: &str, map_ov: Json, mode_ov: Json| -> SettingsPackage {
+        serde_json::from_value(json!({
+            "schema_version": 1,
+            "target_build": 104319,
+            "map": { "guid": contract["map"]["guid"], "overrides": map_ov },
+            "mode": { "guid": contract["mode"]["guid"], "preset": contract["mode"]["preset"], "overrides": mode_ov },
+            "slots": contract["slots"],
+            "script": script,
+        }))
+        .unwrap()
+    };
+
+    let mut baseline_candidate = None;
+    let expected_phase = contract["expected_global_phase"].as_f64().unwrap();
+    let expected_start = contract["expected_start_mode"].as_u64().unwrap() as u32;
+
+    for (label, script, lang_names, exp_name, exp_desc) in [
+        (
+            "en",
+            en_script.as_str(),
+            ScriptNames::default(),
+            contract["expected_mode_name"].as_str().unwrap(),
+            contract["expected_description"].as_str().unwrap(),
+        ),
+        (
+            "zhCN",
+            zh_script.as_str(),
+            names.clone(),
+            contract["expected_mode_name"].as_str().unwrap(),
+            contract["expected_description"].as_str().unwrap(),
+        ),
+        (
+            "pseudo",
+            pseudo_script.as_str(),
+            ScriptNames::default(),
+            pseudo_name,
+            pseudo_desc,
+        ),
+    ] {
+        let mut r = room(10);
+        let pkg = make_pkg(
+            script,
+            contract["map"]["overrides"].clone(),
+            contract["mode"]["overrides"].clone(),
+        );
+        let messages = r
+            .import_package("ROOM1", pkg, &lang_names, |_, _, _| Ok(()))
+            .unwrap()
+            .unwrap();
+        let Value::Struct(shown) = messages[1].2.get(&0x140).unwrap() else {
+            panic!("expected shown mode struct");
+        };
+        let Value::Struct(identity) = shown.get(&0x128).unwrap() else {
+            panic!("expected mode identity struct");
+        };
+        assert_eq!(
+            identity.get(&0x48),
+            Some(&Value::String(exp_name.into())),
+            "{label}"
+        );
+        assert_eq!(
+            shown.get(&0x218),
+            Some(&Value::String(exp_desc.into())),
+            "{label}"
+        );
+
+        let candidate = r
+            .lobby
+            .enabled_map_candidates(|_| None)
+            .unwrap()
+            .pop()
+            .unwrap();
+        let rules = CustomModeRules {
+            map_overrides: candidate.map_overrides.clone(),
+            mode_overrides: candidate.mode_overrides.clone(),
+        };
+        assert_eq!(rules.start_mode(), expected_start, "{label}");
+        if let Some((prev_map, prev_mode, prev_sizes)) = &baseline_candidate {
+            assert_eq!(&candidate.map_guid, prev_map, "{label}");
+            assert_eq!(&candidate.mode_guid, prev_mode, "{label}");
+            assert_eq!(&candidate.team_sizes, prev_sizes, "{label}");
+        } else {
+            baseline_candidate = Some((
+                candidate.map_guid,
+                candidate.mode_guid,
+                candidate.team_sizes,
+            ));
+        }
+
+        // Attach to RoomSimulation, verify VM + forced controls, then restart and verify clean slate.
+        let mut sim = RoomSimulation::new(Vec::new()).unwrap();
+        let mover = Mover::new(
+            MoverSettings::default(),
+            Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+            [0.0, 0.0, 0.0],
+            0,
+            8,
+        )
+        .unwrap();
+        sim.spawn_player_body(PlayerBodyState::new(
+            BodyId {
+                entity: 0xa000_0101,
+                generation: 1,
+            },
+            71,
+            0,
+            0,
+            1,
+            mover,
+            None,
+            1,
+            None,
+        ))
+        .unwrap();
+        r.attach_workshop(&mut sim);
+        sim.step_workshop_tick(1);
+        assert_eq!(
+            sim.workshop_vm().unwrap().global_var("Phase"),
+            Some(&WorkshopValue::Number(expected_phase)),
+            "{label}"
+        );
+        let mut cmd = Default::default();
+        sim.apply_workshop_player_command(71, &mut cmd);
+        assert_ne!(
+            cmd.buttons, 0,
+            "{label}: held button applied before restart"
+        );
+
+        // Re-attaching a fresh program on restart clears stale controls and variables.
+        sim.attach_workshop_program(orpheus_workshop::parse_workshop("").unwrap());
+        let mut clean_cmd = Default::default();
+        sim.apply_workshop_player_command(71, &mut clean_cmd);
+        assert_eq!(
+            clean_cmd.buttons, 0,
+            "{label}: no stale held buttons after restart"
+        );
+        assert_eq!(
+            sim.workshop_vm().unwrap().global_var("Phase"),
+            None,
+            "{label}"
+        );
+    }
+
+    // Explicit empty script & overrides import cleanly with Mode Name falling back to the code.
+    let mut r = room(11);
+    let empty_code = contract["empty_code"].as_str().unwrap();
+    let empty_pkg = make_pkg("", json!([]), json!([]));
+    let empty_msgs = r
+        .import_package(empty_code, empty_pkg, &ScriptNames::default(), |_, _, _| {
+            Ok(())
+        })
+        .unwrap()
+        .unwrap();
+    let Value::Struct(shown) = empty_msgs[1].2.get(&0x140).unwrap() else {
+        panic!("expected shown mode struct");
+    };
+    let Value::Struct(identity) = shown.get(&0x128).unwrap() else {
+        panic!("expected mode identity struct");
+    };
+    assert_eq!(identity.get(&0x48), Some(&Value::String(empty_code.into())));
+    assert_eq!(shown.get(&0x218), Some(&Value::String(String::new())));
+
+    // Atomic rollback: invalid override, unsupported action, or failed validate keeps prior room intact.
+    let before_msgs = r.lobby.messages();
+    let before_workshop = r.workshop.clone();
+    let bad_override_pkg = make_pkg(
+        &en_script,
+        json!([]),
+        json!([{ "id": 9672, "value_type": 3, "raw": contract["invalid_override_raw"] }]),
+    );
+    assert!(
+        r.import_package(
+            empty_code,
+            bad_override_pkg,
+            &ScriptNames::default(),
+            |_, _, _| Ok(())
+        )
+        .is_err()
+    );
+    assert_eq!(r.lobby.messages(), before_msgs);
+    assert_eq!(r.workshop, before_workshop);
+
+    let unknown_pkg = make_pkg(
+        contract["unknown_action_script"].as_str().unwrap(),
+        json!([]),
+        json!([]),
+    );
+    assert!(
+        r.import_package(
+            empty_code,
+            unknown_pkg,
+            &ScriptNames::default(),
+            |_, _, _| Ok(())
+        )
+        .is_err()
+    );
+    assert_eq!(r.lobby.messages(), before_msgs);
+    assert_eq!(r.workshop, before_workshop);
+
+    let valid_pkg = make_pkg(&en_script, json!([]), json!([]));
+    assert!(
+        r.import_package(empty_code, valid_pkg, &ScriptNames::default(), |_, _, _| {
+            Err(invalid("rejected preparation"))
+        })
+        .is_err()
+    );
+    assert_eq!(r.lobby.messages(), before_msgs);
+    assert_eq!(r.workshop, before_workshop);
+}
