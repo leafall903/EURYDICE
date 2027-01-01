@@ -25,6 +25,87 @@ pub fn parse_map_selection(raw: &str) -> MapSelection {
     }
 }
 
+/// Distinguishes omitted candidate fields from explicit empty lists and populated lists.
+#[cfg(test)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum CandidateField<T> {
+    Missing,
+    Empty,
+    Present(Vec<T>),
+}
+
+/// Normalized spawn candidate extracted from a map catalog entry.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct SpawnCandidate {
+    pub team: u8,
+    pub position: [f64; 3],
+}
+
+/// Parse a map entry's `spawns` field while distinguishing missing from explicit empty.
+#[cfg(test)]
+pub(super) fn classify_spawn_candidates(
+    entry: &serde_json::Value,
+) -> CandidateField<SpawnCandidate> {
+    let Some(value) = entry.get("spawns") else {
+        return CandidateField::Missing;
+    };
+    let Some(items) = value.as_array() else {
+        return CandidateField::Missing;
+    };
+    if items.is_empty() {
+        return CandidateField::Empty;
+    }
+    let mut parsed = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(team) = item.get("team").and_then(serde_json::Value::as_u64) else {
+            continue;
+        };
+        let Some(pos) = item.get("position").and_then(serde_json::Value::as_array) else {
+            continue;
+        };
+        if pos.len() != 3 {
+            continue;
+        }
+        let (Some(x), Some(y), Some(z)) = (pos[0].as_f64(), pos[1].as_f64(), pos[2].as_f64())
+        else {
+            continue;
+        };
+        if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+            continue;
+        }
+        parsed.push(SpawnCandidate {
+            team: team.min(u64::from(u8::MAX)) as u8,
+            position: [x, y, z],
+        });
+    }
+    if parsed.is_empty() {
+        CandidateField::Empty
+    } else {
+        CandidateField::Present(parsed)
+    }
+}
+
+/// Deduplicate mirrored/duplicate spawn candidates by `(team, millimeter position)`, preserving order.
+#[cfg(test)]
+pub(super) fn dedup_spawn_candidates(candidates: Vec<SpawnCandidate>) -> Vec<SpawnCandidate> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        let quantize = |axis: f64| (axis * 1000.0).round() as i64;
+        let key = (
+            candidate.team,
+            quantize(candidate.position[0]),
+            quantize(candidate.position[1]),
+            quantize(candidate.position[2]),
+        );
+        if seen.insert(key) {
+            out.push(candidate);
+        }
+    }
+    out
+}
+
 impl MapCatalog {
     /// The map a solo Practice Range launch opens. `ORPHEUS_PRACTICE_MAP` names another
     /// map (display name or hex GUID), which then runs Skirmish instead of the training mode.

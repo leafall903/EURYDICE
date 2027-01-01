@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "case_id": "scene-placement-candidates-v1",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "Pending live-client verification of spawn candidate provenance and mirror deduplication.",
+  "source": "Synthetic map entries verifying missing vs explicit empty vs populated spawn candidates and deterministic mirror deduplication.",
+  "missing_entry": {
+    "name": "Missing Spawns Map"
+  },
+  "empty_entry": {
+    "name": "Empty Spawns Map",
+    "spawns": []
+  },
+  "populated_entry": {
+    "name": "Mirrored Arena",
+    "spawns": [
+      { "team": 0, "position": [1.0, 2.0, 3.0] },
+      { "team": 0, "position": [1.0, 2.0, 3.0] },
+      { "team": 1, "position": [10.0, 2.0, -3.0] },
+      { "team": 1, "position": [10.0002, 2.0, -3.0] },
+      { "team": 1, "position": [12.0, 2.0, -3.0] }
+    ]
+  },
+  "expected_dedup_count": 3,
+  "expected_team_counts": [1, 2]
+}
