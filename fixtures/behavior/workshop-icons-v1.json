@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "description": "Synthetic contract for Workshop icon visibility, target movement, cross-class destroy isolation, late join, seat reuse, and restart teardown.",
+  "script": [
+    "rule(\"IconLifecycle\") {",
+    "  event { Ongoing - Global; }",
+    "  actions {",
+    "    Create Effect(All Players(All Teams), Sphere, Color(White), Vector(0, 0, 0), 1, None);",
+    "    Global.SphereId = Last Created Entity;",
+    "    Create In-World Text(All Players(All Teams), \"anchor-text\", Vector(0, 2, 0), 1, Do Not Clip, None, Color(White), Default Visibility);",
+    "    Create Icon(All Players(Team 1), Players In Slot(1, Team 1), Arrow: Down, Visible To and Position, Color(Blue), True);",
+    "    Global.DynIconId = Last Created Entity;",
+    "    Create Icon(All Players(Team 1), Vector(4, 5, 6), Poison 2, Visible To, Color(Red), False);",
+    "    Global.StaticIconId = Last Created Entity;",
+    "    Destroy Effect(Global.DynIconId);",
+    "    Destroy Icon(Global.SphereId);",
+    "    Wait(0.032, Ignore Condition);",
+    "    Destroy Icon(Global.DynIconId);",
+    "    Wait(0.016, Ignore Condition);",
+    "    Destroy All Icons;",
+    "  }",
+    "}"
+  ],
+  "static_point": [4, 5, 6],
+  "moved_target": [9, 3, 2],
+  "dynamic_kind": "arrow: down",
+  "static_kind": "poison 2",
+  "dynamic_color": [60, 110, 255, 255],
+  "static_color": [230, 30, 30, 255],
+  "preserved_text": "anchor-text"
+}
