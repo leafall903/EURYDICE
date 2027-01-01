@@ -347,3 +347,184 @@ impl RoomSpatialFrame {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod fracture_tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::{
+        collision_cache::{CollisionCache, Mesh, Placement, Shape, Triangle},
+        collision_scene::{BreakableState, CollisionScene, StaticRaySource},
+        game_combat::{RoomSimulation, tests::fixture_bots_at},
+        match_scene::team_bit,
+        mover_settings::{MoverCatalog, MoverSettings},
+        scene_assets::MOVER_CATEGORY,
+        script_graph::RoomSpatialNeeds,
+    };
+
+    #[derive(serde::Deserialize)]
+    struct Layout {
+        tick: u32,
+        observers: [Vec3; 2],
+        eye_height: f64,
+        targets: [Vec3; 2],
+        panel_z: f32,
+        wall_z: f32,
+        samples: Vec<f64>,
+        static_mask: u16,
+        other_mask: u16,
+    }
+
+    fn panel_and_wall(layout: &Layout) -> CollisionScene {
+        let surface = |z| Mesh {
+            vertices: vec![[-3., -1., z], [3., -1., z], [0., 4., z]],
+            triangles: vec![Triangle {
+                corners: [0, 1, 2],
+                wings: [-1; 3],
+                mask: MOVER_CATEGORY,
+                surface: 0,
+            }],
+        };
+        let cache = CollisionCache {
+            header: serde_json::from_value(serde_json::json!({
+                "meshes": [[3, 1]], "hulls": 0, "models": 1,
+                "placements": 1, "identifiers": [],
+                "breakable_model_shapes": {"0": [0]}
+            }))
+            .expect("collision header"),
+            meshes: vec![surface(layout.wall_z)],
+            hulls: vec![],
+            models: vec![vec![Shape::Mesh {
+                mesh: surface(0.),
+                mask: MOVER_CATEGORY,
+            }]],
+            placements: vec![Placement {
+                model: 0,
+                group: 0,
+                translation: [0., 0., layout.panel_z],
+                rotation: [0., 0., 0., 1.],
+                scale: [1.; 3],
+            }],
+        };
+        CollisionScene::movement_probe(&cache, &Default::default()).expect("panel and solid mesh")
+    }
+
+    #[test]
+    fn both_observers_see_past_the_panel_only_after_recapture_but_never_past_the_wall() {
+        let fixture: Json = serde_json::from_str(include_str!(
+            "../../../../../fixtures/behavior/view-fracture-frame-v1.json"
+        ))
+        .expect("fracture contract");
+        assert_eq!(fixture["schema_version"], 1);
+        let layout: Layout = serde_json::from_value(fixture["input"].clone()).expect("layout");
+        let bots = fixture_bots_at(
+            layout
+                .observers
+                .map(|p| (0, p))
+                .into_iter()
+                .chain(layout.targets.map(|p| (1, p))),
+        );
+        let observers = [bots[0].entity, bots[1].entity];
+        let targets = [bots[2].entity, bots[3].entity];
+        let mut room = RoomSimulation::new(bots).expect("room");
+        let ground = Arc::new(panel_and_wall(&layout));
+        room.enable_spatial_queries(false, Arc::clone(&ground), RoomSpatialNeeds::Queries);
+        room.enable_spatial_actor_rays(Arc::new(MoverCatalog::with_entries([(
+            2,
+            MoverSettings::default(),
+        )])));
+        let live = Arc::new(BreakableState::with_zones(&[(0, (0, 1))].into()));
+        room.set_breakables(Arc::clone(&live));
+
+        let expected = |flags: &Json| {
+            let visible: [bool; 2] = serde_json::from_value(flags.clone()).expect("visibility");
+            targets
+                .into_iter()
+                .zip(visible)
+                .filter_map(|(id, seen)| seen.then_some(id))
+                .collect::<Vec<_>>()
+        };
+        let observe = |frame: &RoomSpatialFrame, static_mask| {
+            let sight = ViewSightProfile {
+                static_mask,
+                block_actor_flags: 0,
+                samples: layout.samples.clone(),
+            };
+            observers.map(|source| {
+                let feet = frame.actor_pose(source).expect("viewer in snapshot").0;
+                let query = ViewTargetQuery {
+                    source,
+                    offset: along(feet, [0., 1., 0.], layout.eye_height),
+                    eye_heading: Some(0.),
+                    eye_pitch: Some(0.),
+                    range: 20.,
+                    aperture: 34.,
+                    limit: 2,
+                    profile: 1,
+                    masks: [1, team_bit(1).expect("target team"), 0],
+                    ranking: &Json::Null,
+                    sight: Some(&sight),
+                };
+                frame.view_targets(&query).expect("valid view query")
+            })
+        };
+        let capture = || {
+            room.capture_spatial_frame(layout.tick)
+                .expect("capture")
+                .expect("spatial frame")
+        };
+        let intact = capture();
+        let mask = layout.static_mask;
+        for seen in observe(&intact, mask) {
+            assert_eq!(seen, expected(&fixture["expected"]["intact"]));
+        }
+        // Both targets pass the same camera and actor filters without this terrain layer.
+        for seen in observe(&intact, layout.other_mask) {
+            assert_eq!(seen, expected(&fixture["expected"]["other_mask"]));
+        }
+        intact.break_in_sphere([0., 1., f64::from(layout.panel_z)], 0.25);
+        assert!(live.is_broken(0));
+        let refreshed = capture();
+        assert_eq!(intact.captured_tick, refreshed.captured_tick);
+        for seen in observe(&intact, mask) {
+            assert_eq!(seen, expected(&fixture["expected"]["frozen_after_break"]));
+        }
+        for seen in observe(&refreshed, mask) {
+            let mut wrong = fixture["expected"]["recaptured_after_break"].clone();
+            wrong[1] = Json::Bool(true);
+            assert_ne!(
+                seen,
+                expected(&wrong),
+                "a broken panel cannot erase the wall"
+            );
+            assert_eq!(
+                seen,
+                expected(&fixture["expected"]["recaptured_after_break"])
+            );
+        }
+
+        // Independently identify the remaining obstruction and the old unmasked path.
+        let origin = [0., layout.eye_height, 0.];
+        let near = [0., layout.eye_height, layout.targets[0][2]];
+        assert_eq!(ground.segment_clear(origin, near, mask), Some(false));
+        assert_eq!(
+            ground.segment_clear_with_breakables(origin, near, mask, Some(&live)),
+            Some(true)
+        );
+        let wall = ground
+            .cast_ray_with_breakables(
+                origin,
+                [0., 0., 1.],
+                layout.targets[1][2],
+                mask,
+                refreshed.sight_breakables.as_deref(),
+            )
+            .expect("axis ray")
+            .expect("solid wall");
+        assert_eq!(
+            ground.ray_source(wall),
+            Some(StaticRaySource::Mesh { index: 0 })
+        );
+    }
+}

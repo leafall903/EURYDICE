@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "case_id": "view-fracture-frame.synthetic.v1",
+  "evidence": "synthetic-rust",
+  "source": {
+    "basis": "World Y is up. Both observers face +Z. One target lies between a breakable placement and a solid mesh, the other beyond both. Compare exact ordered target membership, with no floating-point tolerance."
+  },
+  "input": {
+    "tick": 210,
+    "observers": [[-0.25, 0, 0], [0.25, 0, 0]],
+    "eye_height": 1,
+    "targets": [[0, 0, 4], [0, 0, 8]],
+    "panel_z": 2,
+    "wall_z": 6,
+    "samples": [0.25, 0.75],
+    "static_mask": 24,
+    "other_mask": 1
+  },
+  "expected": {
+    "intact": [false, false],
+    "frozen_after_break": [false, false],
+    "recaptured_after_break": [true, false],
+    "other_mask": [true, true]
+  }
+}
