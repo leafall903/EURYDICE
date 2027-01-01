@@ -1,5 +1,7 @@
 # Restoration Roadmap (`rust`)
 
+- Run `cargo xtask test t4 live_suite_hero_rounds` on Windows for the [ten hero scenarios](HERO_HEADLESS_TESTS.md) with the prepared bodies before opening a PR. Check script selection, motion and recipient state first, then verify deployment, targeting and presentation with the original client. Keep the headless and client results separate.
+
 - Follow a placement from its authored component through scene preparation,
   startup messages, the first update and teardown. Check creation-instance
   and mission-local references separately from static ENTITY bindings.

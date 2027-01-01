@@ -780,9 +780,9 @@ impl RoomScriptWorld<'_> {
         None
     }
 
-    pub(super) fn ecs_select_landing(&self, site: Site) -> LandingSelection {
+    pub(super) fn ecs_select_landing(&self, site: Site, reach: Option<f64>) -> LandingSelection {
         if self.owner_input().is_some() {
-            return self.owner_select_landing(site);
+            return self.owner_select_landing(site, reach);
         }
         LandingSelection::Unhandled
     }

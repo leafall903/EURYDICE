@@ -20,7 +20,7 @@ pub(crate) mod receivers;
 
 #[cfg(test)]
 pub use burn_zones::PersistentBurnZone;
-mod fuse;
+pub(super) mod fuse;
 mod motion;
 mod pet_model_attachment;
 mod proximity;
@@ -169,6 +169,9 @@ pub(super) fn classify_pet_role(
         || solid_wall
         || has_receiver
         || body.is_some_and(|b| b.raycast_receiver.is_some());
+    if RoomPet::contact_pad(graphs, definition) {
+        return (None, false);
+    }
     if is_barrier {
         return (None, true);
     }
@@ -236,6 +239,39 @@ pub(crate) struct RoomPet {
 impl RoomPet {
     pub(crate) fn accepts_script_tags(&self) -> bool {
         !self.retirement_requested && self.vitals.as_ref().is_none_or(|v| v.death().is_none())
+    }
+
+    /// Independent weapons and structural children never share a pad lifecycle.
+    fn contact_pad(graphs: Option<&GraphStore>, definition: u64) -> bool {
+        graphs
+            .and_then(|g| g.entity_body(definition))
+            .is_some_and(|body| {
+                let has = |name: &str| body.components.contains(name);
+                has("STUContactSetComponent")
+                    && has("STUPetComponent")
+                    && has("STUCharacterMoverComponent")
+                    && has("STUHealthComponent")
+                    && has("STURayCastReceiverComponent")
+                    && !has("STUFirstPersonComponent")
+            })
+    }
+
+    fn paired_definitions(graphs: Option<&GraphStore>, a: u64, b: u64) -> bool {
+        if Self::contact_pad(graphs, a) {
+            a != b && Self::contact_pad(graphs, b)
+        } else {
+            a == b
+        }
+    }
+
+    fn can_pair(&self, graphs: Option<&GraphStore>) -> bool {
+        self.attach.is_none()
+            && self.parent_pet.is_none()
+            && !self.solid_wall
+            && ((!self.is_barrier && self.receiver.is_none())
+                || Self::contact_pad(graphs, self.definition))
+            && self.autonomous_kind.is_none()
+            && !graphs.is_some_and(|g| sentry::is_sentry(g, self.definition))
     }
 
     pub(in crate::game_combat) fn pet_owner(&self) -> Option<u32> {

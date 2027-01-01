@@ -1,5 +1,7 @@
 # Shared Behavior Contracts (`rust`)
 
+The [hero regressions](HERO_HEADLESS_TESTS.md) use synthetic Rust fixtures. The [pellet rings](../fixtures/behavior/player-pellet-rings-v1.json) include a 20-pellet volley. The [settled damage contract](../fixtures/behavior/passive-damage-routing-v1.json) separates passive listeners from the scaled ultimate meter. The [owner teleport contract](../fixtures/behavior/owner-teleport-press-v1.json) starts with a confirmed destination and checks blocked arrivals and repeated presses.
+
 ### Room isolation and per-player output
 
 These are synthetic scenarios awaiting execution. All runtime measurements
