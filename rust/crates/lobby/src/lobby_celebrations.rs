@@ -121,7 +121,7 @@ fn preset(name: &str) -> Option<Event> {
 
 #[derive(Default)]
 struct ActiveCelebrations {
-    events: Vec<Event>,
+    selections: Vec<(String, Event)>,
     map_types: Vec<u64>,
 }
 
@@ -144,20 +144,43 @@ fn resolve_celebrations(names: &[String]) -> io::Result<ActiveCelebrations> {
                 active.select_type(raw);
                 continue;
             }
-            Some(Event::new(raw as u16))
+            // Only a short index or a full celebration GUID can name a login
+            // record. In particular, never mask high index bits into another ID.
+            let index = raw.checked_sub(CELEBRATION_BASE).unwrap_or(raw);
+            let id = u16::try_from(index)
+                .ok()
+                .filter(|&id| id != 0)
+                .ok_or_else(|| invalid("invalid raw celebration ID"))?;
+            Some(Event::new(id))
         } else {
             preset(&name)
         };
-        if let Some(event) = event.filter(|event| !active.events.contains(event)) {
+        if let Some(event) = event {
             active.select_type(CELEBRATION_TYPE_BASE | u64::from(event.kind));
-            active.events.push(event);
+            active.selections.push((name, event));
         }
     }
     Ok(active)
 }
 
 fn active_events(names: &[String]) -> io::Result<Vec<Event>> {
-    Ok(resolve_celebrations(names)?.events)
+    let mut records = Vec::new();
+    for (_, event) in resolve_celebrations(names)?.selections {
+        if !records.contains(&event) {
+            records.push(event);
+        }
+    }
+    Ok(records)
+}
+
+// A raw ID can share a login record with a preset. Only the explicit
+// alias selects its Arcade group, in the position where it was requested.
+pub(super) fn active_event_names(names: &[String]) -> io::Result<Vec<String>> {
+    Ok(resolve_celebrations(names)?
+        .selections
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect())
 }
 
 /// Return active seasonal celebration type GUIDs (`0x0D8...`) corresponding to
@@ -338,40 +361,48 @@ impl Celebrations {
         let mut greetings = Vec::new();
         let mut gift_guids = Vec::new();
         let mut gift_boxes = Vec::new();
-        for name in events {
-            let Ok(parsed) = active_events(std::slice::from_ref(name)) else {
-                continue;
-            };
-            for ev in parsed {
-                let cel_id = u64::from(ev.celebration);
-                let already = profile.greeted_events.iter().any(|g| match g {
+        let active = resolve_celebrations(events)?;
+        // Stage only when there is a new greeting. A bad date or a later box
+        // allocation failure must not consume any part of the greeting.
+        let mut staged: Option<Profile> = None;
+        for (name, ev) in active.selections {
+            let cel_id = u64::from(ev.celebration);
+            let already = staged
+                .as_ref()
+                .unwrap_or(profile)
+                .greeted_events
+                .iter()
+                .any(|g| match g {
                     GreetedEvent::Id(id) => *id == cel_id,
-                    GreetedEvent::Name(n) => n.eq_ignore_ascii_case(name),
+                    GreetedEvent::Name(n) => n.trim().eq_ignore_ascii_case(&name),
                 });
-                if already {
-                    continue;
-                }
-                profile.greeted_events.push(GreetedEvent::Id(cel_id));
-                if let Ok(box_type) = i32::try_from(ev.box_type) {
-                    if box_type >= 0 {
-                        gift_boxes.extend(profile.add_boxes(box_type, 1)?);
-                    }
-                }
-                for &reward_idx in ev.rewards {
-                    let guid = UNLOCK_BASE | u64::from(reward_idx);
-                    if !collection.owns(profile, guid) && !gift_guids.contains(&guid) {
-                        profile
-                            .unlocked_items
-                            .push(serde_json::Value::String(format!("0x{guid:016X}")));
-                        gift_guids.push(guid);
-                    }
-                }
-                greetings.push((
-                    EVENTS,
-                    NEW_CELEBRATION,
-                    Fields::from([(0x78, Struct(self.dated_record(ev, now)?))]),
-                ));
+            if already {
+                continue;
             }
+            let profile = staged.get_or_insert_with(|| profile.clone());
+            profile.greeted_events.push(GreetedEvent::Id(cel_id));
+            if let Ok(box_type) = i32::try_from(ev.box_type) {
+                if box_type >= 0 {
+                    gift_boxes.extend(profile.add_boxes(box_type, 1)?);
+                }
+            }
+            for &reward_idx in ev.rewards {
+                let guid = UNLOCK_BASE | u64::from(reward_idx);
+                if !collection.owns(profile, guid) && !gift_guids.contains(&guid) {
+                    profile
+                        .unlocked_items
+                        .push(serde_json::Value::String(format!("0x{guid:016X}")));
+                    gift_guids.push(guid);
+                }
+            }
+            greetings.push((
+                EVENTS,
+                NEW_CELEBRATION,
+                Fields::from([(0x78, Struct(self.dated_record(ev, now)?))]),
+            ));
+        }
+        if let Some(staged) = staged {
+            *profile = staged;
         }
         Ok((greetings, gift_guids, gift_boxes))
     }
@@ -529,12 +560,17 @@ fn read_map_swaps(reader: impl Read) -> io::Result<MapSwaps> {
     let maps: IndexMap<String, RawMap> =
         serde_json::from_reader(reader).map_err(|_| invalid("invalid celebration map catalog"))?;
     let mut swaps = MapSwaps::new();
-    for (guid, map) in maps {
-        let base = MAP_BASE | datatool_index(&guid)?;
-        for variant in map.variants.into_iter().flatten() {
+    for (guid, map) in &maps {
+        let base = MAP_BASE | datatool_index(guid)?;
+        for variant in map.variants.iter().flatten() {
             let kind = datatool_index(&variant.kind)?;
-            let variant = MAP_BASE | datatool_index(&variant.map.guid)?;
-            swaps.entry(kind).or_default().push((base, variant));
+            let target = MAP_BASE | datatool_index(&variant.map.guid)?;
+            // Both the embedded reference and the target header come from
+            // extracted_maps. An unresolved link cannot authorize a swap.
+            if !maps.contains_key(&variant.map.guid) || target == base {
+                continue;
+            }
+            swaps.entry(kind).or_default().push((base, target));
         }
     }
     Ok(swaps)
@@ -677,6 +713,7 @@ mod tests {
         let maps = &br#"{
             "02A.0CE":{"CelebrationVariants":[{"Virtual01C":"237C.01C","MapInfo":{"GUID":"044.0CE"}}]},
             "01.0CE":{"CelebrationVariants":[{"Virtual01C":"237C.01C","MapInfo":{"GUID":"045.0CE"}}]},
+            "044.0CE":{}, "045.0CE":{},
             "03.0CE":{"CelebrationVariants":null},
             "04.0CE":{}
         }"#[..];
@@ -718,6 +755,249 @@ mod tests {
             panic!("expected a struct")
         };
         fields
+    }
+
+    #[derive(Deserialize)]
+    struct EventContract {
+        input: EventInput,
+        expected: Expectations,
+    }
+
+    #[derive(Deserialize)]
+    struct EventInput {
+        date: String,
+        first: Vec<String>,
+        second: Vec<String>,
+        shared: Vec<String>,
+        boundary: Vec<String>,
+        invalid: Vec<String>,
+        maps: serde_json::Value,
+        queues: serde_json::Value,
+    }
+
+    #[derive(Deserialize)]
+    struct Expectations {
+        first: Snapshot,
+        second: Snapshot,
+        shared: Snapshot,
+        raw: Snapshot,
+        empty: Snapshot,
+        boundary: Vec<u16>,
+    }
+
+    #[derive(Deserialize)]
+    struct Snapshot {
+        login: Vec<u16>,
+        maps: Vec<u64>,
+        cards: Vec<u32>,
+    }
+
+    fn event_contract() -> EventContract {
+        serde_json::from_str(include_str!(
+            "../../../../fixtures/behavior/event-catalog-v1.json"
+        ))
+        .unwrap()
+    }
+
+    fn check_records(records: &[Value], expected: &[u16]) {
+        assert_eq!(
+            records
+                .iter()
+                .map(|row| as_struct(row)[&0x40].clone())
+                .collect::<Vec<_>>(),
+            expected
+                .iter()
+                .map(|&id| Unsigned(Event::new(id).guid()))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn login_arcade_and_queue_keep_order_until_reconnect() {
+        use crate::{
+            lobby_arcade::synthetic_arcade,
+            lobby_ranked::{CARD_BASE, Season},
+            published_events::PublishedEvents,
+            queue_catalog::QueueCatalog,
+        };
+
+        let EventContract { input, expected } = event_contract();
+        let now = server_time(&input.date, 0).unwrap();
+        let mut celebrations = fixture();
+        celebrations.map_swaps = read_map_swaps(input.maps.to_string().as_bytes()).unwrap();
+        let queues = QueueCatalog::from_reader(input.queues.to_string().as_bytes()).unwrap();
+        let arcade = synthetic_arcade();
+        let season = Season {
+            number: 1,
+            card: CARD_BASE | 1,
+            open_card: None,
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let publication = PublishedEvents::load(directory.path()).unwrap();
+        let mut first = Profile {
+            events: input.first,
+            ..Profile::default()
+        };
+        let second = Profile {
+            events: input.second,
+            ..Profile::default()
+        };
+        let login = publication.for_profile(&first.events).unwrap();
+        let other = publication.for_profile(&second.events).unwrap();
+        let verify = |profile: &Profile, events: &[String], want: &Snapshot| {
+            let [_, (_, id, records), (_, _, progress)] = celebrations
+                .login_messages_for_events(profile, events, &ItemDb::default(), now)
+                .unwrap();
+            assert_eq!(id, CELEBRATIONS);
+            assert!(as_array(&progress[&0x78]).is_empty());
+            let rows = as_array(&records[&0x78]);
+            check_records(rows, &want.login);
+            let availability = as_struct(rows.last().unwrap());
+            assert_eq!(availability[&0x48], date(FIRST_STU_SECOND).unwrap());
+            assert_eq!(availability[&0x70], Unsigned(0));
+            let swaps = rows
+                .iter()
+                .flat_map(|row| as_array(&as_struct(row)[&0]))
+                .map(|pair| {
+                    let pair = as_struct(pair);
+                    assert_eq!(pair[&0], Unsigned(MAP_BASE | 42));
+                    pair[&8].clone()
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                swaps,
+                want.maps
+                    .iter()
+                    .map(|&id| Unsigned(MAP_BASE | id))
+                    .collect::<Vec<_>>()
+            );
+            let candidates = queues.candidates(1, &active_celebration_types(events), 0);
+            assert_eq!(
+                candidates
+                    .iter()
+                    .map(|row| row.map_guid)
+                    .collect::<Vec<_>>(),
+                want.maps
+                    .first()
+                    .copied()
+                    .into_iter()
+                    .chain([42])
+                    .map(|id| MAP_BASE | id)
+                    .collect::<Vec<_>>()
+            );
+
+            let state = arcade.state_for_events(events, season, now).unwrap();
+            let list = as_struct(&state.messages[0].2[&0x78]);
+            let cards = as_array(&list[&0])
+                .iter()
+                .filter_map(|row| {
+                    let Unsigned(guid) = as_struct(row)[&0] else {
+                        panic!("card GUID")
+                    };
+                    arcade.is_event_card(guid).then_some(guid)
+                })
+                .collect::<Vec<_>>();
+            let accepts = |order: &[u32]| {
+                cards
+                    == order
+                        .iter()
+                        .map(|&id| CARD_BASE | u64::from(id))
+                        .collect::<Vec<_>>()
+            };
+            let mut mutated = want.cards.clone();
+            mutated.push(0x1a3);
+            assert!(!accepts(&mutated));
+            assert!(accepts(&want.cards));
+            for &id in &expected.first.cards {
+                assert_eq!(
+                    arcade.is_offered_for_events(CARD_BASE | u64::from(id), events, now),
+                    want.cards.contains(&id)
+                );
+            }
+        };
+        verify(&first, &login, &expected.first);
+        verify(&second, &other, &expected.second);
+        verify(&first, &input.shared[..1], &expected.raw);
+        verify(&first, &input.shared, &expected.shared);
+        first.events.clear();
+        verify(&first, &login, &expected.first);
+        verify(
+            &first,
+            &publication.for_profile(&first.events).unwrap(),
+            &expected.empty,
+        );
+        verify(&second, &other, &expected.second);
+    }
+
+    #[test]
+    fn raw_event_limits_and_failed_greetings_leave_the_profile_intact() {
+        use crate::{
+            lobby_arcade::synthetic_arcade,
+            lobby_ranked::{CARD_BASE, Season},
+        };
+        let EventContract { input, expected } = event_contract();
+        let now = server_time(&input.date, 0).unwrap();
+        let celebrations = fixture();
+        let mut profile = Profile {
+            events: input.boundary,
+            ..Profile::default()
+        };
+        let items = ItemDb::default();
+        let [_, (_, _, records), _] = celebrations.login_messages(&profile, &items, now).unwrap();
+        check_records(as_array(&records[&0x78]), &expected.boundary);
+        let arcade = synthetic_arcade();
+        let season = Season {
+            number: 1,
+            card: CARD_BASE | 1,
+            open_card: None,
+        };
+        let collection = empty_collection();
+        let original = profile.clone();
+        for invalid in input.invalid {
+            let events = vec!["winter".into(), invalid];
+            assert!(
+                celebrations
+                    .login_messages_for_events(&profile, &events, &items, now)
+                    .is_err()
+            );
+            assert!(arcade.state_for_events(&events, season, now).is_err());
+            assert!(!arcade.is_offered_for_events(CARD_BASE | 0x98, &events, now));
+            assert!(
+                celebrations
+                    .greet(&mut profile, &events, &collection, now)
+                    .is_err()
+            );
+            assert_eq!(profile, original);
+        }
+        assert!(
+            celebrations
+                .greet(&mut profile, &input.first, &collection, 0)
+                .is_err()
+        );
+        assert_eq!(profile, original);
+        profile.next_box_id = u64::MAX - 1;
+        let before = profile.clone();
+        assert!(
+            celebrations
+                .greet(&mut profile, &input.first, &collection, now)
+                .is_err()
+        );
+        assert_eq!(profile, before);
+        profile.next_box_id = original.next_box_id;
+        let (greetings, _, boxes) = celebrations
+            .greet(&mut profile, &input.first, &collection, now)
+            .unwrap();
+        assert_eq!(greetings.len(), 2);
+        assert_eq!(boxes.iter().map(|b| b.box_type).collect::<Vec<_>>(), [4, 3]);
+        let greeted = profile.clone();
+        assert!(
+            celebrations
+                .greet(&mut profile, &input.second, &collection, now)
+                .unwrap()
+                .0
+                .is_empty()
+        );
+        assert_eq!(profile, greeted);
     }
 
     #[test]
@@ -925,6 +1205,56 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "tier:t3a-runtime: requires authorized 104319 lobby and queue catalogs in ORPHEUS_RUNTIME_DIR"]
+    fn winter_login_swap_matches_the_queue_and_arcade_catalogs() {
+        use crate::{
+            lobby_arcade::Arcade,
+            lobby_ranked::{CARD_BASE, Ranked},
+            queue_catalog::QueueCatalog,
+        };
+        let data = PathBuf::from(std::env::var_os("ORPHEUS_RUNTIME_DIR").unwrap()).join("data");
+        let templates = RetailTemplates::load(data.join("retail_templates.json")).unwrap();
+        let celebrations = Celebrations::load(&data, &templates).unwrap();
+        let arcade = Arcade::load(data.join("arcade_cards_174.json"), &templates).unwrap();
+        let queues = QueueCatalog::load(data.join("game_queues_174.json")).unwrap();
+        let items = ItemDb::load(&data).unwrap();
+        let profile = Profile::default();
+        let season = Ranked::new(&templates).unwrap().season(&profile);
+        let EventContract { input, expected } = event_contract();
+        let now = server_time(&input.date, 0).unwrap();
+        let events = &input.second;
+        let [_, (_, _, records), _] = celebrations
+            .login_messages_for_events(&profile, events, &items, now)
+            .unwrap();
+        let records = as_array(&records[&0x78]);
+        check_records(records, &expected.second.login);
+        // Same known winter pair as queue_catalog's 104319 regression.
+        let base = MAP_BASE | 0xd4;
+        let variant = queues
+            .variant_map(base, &active_celebration_types(events))
+            .unwrap();
+        assert_eq!(variant, MAP_BASE | 0x6b1);
+        assert!(
+            as_array(&as_struct(&records[0])[&0]).contains(&Struct(Fields::from([
+                (0, Unsigned(base)),
+                (8, Unsigned(variant)),
+            ])))
+        );
+        assert_eq!(
+            queues.variant_map(base, &active_celebration_types(&[])),
+            None
+        );
+        let state = arcade.state_for_events(events, season, now).unwrap();
+        let list = as_array(&as_struct(&state.messages[0].2[&0x78])[&0]);
+        for (row, &index) in expected.second.cards.iter().enumerate() {
+            let card = CARD_BASE | u64::from(index);
+            assert_eq!(as_struct(&list[row])[&0], Unsigned(card));
+            assert!(arcade.is_offered_for_events(card, events, now));
+            assert!(!arcade.is_offered_for_events(card, &[], now));
+        }
+    }
+
+    #[test]
     #[ignore = "tier:t3a-runtime: requires the external 104319 resource catalog and lobby templates"]
     fn login_messages_match_python_for_events_challenges_and_content_key_order() {
         let data = PathBuf::from(std::env::var_os("ORPHEUS_RUNTIME_DIR").unwrap()).join("data");
@@ -964,25 +1294,39 @@ mod tests {
             ..empty.clone()
         };
         let kana = Profile {
-            events: names(&["owl", "0x125", "0x10000", "winter"]),
+            events: names(&["owl", "0x125", "winter"]),
             challenge: "Kanezaka Challenge".into(),
             challenge_wins: 27,
             server_date: "2020-02-29".into(),
             ..empty.clone()
         };
-        for (profile, lengths, expected) in [
+        let mut overflowing = kana.clone();
+        overflowing.events.insert(2, "0x10000".into());
+        assert!(
+            celebrations
+                .login_messages(
+                    &overflowing,
+                    &items,
+                    server_time(&overflowing.server_date, 0).unwrap()
+                )
+                .is_err()
+        );
+        for (profile, legacy_zero, lengths, expected) in [
             (
                 empty,
+                false,
                 [4112, 4, 4],
                 "0994d10d4eb80c4d575a303c262b441a66b4687f9e045ab8272d89f15fe4c59b",
             ),
             (
                 all,
+                false,
                 [4112, 1742, 20],
                 "bb44f0050624baca671315e0b92ebfc9914dbf86ec8cb9c90435223630d50088",
             ),
             (
                 kana,
+                true,
                 [4112, 448, 20],
                 "a744b4c7df0336d9995ed3f86b6b6c74fb028eb57bc4e4734a3df41f2b1990b4",
             ),
@@ -1010,6 +1354,15 @@ mod tests {
                         as_struct(&record)[&0x40],
                         Unsigned(Event::new(ANNIVERSARY).guid())
                     );
+                    if legacy_zero {
+                        check_records(records, &[0x125, 0xff, 0x11b]);
+                        // Only the pinned Python comparison needs the old
+                        // 0x10000 -> 0 artifact. The current wire was encoded above.
+                        records.insert(
+                            1,
+                            Struct(celebrations.dated_record(Event::new(0), now).unwrap()),
+                        );
+                    }
                 }
                 let body = schemas.encode(crc, id, &fields).unwrap();
                 if templates.messages().len() == 70 {
@@ -1029,8 +1382,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn greet_and_claim_rewards_grant_once_and_emit_38901() {
+    fn empty_collection() -> Collection {
         let templates = RetailTemplates::from_reader(
             br#"{
                 "format":1,
@@ -1042,8 +1394,12 @@ mod tests {
             .as_slice(),
         )
         .unwrap();
-        let collection =
-            Collection::new(&templates, std::sync::Arc::new(ItemDb::default())).unwrap();
+        Collection::new(&templates, std::sync::Arc::new(ItemDb::default())).unwrap()
+    }
+
+    #[test]
+    fn greet_and_claim_rewards_grant_once_and_emit_38901() {
+        let collection = empty_collection();
         let celebrations = fixture();
         let mut profile = Profile::default();
         let events = vec!["summer".to_owned()];

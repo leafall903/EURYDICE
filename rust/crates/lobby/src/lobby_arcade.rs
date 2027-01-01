@@ -19,6 +19,7 @@ use crate::{
         Fields,
         Value::{Array, Bool, Float32, Signed, Struct, Unsigned},
     },
+    lobby_celebrations::active_event_names,
     lobby_clock::DAY,
     lobby_passes::Pool,
     lobby_ranked::{CARD_BASE, Season},
@@ -96,6 +97,23 @@ pub struct ArcadeState {
     pub competitive_cards: Vec<u64>,
 }
 
+fn event_cards() -> HashSet<u32> {
+    EVENTS
+        .iter()
+        .flat_map(|(_, groups)| groups.iter())
+        .flat_map(|group| group.iter().copied())
+        .collect()
+}
+
+fn required_cards(events: &HashSet<u32>) -> impl Iterator<Item = u32> + '_ {
+    events
+        .iter()
+        .copied()
+        .chain(FIXED_DAILY)
+        .chain(ROTATING)
+        .chain(PERMANENT)
+}
+
 impl Arcade {
     pub fn load(path: impl AsRef<Path>, templates: &RetailTemplates) -> io::Result<Self> {
         let source: BTreeMap<String, CardSource> =
@@ -130,18 +148,8 @@ impl Arcade {
                 ))
             })
             .collect::<io::Result<BTreeMap<_, _>>>()?;
-        let event_cards: HashSet<_> = EVENTS
-            .iter()
-            .flat_map(|(_, groups)| groups.iter())
-            .flat_map(|group| group.iter().copied())
-            .collect();
-        for card in event_cards
-            .iter()
-            .copied()
-            .chain(FIXED_DAILY)
-            .chain(ROTATING)
-            .chain(PERMANENT)
-        {
+        let event_cards = event_cards();
+        for card in required_cards(&event_cards) {
             if !cards.contains_key(&card) {
                 return Err(invalid(format!("missing arcade card {card:X}")));
             }
@@ -185,7 +193,7 @@ impl Arcade {
         let index = card as u32;
         if card != full(index)
             || !JUNKENSTEIN.contains(&index)
-            || !card_order(&profile.events, now).contains(&index)
+            || !card_order(&active_event_names(&profile.events).ok()?, now).contains(&index)
         {
             return None;
         }
@@ -212,7 +220,7 @@ impl Arcade {
         if !self.event_cards.contains(&index) {
             return true;
         }
-        card_order(events, now).contains(&index)
+        active_event_names(events).is_ok_and(|names| card_order(&names, now).contains(&index))
     }
 
     pub fn state(&self, profile: &Profile, season: Season, now: u64) -> io::Result<ArcadeState> {
@@ -225,7 +233,7 @@ impl Arcade {
         season: Season,
         now: u64,
     ) -> io::Result<ArcadeState> {
-        let cards = card_order(events, now);
+        let cards = card_order(&active_event_names(events)?, now);
         let competitive_cards = cards
             .iter()
             .filter_map(|&index| self.cards[&index].flags[0].then_some(full(index)))
@@ -381,6 +389,33 @@ fn full(index: u32) -> u64 {
 
 fn invalid(error: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, error.to_string())
+}
+
+#[cfg(test)]
+pub(super) fn synthetic_arcade() -> Arcade {
+    let event_cards = event_cards();
+    let cards = required_cards(&event_cards)
+        .map(|index| {
+            (
+                index,
+                Card {
+                    identifier: full(index),
+                    display: 1,
+                    rewards: vec![],
+                    flags: [false; 7],
+                    roles: false,
+                    pool: None,
+                },
+            )
+        })
+        .collect();
+    let competitive = Array(vec![Struct(Fields::new())]);
+    Arcade {
+        cards,
+        event_cards,
+        lists_template: Fields::from([(0x78, Struct(Fields::from([(0xd0, competitive)])))]),
+        busy_template: vec![],
+    }
 }
 
 #[cfg(test)]
