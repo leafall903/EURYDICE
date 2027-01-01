@@ -473,4 +473,59 @@ rule("sight and facing")
         assert!(st.hacked_until.is_some());
         assert_eq!(st.sleep_until, Some(500));
     }
+
+    #[test]
+    fn workshop_respawn_fixture_commits_through_existing_respawn_transaction() {
+        #[derive(serde::Deserialize)]
+        struct Fixture {
+            schema_version: u8,
+            script: Vec<String>,
+        }
+        let case: Fixture = serde_json::from_str(include_str!(
+            "../../../../../fixtures/behavior/workshop-respawn-room-v1.json"
+        ))
+        .expect("workshop respawn fixture");
+        assert_eq!(case.schema_version, 1);
+        let program = parse_workshop(&case.script.join("\n")).expect("parse respawn fixture");
+        assert_eq!(program.unknown_summary_line(), None);
+        let heroes = crate::game_heroes::HeroCatalog::from_json(
+            r#"{"0x0000000000001001": {"name": "Dummy Alpha", "class": "Damage", "body": "0x0000000000002001"}}"#,
+        )
+        .expect("dummy catalog");
+        let mut room = RoomSimulation::new(Vec::new()).expect("room");
+        room.set_workshop_heroes(Arc::new(heroes));
+        room.attach_workshop_program(program);
+        room.step_workshop_tick(1);
+        let old = room.services().workshop_state.dummy_bots[&(1, 0)];
+        for tick in 2..=6 {
+            room.step_workshop_tick(tick);
+        }
+        let new = room.services().workshop_state.dummy_bots[&(1, 0)];
+        assert_ne!(old, new, "respawn transaction must issue a fresh wire id");
+        let ecs = room.actors_index().by_wire[&new];
+        let state = room.world.get::<BotState>(ecs).expect("respawned bot");
+        assert!(!state.bot.dead);
+        assert!(state.vitals.death().is_none());
+        assert!(room.actor_status(old).is_none());
+        let vm = room.workshop_vm().expect("attached VM");
+        assert_eq!(
+            vm.global_var("DeadBefore"),
+            Some(&WorkshopValue::Bool(true))
+        );
+        assert_eq!(
+            vm.global_var("DeadAfter"),
+            Some(&WorkshopValue::Bool(false))
+        );
+        assert_eq!(
+            vm.player_var(new, "mark"),
+            Some(&WorkshopValue::Number(42.0))
+        );
+        assert!(
+            room.events()
+                .bot_replacements
+                .iter()
+                .any(|r| r.retired == old),
+            "bot_replacements must record the committed replacement"
+        );
+    }
 }

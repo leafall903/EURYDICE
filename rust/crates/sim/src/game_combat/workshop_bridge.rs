@@ -979,8 +979,10 @@ impl RoomSimulation {
                 WorkshopEffect::ClearStatus { entity, status } => {
                     self.apply_workshop_clear_status(entity, &status);
                 }
-                WorkshopEffect::Respawn { .. }
-                | WorkshopEffect::CreateHudText { .. }
+                WorkshopEffect::Respawn { entity } => {
+                    self.apply_workshop_respawn(entity, tick);
+                }
+                WorkshopEffect::CreateHudText { .. }
                 | WorkshopEffect::DestroyHudText { .. }
                 | WorkshopEffect::DestroyAllHudText => {}
                 WorkshopEffect::WorkshopEntity { .. }
@@ -1276,6 +1278,27 @@ impl RoomSimulation {
             }
         }
         active.into_iter().collect()
+    }
+
+    fn apply_workshop_respawn(&mut self, entity: u32, tick: u32) {
+        let Some(&ecs) = self.actors_index().by_wire.get(&entity) else {
+            return;
+        };
+        let now = Duration::from_secs_f64(Self::sim_now_secs(tick));
+        let Some(mut state) = self.world.get_mut::<BotState>(ecs) else {
+            return;
+        };
+        if !state.bot.dead && state.respawn_at.is_none() {
+            return;
+        }
+        state.respawn_at = Some(now);
+        self.services_mut()
+            .workshop_state
+            .workshop_statuses
+            .retain(|(wire, _), _| *wire != entity);
+        if let Ok(replacements) = self.respawn_due(tick, now) {
+            self.events_mut().bot_replacements.extend(replacements);
+        }
     }
 }
 

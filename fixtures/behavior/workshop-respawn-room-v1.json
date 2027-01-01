@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "case_id": "workshop-respawn-room-v1",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "Pending live-client comparison of Workshop Respawn entering the room respawn transaction.",
+  "source": "Synthetic Workshop script verifying Respawn commits through respawn_due, preserves player variables, clears stale statuses, and safely ignores invalid targets.",
+  "script": [
+    "rule(\"Workshop respawn transaction\") {",
+    "  event { Ongoing - Global; }",
+    "  actions {",
+    "    Create Dummy Bot(Hero(Dummy Alpha), Team 2, 0, Vector(0, 0, 5), Forward);",
+    "    Wait(0.016, Ignore Condition);",
+    "    Global.Bot = Players In Slot(0, Team 2);",
+    "    Set Player Variable(Global.Bot, Mark, 42);",
+    "    Set Status(Global.Bot, Null, Stunned, 2.0);",
+    "    Kill(Global.Bot, Null);",
+    "    Wait(0.016, Ignore Condition);",
+    "    Global.DeadBefore = Is Dead(Global.Bot);",
+    "    Respawn(Null);",
+    "    Respawn(Global.Bot);",
+    "    Wait(0.016, Ignore Condition);",
+    "    Global.BotAfter = Players In Slot(0, Team 2);",
+    "    Global.DeadAfter = Is Dead(Global.BotAfter);",
+    "  }",
+    "}"
+  ]
+}
