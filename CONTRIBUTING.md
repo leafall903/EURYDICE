@@ -1,6 +1,6 @@
-# Contributing to ORPHEUS (`main`)
+# Contributing to Eurydice (`main`)
 
-Contributors are welcome across Rust implementation, behavior contracts, collision and navigation research, and 104319 client testing. Check [open issues](https://github.com/leafall903/ORPHEUS/issues?q=is%3Aissue+is%3Aopen) for tasks and the [roadmap](docs/ROADMAP.md) for behaviors that still need verification.
+Contributors are welcome across Rust implementation, behavior contracts, collision and navigation research, and 104319 client testing. Check [open issues](https://github.com/leafall903/Eurydice/issues?q=is%3Aissue+is%3Aopen) for tasks and the [roadmap](docs/ROADMAP.md) for behaviors that still need verification.
 
 - **`main`:** Default branch and target for native Rust contributions.
 - **`archive/python` (tag):** Archived Python reference server with reference tests, launchers, and data extractors.
@@ -23,8 +23,8 @@ projects), and confirm it contains no proprietary game files, keys, or captures.
 Install **Git**, **stable Rust** (`>= 1.85.0`) with `rustfmt` and `clippy`. On Windows, install **x64 MSVC Build Tools** and the **Windows SDK** for Rust's MSVC toolchain:
 
 ```powershell
-git clone --branch main https://github.com/leafall903/ORPHEUS.git
-cd ORPHEUS
+git clone --branch main https://github.com/leafall903/Eurydice.git
+cd Eurydice
 ```
 
 To inspect the archived Python reference, check out tag `archive/python`. Use `main` as the base for Rust pull requests. [Branch guide](docs/BRANCH_TRANSITION.md)
@@ -98,5 +98,5 @@ For a focused VM walkthrough, the pinned action regression and synthetic perform
 
 - **Respect workspace boundaries:** Keep `orpheus-wire`, `orpheus-collision`, and `orpheus-runtime` free of server/ECS/socket dependencies (`cargo tree --locked -p <crate>`).
 - **Shared contracts:** Keep protocol, World-query, profile-settings, and VM semantics aligned with Python via `fixtures/behavior/*.json` ([docs/BEHAVIOR_CONTRACTS.md](docs/BEHAVIOR_CONTRACTS.md)).
-- **Original-client observations:** Keep fixture/headless results clearly separate from live 1.74.0.0.104319 client testing ([gameplay report form](https://github.com/leafall903/ORPHEUS/issues/new?template=gameplay-verification.yml)).
+- **Original-client observations:** Keep fixture/headless results clearly separate from live 1.74.0.0.104319 client testing ([gameplay report form](https://github.com/leafall903/Eurydice/issues/new?template=gameplay-verification.yml)).
 - **Pull requests & security:** Open PRs from a topic branch against `main`, use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/), disclose AI assistance (`Assisted-by:`), and never commit game binaries, keys, dumps, or private logs.

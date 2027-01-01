@@ -87,7 +87,7 @@ edition.workspace = true
 rust-version.workspace = true
 license-file.workspace = true
 publish.workspace = true
-description = "Server reimplementation for Overwatch 1.74"
+description = "ORPHEUS-derived Overwatch 1.74 server under the OpenWatch Snapshot License 1.0"
 build = "rust/build.rs"
 
 [lints]
