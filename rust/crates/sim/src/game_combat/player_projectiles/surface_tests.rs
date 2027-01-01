@@ -574,3 +574,392 @@ fn mine_sight_stays_blocked_until_the_panel_is_destroyed() {
         .unwrap();
     assert!(room.live_mines().is_empty());
 }
+
+mod blast_occlusion {
+    use super::*;
+    use crate::{
+        collision_index::TriangleIndex,
+        game_hitscan::HitTargetPolicy,
+        projectile_flight::Knockback,
+        script_snapshot_wire::{
+            ProjectedInstance, ProjectedSnapshot, ProjectedState, View, VolleyActivation,
+        },
+        script_wire::Value,
+        vitals::Vitals,
+    };
+
+    #[derive(Deserialize)]
+    struct Blasts {
+        radius: f64,
+        ally: Vec3,
+        enemy: Vec3,
+        self_damage_scale: f64,
+        self_knockback_scale: f32,
+        knockback: serde_json::Value,
+        contact: [Case; 2],
+        expiry: [Case; 3],
+        independent: [Case; 4],
+    }
+
+    #[derive(Deserialize, Debug)]
+    struct Case {
+        front_z: f32,
+        rear_broken: bool,
+        amount: f64,
+        push: bool,
+        #[serde(default)]
+        heal: bool,
+        health_delta: [f64; 3],
+        impulse_z: [f64; 3],
+    }
+
+    fn contract() -> Blasts {
+        serde_json::from_str(include_str!(
+            "../../../../../../fixtures/behavior/blast-occlusion-v1.json"
+        ))
+        .unwrap()
+    }
+
+    // Supply one observed volley corresponding to flight_fixture's shot. The
+    // room must publish its completion even when no enemy damage was dealt.
+    fn presentation(scene: &Scene, owner: BodyId) -> Arc<ObservedShot> {
+        let frame = FIXTURE_CONTEXT.tick;
+        let start_ms = 0;
+        let event = ShotEvent {
+            entity: owner.entity,
+            instance: 1,
+            graph: 42,
+            raw_state: 0,
+            frame,
+            time_ms: start_ms,
+            activation: 1,
+            activation_ms: start_ms,
+            ordinal: 0,
+        };
+        let state = ProjectedState {
+            active: false,
+            payload: BTreeMap::from([("volleys".into(), Value::Integer(1))]),
+            link: None,
+            volley: Some(VolleyActivation {
+                identity: (event.activation, start_ms),
+                ammo: None,
+            }),
+        };
+        let instance = ProjectedInstance {
+            graph: event.graph,
+            start_ms,
+            parent: None,
+            source_entity: None,
+            variables: Default::default(),
+            states: BTreeMap::from([(event.raw_state, state)]),
+            events: Vec::new(),
+            revision: 0,
+            variables_revision: 0,
+            time_dependent: true,
+        };
+        let snapshot = ProjectedSnapshot {
+            entity: owner.entity,
+            view: View::Observer,
+            entity_exclusions: Default::default(),
+            default_health_exclusion: false,
+            variables: Default::default(),
+            instances: BTreeMap::from([(event.instance, Arc::new(instance))]),
+            callout: 0,
+            callouts: Vec::new(),
+            emit_events: false,
+        };
+        Arc::new(ObservedShot::new(
+            snapshot.freeze_volley(event, Vec::new()).unwrap(),
+            0x0400_0000_0000_072c,
+            scene.input.origin,
+            scene.input.direction,
+            frame,
+            1.0,
+        ))
+    }
+
+    impl Blasts {
+        fn actors(&self, scene: &Scene) -> (RoomSimulation, [BodyId; 3]) {
+            let (mut room, owner) = scene.room(Vec::new());
+            room.player_body_mut(owner)
+                .unwrap()
+                .set_test_halted_vitals(Vitals::new(100.0, 0.0, 0.0));
+            let mut add = |slot: u8, team, position| {
+                let id = BodyId {
+                    entity: owner.entity + u32::from(slot),
+                    generation: 1,
+                };
+                let mover = Mover::new(
+                    MoverSettings::default(),
+                    Arc::clone(&scene.panels.sweeps),
+                    position,
+                    0,
+                    0x18,
+                )
+                .unwrap();
+                let mut state = PlayerBodyState::new(
+                    id,
+                    u32::from(slot) + 1,
+                    slot,
+                    team,
+                    1,
+                    mover,
+                    None,
+                    FIXTURE_CONTEXT.tick,
+                    None,
+                )
+                .with_body_template(2);
+                // A full-health ally would hide accidental healing.
+                let current = if team == FIXTURE_CONTEXT.team {
+                    80.0
+                } else {
+                    100.0
+                };
+                state.set_test_halted_vitals(Vitals::with_current_health(100.0, 0.0, 0.0, current));
+                room.spawn_player_body(state).unwrap();
+                id
+            };
+            let ids = [owner, add(1, 0, self.ally), add(2, 1, self.enemy)];
+            (room, ids)
+        }
+
+        fn launch(
+            &self,
+            scene: &Scene,
+            owner: BodyId,
+            case: &Case,
+            expiry: bool,
+        ) -> AdmittedFlight {
+            let mut profile = scene.profile(0.0);
+            let mut launch = flight_fixture(owner, profile.speed);
+            let mut hit = profile.direct.take().unwrap();
+            hit.amount = case.amount;
+            profile.max_distance = expiry.then_some(scene.input.expiry_distance);
+            profile.blast = Some(Blast {
+                hit,
+                rings: vec![(self.radius, 1.0)],
+                self_damage_scale: if case.heal {
+                    0.0
+                } else {
+                    self.self_damage_scale
+                },
+                self_knockback_scale: self.self_knockback_scale,
+                knockback: case.push.then(|| {
+                    Knockback::from_authored(&self.knockback, &mut |v| {
+                        Ok(Value::Float(v.as_f64().unwrap()))
+                    })
+                    .unwrap()
+                }),
+                detonate_on_expiry: expiry,
+            });
+            launch.flight = scene.flight(profile).with_target_policy(HitTargetPolicy {
+                healing: case.heal,
+                affects_allies: case.heal,
+                affects_enemies: !case.heal,
+                ..Default::default()
+            });
+            launch.launch_frame = FIXTURE_CONTEXT.tick;
+            launch.presentation = Some(presentation(scene, owner));
+            launch
+        }
+
+        fn check(&self, case: &Case, expiry: bool) {
+            let mut scene = Scene::new();
+            scene.panels = breakable_panels([0.0, 0.0, case.front_z]);
+            let queries = scene.queries();
+            let (mut room, ids) = self.actors(&scene);
+            let owner = ids[0];
+            if case.rear_broken {
+                queries.mark_breakable(scene.panels.placement);
+            }
+            assert_eq!(scene.broken.broken_count(), usize::from(case.rear_broken));
+            let center = [
+                0.0,
+                1.0,
+                if expiry {
+                    scene.input.expiry_distance
+                } else {
+                    f64::from(case.front_z)
+                },
+            ];
+            assert!(self.enemy[2] - center[2] > self.radius);
+            let health = |room: &RoomSimulation| {
+                ids.map(|id| room.player_body(id).unwrap().vitals().unwrap().total())
+            };
+            let positions = |room: &RoomSimulation| {
+                ids.map(|id| room.player_body(id).unwrap().mover.pose().position)
+            };
+            let before = health(&room);
+            let starts = positions(&room);
+            let launch = self.launch(&scene, owner, case, expiry);
+            let (ends, hits) = room
+                .advance_projectiles(&queries, 1, owner, vec![launch], FIXTURE_CONTEXT, |_| true)
+                .unwrap();
+            let [
+                FlightOutcome::Ended {
+                    impact: true,
+                    impact_count: 1,
+                    point: Some(point),
+                    authoritative_explosion,
+                    ..
+                },
+            ] = ends.as_slice()
+            else {
+                panic!("expected one impact for {case:?}");
+            };
+            assert_eq!(*point, center);
+            assert_eq!(*authoritative_explosion, expiry);
+            // The rear panel must shield this blast even though area destruction
+            // has removed it by the time the room publishes the frame.
+            assert_eq!(scene.broken.broken_count(), 2);
+            assert!(scene.broken.is_broken(scene.panels.placement));
+            assert_eq!(starts, positions(&room));
+            let settled = health(&room);
+            let delta: [f64; 3] = std::array::from_fn(|i| settled[i] - before[i]);
+            let matches = |expected: [f64; 3], pushes: [f64; 3]| {
+                let trace = &room.services().combat_impulse_trace;
+                delta == expected
+                    && trace.len() == pushes.iter().filter(|&&z| z != 0.0).count()
+                    && ids.iter().zip(pushes).all(|(id, z)| {
+                        z == 0.0
+                            || trace.contains(&(id.entity, FIXTURE_CONTEXT.tick, [0.0, 0.0, z]))
+                    })
+            };
+            let mut wrong = case.impulse_z;
+            wrong[2] += 1.0;
+            assert!(!matches(case.health_delta, wrong));
+            let mut wrong = case.health_delta;
+            wrong[0] += 1.0;
+            assert!(!matches(wrong, case.impulse_z));
+            assert!(
+                matches(case.health_delta, case.impulse_z),
+                "{case:?}: {delta:?}, {:?}",
+                room.services().combat_impulse_trace
+            );
+            check_reports(&mut room, &hits, case, ids, center);
+
+            let next = ShotContext {
+                tick: FIXTURE_CONTEXT.tick + 1,
+                now: FIXTURE_CONTEXT.now + TICK_PERIOD,
+                ..FIXTURE_CONTEXT
+            };
+            let (ends, hits) = room
+                .advance_projectiles(&queries, 1, owner, Vec::new(), next, |_| true)
+                .unwrap();
+            assert!(
+                ends.is_empty() && hits.is_empty() && room.take_projectile_reports().is_empty()
+            );
+            assert_eq!(health(&room), settled);
+            assert!(room.take_scripted_health().is_empty());
+            check_movement(&mut room, case, ids, starts, next.tick);
+        }
+    }
+
+    fn check_reports(
+        room: &mut RoomSimulation,
+        hits: &[BotHit],
+        case: &Case,
+        ids: [BodyId; 3],
+        center: Vec3,
+    ) {
+        let updates = room.take_scripted_health();
+        for (id, delta) in ids.into_iter().zip(case.health_delta) {
+            assert_eq!(
+                updates
+                    .iter()
+                    .filter(|update| update.entity == id.entity)
+                    .count(),
+                usize::from(delta != 0.0),
+                "{case:?}, health publication for {}",
+                id.entity
+            );
+        }
+        let damage = -case.health_delta[2];
+        assert_eq!(hits.len(), usize::from(damage > 0.0));
+        if let Some(hit) = hits.first() {
+            assert_eq!(hit.damage.target_facts.target, ids[2].entity);
+            assert_eq!(hit.damage.amount, damage);
+        }
+        let board = room.services().scoreboard.player(1).unwrap();
+        assert_eq!(board.shots_fired, u32::from(!case.heal));
+        assert_eq!(board.shots_hit, u32::from(damage > 0.0));
+        assert_eq!(board.all_damage, damage);
+        let reports = room.take_projectile_reports();
+        let [
+            ObservedProjectileEvent::Launched { id, count: 1, .. },
+            ObservedProjectileEvent::Completed {
+                id: ended,
+                ordinal: 0,
+                frame,
+                impact: true,
+                point: Some(at),
+            },
+        ] = reports.as_slice()
+        else {
+            panic!("expected one launch and one completion for {case:?}");
+        };
+        assert_eq!(id, ended);
+        assert_eq!(*frame, FIXTURE_CONTEXT.tick);
+        assert_eq!(*at, center.map(|v| v as f32));
+    }
+
+    fn check_movement(
+        room: &mut RoomSimulation,
+        case: &Case,
+        ids: [BodyId; 3],
+        starts: [Vec3; 3],
+        frame: u32,
+    ) {
+        let rays = TriangleIndex::new([]).unwrap();
+        for (i, id) in ids.into_iter().enumerate() {
+            let mover = &mut room.player_body_mut(id).unwrap().mover;
+            mover
+                .step(
+                    &rays,
+                    Command {
+                        frame,
+                        ..Default::default()
+                    },
+                    TICK_PERIOD.as_secs_f64(),
+                    |_, _| {},
+                )
+                .unwrap();
+            let [x, _, z] = mover.pose().position;
+            assert_eq!(x, starts[i][0]);
+            let dz = z - starts[i][2];
+            let push = case.impulse_z[i];
+            assert!(
+                if push == 0.0 {
+                    dz == 0.0
+                } else {
+                    dz * push > 0.0
+                },
+                "{case:?}, actor {i}, dz {dz}"
+            );
+        }
+    }
+
+    #[test]
+    fn contact_breaks_the_struck_panel_but_the_rear_shields_this_blast() {
+        let blasts = contract();
+        for case in &blasts.contact {
+            blasts.check(case, false);
+        }
+    }
+
+    #[test]
+    fn expiry_skips_only_the_origin_skin_before_area_destruction() {
+        let blasts = contract();
+        for case in &blasts.expiry {
+            blasts.check(case, true);
+        }
+    }
+
+    #[test]
+    fn push_damage_and_healing_settle_independently_for_self_ally_and_enemy() {
+        let blasts = contract();
+        for case in &blasts.independent {
+            blasts.check(case, false);
+        }
+    }
+}

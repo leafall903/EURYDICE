@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "case_id": "blast-occlusion-v1",
+  "target_build": 104319,
+  "evidence": "Synthetic Rust room only. Original-client behavior is unverified.",
+  "scene": "Reuse projectile-surface-commit-v1 launch along +Z and the panel at z=2. The nearer panel is placed at front_z. Expiry is at z=1. Visibility skips the first millimetre. Contact fractures the struck panel before sight tests. Area destruction follows sight tests.",
+  "units": "Positions in metres, impulses in metres per second. Signed deltas and impulses are ordered shooter, ally, enemy. The enemy's nearest surface is inside the radius while its centre is outside.",
+  "radius": 2.75,
+  "ally": [1.5, 0, 1],
+  "enemy": [0, 0, 4],
+  "self_damage_scale": 0.5,
+  "self_knockback_scale": 0.25,
+  "knockback": {"m_E33EFEE1": 8.0},
+  "contact": [
+    {"front_z": 1.00048828125, "rear_broken": false, "amount": 20, "push": true, "health_delta": [-10, 0, 0], "impulse_z": [-2, 0, 0]},
+    {"front_z": 1.00048828125, "rear_broken": true,  "amount": 20, "push": true, "health_delta": [-10, 0, -20], "impulse_z": [-2, 0, 8]}
+  ],
+  "expiry": [
+    {"front_z": 1.00048828125, "rear_broken": false, "amount": 20, "push": true, "health_delta": [-10, 0, 0], "impulse_z": [-2, 0, 0]},
+    {"front_z": 1.00048828125, "rear_broken": true,  "amount": 20, "push": true, "health_delta": [-10, 0, -20], "impulse_z": [-2, 0, 8]},
+    {"front_z": 1.001953125,   "rear_broken": true,  "amount": 20, "push": true, "health_delta": [-10, 0, 0], "impulse_z": [-2, 0, 0]}
+  ],
+  "independent": [
+    {"front_z": 1.00048828125, "rear_broken": true,  "amount": 0,  "push": true,  "health_delta": [0, 0, 0], "impulse_z": [-2, 0, 8]},
+    {"front_z": 1.00048828125, "rear_broken": false, "amount": 0,  "push": true,  "health_delta": [0, 0, 0], "impulse_z": [-2, 0, 0]},
+    {"front_z": 1.00048828125, "rear_broken": true,  "amount": 20, "push": false, "health_delta": [-10, 0, -20], "impulse_z": [0, 0, 0]},
+    {"front_z": 1.00048828125, "rear_broken": true,  "amount": 20, "push": false, "heal": true, "health_delta": [0, 20, 0], "impulse_z": [0, 0, 0]}
+  ]
+}
