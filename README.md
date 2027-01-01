@@ -1,7 +1,6 @@
 # EURYDICE
 
 [![Build](https://github.com/leafall903/EURYDICE/actions/workflows/public-checks.yml/badge.svg?branch=main)](https://github.com/leafall903/EURYDICE/actions/workflows/public-checks.yml?query=branch%3Amain)
-[![License: OpenWatch Snapshot 1.0](https://img.shields.io/badge/License-OpenWatch_Snapshot_1.0-orange.svg)](LICENSE)
 [![Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/6TjFpGxMsW)
 
 ---
@@ -16,7 +15,7 @@
 
 ## Introduction
 
-EURYDICE is a non-commercial, source-available multiplayer server framework written in Rust, derived from [ORPHEUS](https://github.com/leafall903/ORPHEUS) (MIT) and distributed under the **OpenWatch Snapshot License — Version 1.0** (`LicenseRef-OpenWatch-Snapshot-1.0`).
+EURYDICE is a non-commercial, source-available multiplayer server framework written in Rust, derived from [ORPHEUS](https://github.com/leafall903/ORPHEUS) (MIT).
 
 Code flows one-way from `ORPHEUS -> EURYDICE`. Upstream ORPHEUS remains independent under MIT.
 
@@ -48,9 +47,7 @@ Fixes and improvements are submitted as pull requests via GitHub. Please read [C
 
 ## License
 
-License: OpenWatch Snapshot License 1.0 (`LicenseRef-OpenWatch-Snapshot-1.0`)
-
-Read [LICENSE](LICENSE), [NOTICE](NOTICE), and [CREDITS.md](CREDITS.md).
+See [LICENSE](LICENSE), [NOTICE](NOTICE), and [CREDITS.md](CREDITS.md).
 
 ## Links
 
