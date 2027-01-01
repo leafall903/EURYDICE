@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "case_id": "script-reader-observation.synthetic.v1",
+  "evidence": "synthetic-rust",
+  "source": {
+    "basis": "104319 script chunks, client acceptance window and ordered identifier entries.",
+    "scope": "Variable-only instances without bindings. Body projection tests visibility. The wire cases supply ordered maps directly because unbound top-level VM maps are local."
+  },
+  "input": {
+    "bundle": {
+      "version": 1, "bodies": {}, "missing": [],
+      "graphs": [{
+        "index": 161, "items": 0, "owner_only_instance_vars": [71],
+        "header": {
+          "m_nodesBitCount": 4, "m_statesBitCount": 4,
+          "m_remoteSyncNodesBitCount": 4, "m_syncVarsBitCount": 4
+        },
+        "sync_vars": [[71, 0, 0], [72, 0, 0]],
+        "nodes": [], "fields": {}, "entries": [], "states": [],
+        "remote": [], "unknown_nodes": [], "containers": {}
+      }]
+    },
+    "entities": [1001, 2002],
+    "commands": [33, 49],
+    "private": [101, 102, 103],
+    "public": [0, -5, 400],
+    "ordered": [
+      [[90, 12], [2, -3]],
+      [[2, -3], [90, 12]],
+      [[2, 256], [90, 12], [0, 0]]
+    ]
+  },
+  "expected": {
+    "owner": [{"71": 101, "72": 0}, {"71": 102, "72": -5}, {"71": 103, "72": 400}],
+    "observer": [{"72": 0}, {"72": -5}, {"72": 400}],
+    "ordered": [
+      [[90, 12], [2, -3]],
+      [[2, -3], [90, 12]],
+      [[2, 256], [90, 12], [0, 0]]
+    ]
+  }
+}
