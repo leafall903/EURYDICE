@@ -7,7 +7,7 @@ use thiserror::Error;
 use crate::{
     ast::{
         WorkshopAction, WorkshopBinOp, WorkshopEventKind, WorkshopExpr, WorkshopProgram,
-        WorkshopRule, WorkshopTeamFilter, WorkshopUnaryOp,
+        WorkshopRule, WorkshopSettingsBlock, WorkshopTeamFilter, WorkshopUnaryOp,
     },
     parser_actions::parse_action_stmt,
     validate::validate_rule,
@@ -15,6 +15,10 @@ use crate::{
 
 const MAX_EXPR_DEPTH: usize = 64;
 const MAX_EXPR_LINKS: usize = 256;
+const MAX_SETTINGS_DEPTH: usize = 32;
+const MAX_SETTINGS_BLOCKS: usize = 4096;
+const MAX_SETTINGS_LINES: usize = 65_536;
+const MAX_TOP_SETTINGS_BLOCKS: usize = 4;
 
 const HYPHEN_PREFIXES: &[&str] = &[
     "built", "in", "off", "first", "third", "line", "pre", "co", "auto", "sub", "anti", "multi",
@@ -309,20 +313,50 @@ impl<'a> Parser<'a> {
 
     fn parse_program(&mut self) -> Result<WorkshopProgram, WorkshopParseError> {
         let mut program = WorkshopProgram::default();
+        let mut top_settings_blocks = 0usize;
+        let mut settings_budget = SettingsBudget::default();
         loop {
             self.skip_ws();
             if self.eof() {
                 break;
             }
-            if self.try_consume_keyword("settings") {
+            let top_kind = if self.try_consume_keyword("settings") {
+                Some("settings")
+            } else if self.try_consume_keyword("extensions") {
+                Some("extensions")
+            } else {
+                None
+            };
+            if let Some(kind) = top_kind {
+                top_settings_blocks += 1;
+                if top_settings_blocks > MAX_TOP_SETTINGS_BLOCKS {
+                    return Err(self.err(
+                        self.pos,
+                        format!(
+                            "workshop settings limit exceeded: more than {MAX_TOP_SETTINGS_BLOCKS} top-level settings/extensions blocks"
+                        ),
+                    ));
+                }
                 let (s, e) = self.read_balanced_block()?;
-                for line in self.src[s..e].lines() {
-                    let trimmed = line.trim();
-                    if let Some((k, v)) = trimmed.split_once(':') {
-                        program
-                            .settings
-                            .push((k.trim().to_owned(), v.trim().to_owned()));
-                    }
+                let block = parse_settings_body(
+                    kind,
+                    &self.src[s..e],
+                    self.src,
+                    s,
+                    &mut settings_budget,
+                    &mut program,
+                )?;
+                if kind == "settings" && program.settings_tree.is_none() {
+                    program.settings_tree = Some(block);
+                } else {
+                    let root = program
+                        .settings_tree
+                        .get_or_insert_with(|| WorkshopSettingsBlock {
+                            name: "settings".to_owned(),
+                            path: vec!["settings".to_owned()],
+                            ..Default::default()
+                        });
+                    root.blocks.push(block);
                 }
                 continue;
             }
@@ -1187,4 +1221,202 @@ fn parse_actions_block(
         actions.push(parse_action_stmt(src, s, e)?);
     }
     Ok(actions)
+}
+
+#[derive(Default)]
+struct SettingsBudget {
+    blocks: usize,
+    lines: usize,
+}
+
+fn split_settings_option(line: &str) -> Option<(String, String)> {
+    let mut in_str = false;
+    let mut escape = false;
+    for (idx, ch) in line.char_indices() {
+        if in_str {
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        if ch == '"' {
+            in_str = true;
+        } else if ch == ':' {
+            let key = line[..idx].trim();
+            let value = line[idx + 1..].trim();
+            if !key.is_empty() {
+                return Some((key.to_owned(), value.to_owned()));
+            }
+            return None;
+        }
+    }
+    None
+}
+
+fn normalize_top_settings_name(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "workshop" => "workshop".to_owned(),
+        "main" => "main".to_owned(),
+        "lobby" => "lobby".to_owned(),
+        "modes" => "modes".to_owned(),
+        "heroes" => "heroes".to_owned(),
+        _ => raw.trim().to_owned(),
+    }
+}
+
+fn parse_settings_body(
+    name: &str,
+    body: &str,
+    src: &str,
+    offset: usize,
+    budget: &mut SettingsBudget,
+    program: &mut WorkshopProgram,
+) -> Result<WorkshopSettingsBlock, WorkshopParseError> {
+    budget.blocks += 1;
+    if budget.blocks > MAX_SETTINGS_BLOCKS {
+        return Err(syntax_err(
+            src,
+            offset,
+            format!("workshop settings limit exceeded: more than {MAX_SETTINGS_BLOCKS} blocks"),
+        ));
+    }
+    let mut stack = vec![WorkshopSettingsBlock {
+        name: name.to_owned(),
+        path: vec![name.to_owned()],
+        ..Default::default()
+    }];
+    let mut cur = String::new();
+    let mut in_str = false;
+    let mut escape = false;
+
+    let flush_line = |cur: &mut String,
+                      stack: &mut [WorkshopSettingsBlock],
+                      budget: &mut SettingsBudget,
+                      program: &mut WorkshopProgram,
+                      pos: usize|
+     -> Result<(), WorkshopParseError> {
+        let line = cur.trim().to_owned();
+        cur.clear();
+        if line.is_empty() {
+            return Ok(());
+        }
+        budget.lines += 1;
+        if budget.lines > MAX_SETTINGS_LINES {
+            return Err(syntax_err(
+                src,
+                offset + pos,
+                format!("workshop settings limit exceeded: more than {MAX_SETTINGS_LINES} lines"),
+            ));
+        }
+        if let Some(top) = stack.last_mut() {
+            if let Some((key, value)) = split_settings_option(&line) {
+                if top
+                    .entries
+                    .iter()
+                    .any(|(existing, _)| existing.eq_ignore_ascii_case(&key))
+                {
+                    program
+                        .duplicate_settings
+                        .push((top.path.clone(), key.clone()));
+                }
+                program.settings.push((key.clone(), value.clone()));
+                top.entries.push((key, value));
+            }
+            top.lines.push(line);
+        }
+        Ok(())
+    };
+
+    for (i, ch) in body.char_indices() {
+        if in_str {
+            cur.push(ch);
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => {
+                in_str = true;
+                cur.push(ch);
+            }
+            '\n' => flush_line(&mut cur, &mut stack, budget, program, i)?,
+            '{' => {
+                if stack.len() >= MAX_SETTINGS_DEPTH {
+                    return Err(syntax_err(
+                        src,
+                        offset + i,
+                        format!(
+                            "workshop settings limit exceeded: nesting deeper than {MAX_SETTINGS_DEPTH}"
+                        ),
+                    ));
+                }
+                budget.blocks += 1;
+                if budget.blocks > MAX_SETTINGS_BLOCKS {
+                    return Err(syntax_err(
+                        src,
+                        offset + i,
+                        format!(
+                            "workshop settings limit exceeded: more than {MAX_SETTINGS_BLOCKS} blocks"
+                        ),
+                    ));
+                }
+                let mut block_name = cur.trim().to_owned();
+                cur.clear();
+                if block_name.is_empty() {
+                    if let Some(parent) = stack.last_mut() {
+                        if let Some(prev) = parent.lines.pop() {
+                            block_name = prev;
+                        }
+                    }
+                }
+                if stack.len() == 1 && name == "settings" {
+                    block_name = normalize_top_settings_name(&block_name);
+                }
+                let mut path = stack.last().map_or_else(Vec::new, |p| p.path.clone());
+                path.push(block_name.clone());
+                stack.push(WorkshopSettingsBlock {
+                    name: block_name,
+                    path,
+                    ..Default::default()
+                });
+            }
+            '}' => {
+                flush_line(&mut cur, &mut stack, budget, program, i)?;
+                if stack.len() == 1 {
+                    return Err(syntax_err(
+                        src,
+                        offset + i,
+                        format!("workshop settings: unbalanced '}}' in {name}"),
+                    ));
+                }
+                if let Some(done) = stack.pop() {
+                    if let Some(parent) = stack.last_mut() {
+                        parent.blocks.push(done);
+                    }
+                }
+            }
+            _ => cur.push(ch),
+        }
+    }
+    flush_line(&mut cur, &mut stack, budget, program, body.len())?;
+    if stack.len() != 1 {
+        let open = stack.last().map_or(name, |b| b.name.as_str());
+        return Err(syntax_err(
+            src,
+            offset + body.len(),
+            format!("workshop settings: block '{open}' not closed"),
+        ));
+    }
+    stack
+        .pop()
+        .ok_or_else(|| syntax_err(src, offset, "workshop settings: empty stack"))
 }
