@@ -160,6 +160,7 @@ pub struct Server {
     bnet: BnetService,
     second_bnet: Option<BnetService>,
     game: Option<Arc<GameService>>,
+    career_reports: Arc<career::Reports>,
     ai_script: Option<PathBuf>,
     #[cfg(feature = "lua-mods")]
     mod_host: Option<Arc<Mutex<crate::mod_script::ModHost>>>,
@@ -318,7 +319,8 @@ impl Server {
             );
         }
         let game_addr = game.local_addr();
-        game.set_career_recorder(career::recorder(Arc::clone(&accounts)))?;
+        let career_reports = career::Reports::new(Arc::clone(&accounts));
+        game.set_career_recorder(career_reports.recorder())?;
         let bnet = BnetService::start(
             addr(config.host, config.stall_port),
             addr(config.host, config.rpc_port),
@@ -542,6 +544,7 @@ impl Server {
             bnet,
             second_bnet,
             game: Some(game),
+            career_reports,
             ai_script: config.ai_script,
             #[cfg(feature = "lua-mods")]
             mod_host,
