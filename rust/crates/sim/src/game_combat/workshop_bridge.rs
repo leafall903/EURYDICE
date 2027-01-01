@@ -75,6 +75,8 @@ pub(super) struct RoomWorkshopState {
     pub(super) dummy_bots: HashMap<(u8, u8), u32>,
     /// Names a script forced on its dummy bots, by team and slot, so they survive a respawn.
     pub(super) dummy_bot_names: HashMap<(u8, u8), String>,
+    /// Authoritative Workshop status grants keyed by `(wire_entity, status_lower) -> expires_tick`.
+    pub(super) workshop_statuses: std::collections::BTreeMap<(u32, String), u32>,
     pub(super) events: super::workshop_events::WorkshopEventLog,
 }
 
@@ -454,7 +456,7 @@ impl RoomSimulation {
                 held_buttons,
                 throttle,
                 in_spawn_room: self.player_in_spawn_room(state.owner),
-                statuses: Vec::new(),
+                statuses: self.active_workshop_statuses(state.owner, tick),
                 shots: self.workshop_shots(state.owner),
             });
         }
@@ -542,7 +544,7 @@ impl RoomSimulation {
                 held_buttons: bot_state.bot.workshop_effective_buttons(tick),
                 throttle: [0.0; 3],
                 in_spawn_room: false,
-                statuses: Vec::new(),
+                statuses: self.active_workshop_statuses(wire, tick),
                 shots: Vec::new(),
             });
         }
@@ -702,6 +704,10 @@ impl RoomSimulation {
         self.events_mut().scripted_health.extend(health);
         if outcome.killed {
             self.remove_actor_status(wire);
+            self.services_mut()
+                .workshop_state
+                .workshop_statuses
+                .retain(|(entity, _), _| *entity != wire);
             self.events_mut().player_deaths.push(PlayerDeath {
                 owner,
                 body,
@@ -963,9 +969,17 @@ impl RoomSimulation {
                         ctrl.disallowed_buttons |= button_mask;
                     });
                 }
+                WorkshopEffect::SetStatus {
+                    entity,
+                    status,
+                    duration,
+                } => {
+                    self.apply_workshop_set_status(entity, &status, duration, tick);
+                }
+                WorkshopEffect::ClearStatus { entity, status } => {
+                    self.apply_workshop_clear_status(entity, &status);
+                }
                 WorkshopEffect::Respawn { .. }
-                | WorkshopEffect::SetStatus { .. }
-                | WorkshopEffect::ClearStatus { .. }
                 | WorkshopEffect::CreateHudText { .. }
                 | WorkshopEffect::DestroyHudText { .. }
                 | WorkshopEffect::DestroyAllHudText => {}
@@ -1168,9 +1182,100 @@ impl RoomSimulation {
             ws.actor_ammo.remove(&(wire, 1));
             ws.actor_max_ammo.remove(&(wire, 0));
             ws.actor_max_ammo.remove(&(wire, 1));
+            ws.workshop_statuses
+                .retain(|(entity, _), _| *entity != wire);
             Arc::make_mut(&mut self.actors_index_mut().retired_entity_ids).insert(wire);
             self.events_mut().retired_enemies.push(wire);
         }
+    }
+
+    fn apply_workshop_set_status(&mut self, entity: u32, status: &str, duration: f64, tick: u32) {
+        if self.actor_entity_for_wire(entity).is_none() || !duration.is_finite() || duration <= 0.0
+        {
+            return;
+        }
+        let ticks = if duration >= 9999.0 {
+            u32::MAX
+        } else {
+            (duration * 62.5).round().max(1.0) as u32
+        };
+        let until = tick.saturating_add(ticks);
+        let key = status.trim().to_ascii_lowercase();
+        self.services_mut()
+            .workshop_state
+            .workshop_statuses
+            .insert((entity, key.clone()), until);
+        if let Some(mut st) = self.actor_status_mut(entity) {
+            match key.as_str() {
+                "stunned" | "knocked down" => {
+                    st.stunned_until = Some(st.stunned_until.map_or(until, |cur| cur.max(until)));
+                }
+                "asleep" => {
+                    st.sleep_until = Some(st.sleep_until.map_or(until, |cur| cur.max(until)));
+                }
+                "hacked" => {
+                    st.hacked_until = Some(st.hacked_until.map_or(until, |cur| cur.max(until)));
+                }
+                "rooted" => {
+                    st.rooted_until = Some(st.rooted_until.map_or(until, |cur| cur.max(until)));
+                }
+                "invulnerable" | "phased out" => {
+                    st.invulnerable_until =
+                        Some(st.invulnerable_until.map_or(until, |cur| cur.max(until)));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn apply_workshop_clear_status(&mut self, entity: u32, status: &str) {
+        let key = status.trim().to_ascii_lowercase();
+        let was_owned = self
+            .services_mut()
+            .workshop_state
+            .workshop_statuses
+            .remove(&(entity, key.clone()))
+            .is_some();
+        if !was_owned {
+            return;
+        }
+        if let Some(mut st) = self.actor_status_mut(entity) {
+            match key.as_str() {
+                "stunned" | "knocked down" => st.stunned_until = None,
+                "asleep" => st.sleep_until = None,
+                "hacked" => st.hacked_until = None,
+                "rooted" => st.rooted_until = None,
+                "invulnerable" | "phased out" => st.invulnerable_until = None,
+                _ => {}
+            }
+        }
+    }
+
+    fn active_workshop_statuses(&self, wire: u32, tick: u32) -> Vec<String> {
+        let mut active = std::collections::BTreeSet::new();
+        for ((entity, name), &until) in &self.services().workshop_state.workshop_statuses {
+            if *entity == wire && until > tick {
+                active.insert(name.clone());
+            }
+        }
+        if let Some(st) = self.actor_status(wire) {
+            if st.stunned_until.is_some_and(|u| u > tick) {
+                active.insert("stunned".to_owned());
+            }
+            if st.sleep_until.is_some_and(|u| u > tick) {
+                active.insert("asleep".to_owned());
+            }
+            if st.hacked_until.is_some_and(|u| u > tick) {
+                active.insert("hacked".to_owned());
+            }
+            if st.rooted_until.is_some_and(|u| u > tick) {
+                active.insert("rooted".to_owned());
+            }
+            if st.invulnerable_until.is_some_and(|u| u > tick) {
+                active.insert("invulnerable".to_owned());
+            }
+        }
+        active.into_iter().collect()
     }
 }
 
