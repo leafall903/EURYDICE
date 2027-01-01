@@ -897,6 +897,86 @@ mod tests {
     }
 
     #[test]
+    fn replacing_room_contacts_closes_only_the_stale_grid_frontier() {
+        use std::sync::Arc;
+
+        use crate::{
+            contact_hull::box_hull,
+            contact_math::ContactFrame,
+            contact_world::{StaticGeometry, StaticShape},
+        };
+
+        let case: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../fixtures/behavior/resumable-grid-path-v1.json"
+        ))
+        .unwrap();
+        let input = &case["input"];
+        let start = serde_json::from_value(input["start"].clone()).unwrap();
+        let goal = serde_json::from_value(input["symmetric"].clone()).unwrap();
+        let generation = input["geometry_generation"].as_u64().unwrap();
+        let (scene, world) = route_scene();
+        let base = Arc::new(world);
+        let agent = test_agent();
+        let options = PathOptions::default();
+        let mut stale = GridSearch::new(agent, start, goal, options, generation);
+        let mut neighbor = GridSearch::new(agent, start, goal, options, generation);
+        for search in [&mut stale, &mut neighbor] {
+            assert_eq!(
+                search.advance(&scene, Some(&base), generation, 1),
+                GridProgress::Paused
+            );
+        }
+
+        // Seal the full width of the floor at z=3 in just one room. Its
+        // immutable scene and both endpoints stay the same as the other room's.
+        let wall = StaticShape::new(
+            StaticGeometry::Hull(Arc::new(box_hull([9.0, 1.5, 0.5], agent.category))),
+            Some(ContactFrame {
+                translation: [0.0, 1.5, 3.0],
+                ..ContactFrame::IDENTITY
+            }),
+        )
+        .unwrap();
+        let blocked = ContactWorld::with_layer(base.clone(), vec![wall]).unwrap();
+        let crossing =
+            |contacts: &ContactWorld| walk_edge(&scene, Some(contacts), &agent, start, 0.0, 4.0);
+        assert!(matches!(crossing(&base), EdgeQuery::Walkable(_)));
+        assert_eq!(crossing(&blocked), EdgeQuery::Blocked);
+        let sync = |contacts: &ContactWorld| {
+            find_path_with_volumes(&scene, Some(contacts), None, &agent, start, goal, &options)
+        };
+        let clear_route = sync(&base);
+        assert!(matches!(clear_route, PathQuery::Found(_)));
+        assert_eq!(sync(&blocked), PathQuery::NoPath);
+
+        let budget = options.max_visited;
+        let outcome = stale.advance(&scene, Some(&blocked), generation + 1, budget);
+        // A result valid for the other room is now a stale expectation.
+        let accepts = |expected: &GridProgress| &outcome == expected;
+        let original = GridProgress::Complete(clear_route);
+        assert!(!accepts(&original));
+        assert!(accepts(&GridProgress::Closed), "{outcome:?}");
+        assert_eq!(
+            json!(stale.expanded()),
+            case["expected"]["cancelled_expansions"]
+        );
+        assert_eq!(
+            stale.advance(&scene, Some(&base), generation, budget),
+            GridProgress::Closed
+        );
+        assert_eq!(
+            neighbor.advance(&scene, Some(&base), generation, budget),
+            original
+        );
+
+        let mut fresh = GridSearch::new(agent, start, goal, options, generation + 1);
+        assert_eq!(
+            fresh.advance(&scene, Some(&blocked), generation + 1, budget),
+            GridProgress::Complete(PathQuery::NoPath)
+        );
+    }
+
+    #[test]
     fn find_path_routes_around_walls_climbs_ramps_and_reports_no_path_budget_and_unknown() {
         let (scene, world) = route_scene();
         let agent = test_agent();
