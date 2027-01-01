@@ -32,9 +32,10 @@ sublicense, distribute, and **relicense** Your Contributions in EURYDICE under:
    contributions that do not incorporate OpenWatch-Snapshot-licensed code), if
    ever dual-licensed or relicensed.
 
-Fixtures submitted to `fixtures/` must be derived independently using ORPHEUS's
-clean-room approach (not from OpenWatch source or tests) and are additionally
-licensed under the **MIT License** for reuse in ORPHEUS.
+Contributions to `fixtures/` and live-client verification data/records must be
+derived independently using ORPHEUS's clean-room approach (not from OpenWatch
+source or tests) and are additionally licensed under the **MIT License** for
+reuse in ORPHEUS.
 
 You retain full ownership of Your copyright in Your original Contributions and
 remain free to use, modify, and license Your own original code elsewhere under
