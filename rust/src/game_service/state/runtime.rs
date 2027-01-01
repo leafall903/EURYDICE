@@ -20,19 +20,10 @@ impl State {
             let now_secs = f64::from(room_tick) * crate::game_clock::TICK_PERIOD.as_secs_f64();
             room.retire_member(connection, now_secs)
         })?;
-        if let Some(recorder) = &self.career_recorder {
-            if let Some(room) = self.rooms.get_mut(&id) {
-                if let Some(world) = &mut room.world {
-                    let records = world.scene.simulation_mut().take_completed_career_records();
-                    for (owner, record) in records {
-                        if let Some(player) = room.players.iter().find(|p| p.entity == owner) {
-                            recorder(&player.info.name, &record);
-                        }
-                    }
-                }
-            }
-        }
         if result.is_some() {
+            if let (Some(recorder), Some(room)) = (&self.career_recorder, self.rooms.get_mut(&id)) {
+                room.deliver_career_records(id, 0, recorder);
+            }
             self.links.revoke(connection);
             self.routes.remove(&connection);
             self.remove_order(connection);
@@ -466,22 +457,12 @@ impl State {
                 let result = self.room_work(id, RoomStage::FinishTick, None, |room| {
                     room.finish_simulation(room_tick, room_now)
                 })?;
-                if let Some(recorder) = &self.career_recorder {
-                    if let Some(room) = self.rooms.get_mut(&id) {
-                        if let Some(world) = &mut room.world {
-                            let records =
-                                world.scene.simulation_mut().take_completed_career_records();
-                            for (owner, record) in records {
-                                if let Some(player) =
-                                    room.players.iter().find(|p| p.entity == owner)
-                                {
-                                    recorder(&player.info.name, &record);
-                                }
-                            }
-                        }
-                    }
-                }
                 if let Some(result) = result {
+                    if let (Some(recorder), Some(room)) =
+                        (&self.career_recorder, self.rooms.get_mut(&id))
+                    {
+                        room.deliver_career_records(id, 0, recorder);
+                    }
                     replacements_and_health.insert(id, (result.replacements, result.health));
                     created.insert(id, result.created);
                     retired_enemies.insert(id, result.retired);

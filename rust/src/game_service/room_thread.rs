@@ -224,6 +224,8 @@ impl ResidentRoomHandle {
     }
 
     pub(super) fn spawn(id: MatchId, room: Room, tables: SharedRouterTables) -> io::Result<Self> {
+        // Allocate once, before the thread starts, while admission can still roll back.
+        let instance = getrandom::u64().map_err(|error| io::Error::other(error.to_string()))?;
         let (tx, rx) = mpsc::channel();
         let name = format!("orpheus-room-{:08x}", id[0] as u32);
         orpheus_core::log_debug!(
@@ -232,7 +234,7 @@ impl ResidentRoomHandle {
             id[0]
         );
         let handle = thread::Builder::new().name(name).spawn(move || {
-            let mut actor = ResidentRoom::new(id, room, tables);
+            let mut actor = ResidentRoom::with_instance(id, instance, room, tables);
             actor.run(rx);
         })?;
         Ok(Self {
@@ -271,6 +273,7 @@ impl Drop for ResidentRoomHandle {
 
 struct ResidentRoom {
     id: MatchId,
+    instance: u64,
     room: Room,
     tables: SharedRouterTables,
     clock: GameClock,
@@ -284,8 +287,14 @@ struct ResidentRoom {
 }
 
 impl ResidentRoom {
+    #[cfg(test)]
     fn new(id: MatchId, room: Room, tables: SharedRouterTables) -> Self {
+        Self::with_instance(id, 0, room, tables)
+    }
+
+    fn with_instance(id: MatchId, instance: u64, room: Room, tables: SharedRouterTables) -> Self {
         Self {
+            instance,
             timing: tables.timing.as_ref().map(|_| Box::default()),
             last_pressure_report: None,
             #[cfg(test)]
@@ -508,14 +517,8 @@ impl ResidentRoom {
             .ok()
             .and_then(|guard| guard.clone());
         if let Some(recorder) = recorder {
-            if let Some(world) = &mut self.room.world {
-                let records = world.scene.simulation_mut().take_completed_career_records();
-                for (owner, record) in records {
-                    if let Some(player) = self.room.players.iter().find(|p| p.entity == owner) {
-                        recorder(&player.info.name, &record);
-                    }
-                }
-            }
+            self.room
+                .deliver_career_records(self.id, self.instance, &recorder);
         }
     }
 
@@ -535,8 +538,8 @@ impl ResidentRoom {
             let now_secs = f64::from(room_tick) * crate::game_clock::TICK_PERIOD.as_secs_f64();
             room.retire_member(connection, now_secs)
         });
-        self.flush_career_records();
         if done.is_some() {
+            self.flush_career_records();
             if self.timing.is_some() {
                 self.observe_input_depth(self.tables.start.elapsed());
             }

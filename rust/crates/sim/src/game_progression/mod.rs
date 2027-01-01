@@ -27,7 +27,8 @@ pub const ON_FIRE_DECAY_PER_SEC: f32 = 5.0;
 pub const ON_FIRE_IDLE_DELAY_SECS: f64 = 3.0;
 pub const ASSIST_WINDOW_SECS: f64 = 5.0;
 pub use orpheus_content::game_progression::{
-    CareerMatchRecord, HeroCareerDelta, MatchXpBreakdown, XP_PER_LEVEL,
+    CareerEventKey, CareerMatchRecord, CareerParticipant, HeroCareerDelta, MatchXpBreakdown,
+    XP_PER_LEVEL,
 };
 
 /// Retail 1.74 (`00000000003F.054`) On-Fire score popup label GUIDs (`25007` -> `0x0240000000000F72`).
@@ -202,6 +203,10 @@ pub struct TrackedPlayerBoard {
     pub active_hero_since: Option<f64>,
     pub per_hero: BTreeMap<u64, HeroCareerDelta>,
     pub career_flushed: bool,
+    career_departed: bool,
+    career_interval: u64,
+    career_rejoined_at: Option<f64>,
+    prior_career: Option<Box<CareerMatchRecord>>,
     pub dirty: bool,
     pub last_publish_tick: u32,
     popup_buckets: HashMap<u64, PopupBucket>,
@@ -245,6 +250,10 @@ impl TrackedPlayerBoard {
             active_hero_since: None,
             per_hero: BTreeMap::new(),
             career_flushed: false,
+            career_departed: false,
+            career_interval: 0,
+            career_rejoined_at: None,
+            prior_career: None,
             dirty: true,
             last_publish_tick: 0,
             popup_buckets: HashMap::new(),
@@ -296,6 +305,50 @@ impl TrackedPlayerBoard {
         }
         self.stats
             .set(SNOWBALL_SHOTS_FIRED, f64::from(self.shots_fired));
+    }
+
+    fn career_totals(&self, now_secs: f64) -> CareerMatchRecord {
+        CareerMatchRecord {
+            interval: self.career_interval,
+            eliminations: self.stats.value(ELIMINATIONS).round() as u64,
+            deaths: self.stats.value(DEATHS).round() as u64,
+            hero_damage: self.stats.value(HERO_DAMAGE).round() as u64,
+            all_damage: self.all_damage.round() as u64,
+            barrier_damage: self.barrier_damage.round() as u64,
+            damage_taken: self.damage_taken.round() as u64,
+            healing: self.stats.value(HEALING).round() as u64,
+            self_healing: self.self_healing.round() as u64,
+            damage_blocked: self.damage_blocked.round() as u64,
+            objective_kills: self.stats.value(OBJECTIVE_KILLS).round() as u64,
+            objective_time_secs: self.stats.value(OBJECTIVE_TIME).round() as u64,
+            final_blows: u64::from(self.final_blows),
+            solo_kills: u64::from(self.solo_kills),
+            critical_hits: u64::from(self.critical_hits),
+            critical_hit_kills: u64::from(self.critical_hit_kills),
+            defensive_assists: u64::from(self.defensive_assists),
+            offensive_assists: u64::from(self.offensive_assists),
+            environmental_kills: u64::from(self.environmental_kills),
+            melee_final_blows: u64::from(self.melee_final_blows),
+            turrets_destroyed: u64::from(self.turrets_destroyed),
+            shots_fired: u64::from(self.shots_fired),
+            shots_hit: u64::from(self.shots_hit),
+            time_on_fire_secs: self.on_fire.total_on_fire_secs,
+            kill_streak_best: u64::from(self.best_kill_streak),
+            multikill_best: u64::from(self.best_multikill),
+            multikills: u64::from(self.multikills),
+            most_elims_in_life: u64::from(self.most_elims_in_life),
+            most_hero_damage_in_life: self.most_hero_damage_in_life.round() as u64,
+            per_hero: self.snapshot_per_hero(now_secs),
+            ..CareerMatchRecord::default()
+        }
+    }
+
+    fn career_delta(&self, now_secs: f64) -> CareerMatchRecord {
+        let mut totals = self.career_totals(now_secs);
+        if let Some(prior) = &self.prior_career {
+            totals.subtract_prior_participation(prior);
+        }
+        totals
     }
 
     fn snapshot_per_hero(&self, now_secs: f64) -> BTreeMap<u64, HeroCareerDelta> {
@@ -373,6 +426,18 @@ impl MatchScoreboard {
             .players
             .entry(owner)
             .or_insert_with(|| TrackedPlayerBoard::new(owner, team, hero, name.clone()));
+        if entry.career_departed {
+            // The TAB board, medals and Workshop queries remain match-wide.
+            // Exclude the gap (including passive updates) from career deltas.
+            entry.prior_career = Some(Box::new(entry.career_totals(now_secs)));
+            entry.career_interval = entry
+                .career_interval
+                .checked_add(1)
+                .expect("career interval exhausted");
+            entry.career_rejoined_at = Some(now_secs);
+            entry.career_departed = false;
+            entry.career_flushed = false;
+        }
         entry.team = team;
         if hero != 0 {
             if entry.hero != 0 && entry.hero != hero {
@@ -1169,6 +1234,9 @@ impl MatchScoreboard {
         now_secs: f64,
     ) -> Option<CareerMatchRecord> {
         let board = self.players.get(&owner)?;
+        if board.career_flushed || board.career_departed {
+            return None;
+        }
         let team_owners: Vec<u32> = self
             .players
             .values()
@@ -1195,7 +1263,11 @@ impl MatchScoreboard {
                 }
             }
         }
-        let duration_secs = (now_secs - self.match_start_secs.unwrap_or(now_secs)).max(1.0);
+        let start = board
+            .career_rejoined_at
+            .or(self.match_start_secs)
+            .unwrap_or(now_secs);
+        let duration_secs = (now_secs - start).max(1.0);
         let time_played_xp = (duration_secs * 3.4).round() as u64;
         let match_finish_xp = 250;
         let win_bonus_xp = if won { 500 } else { 0 };
@@ -1212,7 +1284,6 @@ impl MatchScoreboard {
         let total_xp =
             time_played_xp + match_finish_xp + win_bonus_xp + medal_bonus_xp + consecutive_match_xp;
         let card_awarded = self.cards.iter().any(|card| card.owner == owner);
-        let per_hero = board.snapshot_per_hero(now_secs);
         Some(CareerMatchRecord {
             mode_name: mode_name.to_owned(),
             mode_guid: mode,
@@ -1220,38 +1291,9 @@ impl MatchScoreboard {
             won,
             card_awarded,
             duration_secs,
-            eliminations: board.stats.value(ELIMINATIONS).round() as u64,
-            deaths: board.stats.value(DEATHS).round() as u64,
-            hero_damage: board.stats.value(HERO_DAMAGE).round() as u64,
-            all_damage: board.all_damage.round() as u64,
-            barrier_damage: board.barrier_damage.round() as u64,
-            damage_taken: board.damage_taken.round() as u64,
-            healing: board.stats.value(HEALING).round() as u64,
-            self_healing: board.self_healing.round() as u64,
-            damage_blocked: board.damage_blocked.round() as u64,
-            objective_kills: board.stats.value(OBJECTIVE_KILLS).round() as u64,
-            objective_time_secs: board.stats.value(OBJECTIVE_TIME).round() as u64,
-            final_blows: u64::from(board.final_blows),
-            solo_kills: u64::from(board.solo_kills),
-            critical_hits: u64::from(board.critical_hits),
-            critical_hit_kills: u64::from(board.critical_hit_kills),
-            defensive_assists: u64::from(board.defensive_assists),
-            offensive_assists: u64::from(board.offensive_assists),
-            environmental_kills: u64::from(board.environmental_kills),
-            melee_final_blows: u64::from(board.melee_final_blows),
-            turrets_destroyed: u64::from(board.turrets_destroyed),
-            shots_fired: u64::from(board.shots_fired),
-            shots_hit: u64::from(board.shots_hit),
-            time_on_fire_secs: board.on_fire.total_on_fire_secs,
-            kill_streak_best: u64::from(board.best_kill_streak),
-            multikill_best: u64::from(board.best_multikill),
-            multikills: u64::from(board.multikills),
-            most_elims_in_life: u64::from(board.most_elims_in_life),
-            most_hero_damage_in_life: board.most_hero_damage_in_life.round() as u64,
             gold_medals: gold,
             silver_medals: silver,
             bronze_medals: bronze,
-            per_hero,
             xp: MatchXpBreakdown {
                 time_played_xp,
                 match_finish_xp,
@@ -1260,6 +1302,7 @@ impl MatchScoreboard {
                 consecutive_match_xp,
                 total_xp,
             },
+            ..board.career_delta(now_secs)
         })
     }
 
@@ -1279,63 +1322,33 @@ impl MatchScoreboard {
         now_secs: f64,
     ) -> Option<CareerMatchRecord> {
         let board = self.players.get_mut(&owner)?;
-        if board.career_flushed {
+        if board.career_flushed || board.career_departed {
             return None;
         }
         board.flush_active_hero_time(now_secs);
-        let per_hero = board.snapshot_per_hero(now_secs);
-        let total_hero_time: f64 = per_hero.values().map(|h| h.time_played_secs).sum();
-        if per_hero.is_empty()
-            || (total_hero_time < 1.0
-                && board.stats.value(ELIMINATIONS) <= 0.0
-                && board.stats.value(HERO_DAMAGE) <= 0.0
-                && board.stats.value(HEALING) <= 0.0
-                && board.stats.value(DEATHS) <= 0.0)
-        {
+        board.active_hero_since = None;
+        // A departure closes the interval even below the minimum reporting threshold.
+        board.career_departed = true;
+        let delta = board.career_delta(now_secs);
+        let total_hero_time: f64 = delta.per_hero.values().map(|h| h.time_played_secs).sum();
+        let has_combat = if board.prior_career.is_some() {
+            delta.per_hero.values().any(|h| {
+                h.eliminations > 0 || h.hero_damage > 0.0 || h.healing > 0.0 || h.deaths > 0
+            })
+        } else {
+            [ELIMINATIONS, HERO_DAMAGE, HEALING, DEATHS]
+                .into_iter()
+                .any(|stat| board.stats.value(stat) > 0.0)
+        };
+        if delta.per_hero.is_empty() || (total_hero_time < 1.0 && !has_combat) {
             return None;
         }
         board.career_flushed = true;
-        let duration_secs = total_hero_time.max(0.0);
         Some(CareerMatchRecord {
             mode_name: mode_name.to_owned(),
             mode_guid: mode,
-            completed: false,
-            won: false,
-            card_awarded: false,
-            duration_secs,
-            eliminations: board.stats.value(ELIMINATIONS).round() as u64,
-            deaths: board.stats.value(DEATHS).round() as u64,
-            hero_damage: board.stats.value(HERO_DAMAGE).round() as u64,
-            all_damage: board.all_damage.round() as u64,
-            barrier_damage: board.barrier_damage.round() as u64,
-            damage_taken: board.damage_taken.round() as u64,
-            healing: board.stats.value(HEALING).round() as u64,
-            self_healing: board.self_healing.round() as u64,
-            damage_blocked: board.damage_blocked.round() as u64,
-            objective_kills: board.stats.value(OBJECTIVE_KILLS).round() as u64,
-            objective_time_secs: board.stats.value(OBJECTIVE_TIME).round() as u64,
-            final_blows: u64::from(board.final_blows),
-            solo_kills: u64::from(board.solo_kills),
-            critical_hits: u64::from(board.critical_hits),
-            critical_hit_kills: u64::from(board.critical_hit_kills),
-            defensive_assists: u64::from(board.defensive_assists),
-            offensive_assists: u64::from(board.offensive_assists),
-            environmental_kills: u64::from(board.environmental_kills),
-            melee_final_blows: u64::from(board.melee_final_blows),
-            turrets_destroyed: u64::from(board.turrets_destroyed),
-            shots_fired: u64::from(board.shots_fired),
-            shots_hit: u64::from(board.shots_hit),
-            time_on_fire_secs: board.on_fire.total_on_fire_secs,
-            kill_streak_best: u64::from(board.best_kill_streak),
-            multikill_best: u64::from(board.best_multikill),
-            multikills: u64::from(board.multikills),
-            most_elims_in_life: u64::from(board.most_elims_in_life),
-            most_hero_damage_in_life: board.most_hero_damage_in_life.round() as u64,
-            gold_medals: 0,
-            silver_medals: 0,
-            bronze_medals: 0,
-            per_hero,
-            xp: MatchXpBreakdown::default(),
+            duration_secs: total_hero_time.max(0.0),
+            ..delta
         })
     }
 }

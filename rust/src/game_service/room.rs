@@ -5,6 +5,8 @@ use crate::game_instance::{TeamMemberCounts, roster_fitting_budget};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use thiserror::Error;
 
+mod career;
+
 pub(super) struct WorldStart {
     pub(super) scene: Box<PreparedScene>,
     pub(super) cards: Vec<PlayerCard>,
