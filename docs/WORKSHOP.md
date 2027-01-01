@@ -2,7 +2,7 @@
 
 How the Workshop layer is built, how to extend it, and what is known to be missing. It is written for contributors and for coding agents. For playing a mode, see the [Workshop section of the README](../README.md#workshop).
 
-The Workshop is its own rule engine. It reads the text the `104319` client copies to the clipboard and runs it in Rust. It is not StateScript, but it uses StateScript in two places: texts and effects are drawn by scripts the game ships, and abilities, ammo and cooldowns are changed through the hero's running script.
+The Workshop is its own rule engine. It reads the text the client copies to the clipboard and runs it in Rust. It is not StateScript, but it uses StateScript in two places: texts and effects are drawn by scripts the game ships, and abilities, ammo and cooldowns are changed through the hero's running script.
 
 ## Where things are
 
@@ -32,7 +32,7 @@ the filename stem. The limit for a local package is 1 MiB. Take **one object**
 from the `packages` array in the [synthetic examples](../fixtures/behavior/custom-package-roundtrip-v1.json)
 as a guide. The surrounding test case is a separate document.
 
-Version 1 requires `schema_version`, `target_build` (104319), `map`, `mode`,
+Version 1 requires `schema_version`, `target_build` (client), `map`, `mode`,
 `slots` and `script`. Write the map and mode GUIDs and the mode's preset as
 16 hexadecimal digits each. Include both override arrays even when empty.
 Supply both team sizes, the free-for-all flag, the spectator count and the
@@ -92,7 +92,7 @@ A translated line should not be much longer than the original, or it may not fit
 
 The client copies a script in its active language, so a Chinese client writes `规则` where an English one writes `rule`. The server recognizes the language from the words in the script and turns it into the English one before parsing. No language is written into the code: the words come from the client's own files when the runtime pack is prepared and end up in `data/workshop_names_174.json`, one list per language.
 
-- The server's own language does not matter. It reads every language whose texts are in its `104319` client install.
+- The server's own language does not matter. It reads every language whose texts are in its the client install.
 - Some languages leave part of the Workshop in English. Such a mixed script is read too.
 - Text in quotes, comments and the script's own variables are left as they are.
 - Where a language uses one word for two things, what follows the word decides: an opening parenthesis or an opening brace. This does not settle every case. French uses `Haut` for both `Up` and `Top`, and it is read as `Up`.

@@ -12,8 +12,7 @@ Before changing behavior, inspect **both** EURYDICE's existing Rust implementati
 
 ### Mechanism decisions
 
-OpenWatch and EURYDICE are equal technical sources. Original retail
-`1.74.0.0.104319` behavior settles questions of correctness. A difference
+OpenWatch and EURYDICE are equal technical sources. Original retail client` behavior settles questions of correctness. A difference
 between the two implementations is a reason to compare them. It does not
 establish which one is correct.
 
@@ -62,7 +61,7 @@ Prefer named constants over raw literals in gameplay, VM, and simulation code:
 Write short comments (1–2 sentences) only where intent or external constraints are not obvious from the code:
 
 - Non-obvious protocol bit offsets, wire endianness, and packet ordering invariants.
-- StateScript slot indices, lifecycle transitions, and `104319` client timing/prediction assumptions.
+- StateScript slot indices, lifecycle transitions, and the client timing/prediction assumptions.
 - Skip comments that simply restate the line of code below them.
 
 ## 4. Focused Functions & Adjacent Tests
