@@ -24,6 +24,8 @@ mod roster;
 #[allow(dead_code)]
 #[path = "conformance/s2_s3.rs"]
 mod s2_s3;
+#[path = "conformance/script_reader.rs"]
+mod script_reader;
 #[path = "conformance/stage_c_runner.rs"]
 mod stage_c_runner;
 #[path = "conformance/suites/barriers_and_absorbs.rs"]
