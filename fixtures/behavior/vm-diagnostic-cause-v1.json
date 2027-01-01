@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "case_id": "vm-diagnostic-cause-v1",
+  "target_build": 104319,
+  "source": "Synthetic entity message with missing actions, a client-only action and an authored forward. A second graph cycles through declared forwards.",
+  "evidence": "The default Refuse policy stops the missing branch. Explicit Tolerate preserves its pre-existing continuation and separate report. Neither grants client authority.",
+  "client_acceptance": "Local VM diagnostics only. No original-client observation.",
+  "input": {
+    "entity": 56,
+    "graph": 81,
+    "topic": "0x02400000000000D9",
+    "work": 10
+  },
+  "expected": {
+    "refuse": {
+      "diagnostics": [1, 7],
+      "tolerated": [],
+      "writes": [false, false, true]
+    },
+    "tolerate": {
+      "diagnostics": [],
+      "tolerated": [1, 7],
+      "writes": [true, false, true]
+    },
+    "unsupported": 1,
+    "class": "UnknownAction",
+    "field_kinds": {
+      "m_outPlug": "object",
+      "m_payload": "string",
+      "m_options": "array",
+      "m_2BBEEAB8": "bool",
+      "m_ADEB6E05": "bool"
+    },
+    "client_skip": 3,
+    "forward": 5,
+    "limit_site": 2,
+    "limit_class": "ActionForward",
+    "limit_operation": "node execution"
+  }
+}

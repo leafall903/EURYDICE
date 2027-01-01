@@ -591,8 +591,15 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         registration_rejected: bool,
     ) {
         #[cfg(feature = "node-observations")]
-        self.machine
-            .observe_execution(crate::script_init::ExecutionEvent::Diagnostic(site));
+        {
+            self.machine.observe_dispatch_issue(
+                site,
+                &issue,
+                crate::script_init::UnknownsPolicy::Refuse,
+            );
+            self.machine
+                .observe_execution(crate::script_init::ExecutionEvent::Diagnostic(site));
+        }
         let server_only = self
             .machine
             .snapshot
@@ -630,6 +637,12 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
 
     pub(in crate::script_init) fn record_tolerated_unknown(&mut self, site: Site, issue: Issue) {
         const MAX_TOLERATED_UNKNOWNS: usize = 256;
+        #[cfg(feature = "node-observations")]
+        self.machine.observe_dispatch_issue(
+            site,
+            &issue,
+            crate::script_init::UnknownsPolicy::Tolerate,
+        );
         let list = &mut self.machine.snapshot.tolerated_unknowns;
         if list.len() >= MAX_TOLERATED_UNKNOWNS
             || list
