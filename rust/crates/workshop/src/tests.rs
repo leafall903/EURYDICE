@@ -228,3 +228,92 @@ rule("Chase Over Time And Rate")
     assert_eq!(vm.global_var("Y"), Some(&WorkshopValue::Number(10.0)));
     assert_eq!(vm.status().active_chases, 0);
 }
+
+#[test]
+fn vector_chase_limits_diagonal_speed_and_preserves_scalar_behavior() {
+    let raw = include_str!("../../../../fixtures/behavior/workshop-vector-chase-v1.json");
+    let start = raw
+        .find("\"script\": [")
+        .map(|i| i + "\"script\": [".len())
+        .expect("script array");
+    let end = raw[start..].find("\n  ]").expect("script end") + start;
+    let source = raw[start..end]
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let trimmed = line.trim_end_matches(',').trim();
+            trimmed
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .expect("quoted line")
+                .replace("\\\"", "\"")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let program = parse_workshop(&source).expect("parse vector chase fixture");
+    assert_eq!(program.unknown_summary_line(), None);
+    let mut vm = WorkshopVm::new(program);
+    let player = WorkshopPlayerState {
+        entity: 1,
+        slot: 0,
+        alive: true,
+        ..Default::default()
+    };
+    let snap = |tick| WorkshopWorldSnapshot {
+        tick,
+        players: vec![player.clone()],
+        ..Default::default()
+    };
+
+    // Tick 1 starts chases; Snap(0s) resolves immediately.
+    vm.step_tick(&snap(1));
+    assert_eq!(
+        vm.global_var("Snap"),
+        Some(&WorkshopValue::Vector([7.0, -8.0, 9.0]))
+    );
+
+    // Tick 2 advances exactly one tick (dt = 1/62.5 = 0.016s).
+    // Diagonal (0,0,0) -> (3,4,0) at rate 5.0 must move distance 5.0 * 0.016 = 0.08, not per-axis 0.08.
+    vm.step_tick(&snap(2));
+    let step_len = |v: Option<&WorkshopValue>| match v {
+        Some(WorkshopValue::Vector([x, y, z])) => (x * x + y * y + z * z).sqrt(),
+        other => panic!("expected vector, got {other:?}"),
+    };
+    assert!((step_len(vm.global_var("Diag")) - 0.08).abs() < 1e-6);
+    assert!((step_len(vm.player_var(1, "Pos")) - 0.08).abs() < 1e-6);
+    assert!(matches!(
+        vm.global_var("Scalar"),
+        Some(WorkshopValue::Number(v)) if (*v - 0.32).abs() < 1e-6
+    ));
+
+    // Tick 3 fires the stop & retarget rule after Wait(0.032) sets Global.Phase = 1.
+    vm.step_tick(&snap(3));
+    let stopped_after = vm.global_var("StopVec").cloned();
+    assert!(stopped_after.is_some());
+
+    // Advance enough ticks for Timed (0.5s) and Diag/Pos (1.0s) to finish.
+    for tick in 4..=80 {
+        vm.step_tick(&snap(tick));
+    }
+    assert_eq!(
+        vm.global_var("Diag"),
+        Some(&WorkshopValue::Vector([3.0, 4.0, 0.0]))
+    );
+    assert_eq!(
+        vm.player_var(1, "Pos"),
+        Some(&WorkshopValue::Vector([3.0, 4.0, 0.0]))
+    );
+    assert_eq!(
+        vm.global_var("Timed"),
+        Some(&WorkshopValue::Vector([4.0, 6.0, 3.0]))
+    );
+    assert_eq!(
+        vm.global_var("Retarget"),
+        Some(&WorkshopValue::Vector([0.0, 10.0, 0.0]))
+    );
+    assert_eq!(vm.global_var("StopVec"), stopped_after.as_ref());
+    assert_eq!(vm.global_var("Scalar"), Some(&WorkshopValue::Number(10.0)));
+    assert_eq!(vm.status().active_chases, 0);
+}

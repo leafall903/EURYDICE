@@ -148,8 +148,14 @@ pub struct WorkshopHudText {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) enum ChaseTarget {
+    Scalar(f64),
+    Vector([f64; 3]),
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct ActiveChase {
-    destination: f64,
+    destination: ChaseTarget,
     rate_per_sec: f64,
 }
 
@@ -322,15 +328,10 @@ impl WorkshopVm {
         let dt = 1.0 / TICKS_PER_SECOND;
         let mut finished_globals = Vec::new();
         for (name, chase) in &self.global_chases {
-            let cur = self
-                .global_vars
-                .get(name)
-                .map(WorkshopValue::as_f64)
-                .unwrap_or(0.0);
-            let next = step_chase(cur, chase.destination, chase.rate_per_sec * dt);
-            self.global_vars
-                .insert(name.clone(), WorkshopValue::Number(next));
-            if (next - chase.destination).abs() < 1e-6 {
+            let cur = self.global_vars.get(name);
+            let (next, done) = step_active_chase(cur, chase, dt);
+            self.global_vars.insert(name.clone(), next);
+            if done {
                 finished_globals.push(name.clone());
             }
         }
@@ -340,18 +341,13 @@ impl WorkshopVm {
 
         let mut finished_players = Vec::new();
         for ((entity, name), chase) in &self.player_chases {
-            let cur = self
-                .player_vars
-                .get(entity)
-                .and_then(|m| m.get(name))
-                .map(WorkshopValue::as_f64)
-                .unwrap_or(0.0);
-            let next = step_chase(cur, chase.destination, chase.rate_per_sec * dt);
+            let cur = self.player_vars.get(entity).and_then(|m| m.get(name));
+            let (next, done) = step_active_chase(cur, chase, dt);
             self.player_vars
                 .entry(*entity)
                 .or_default()
-                .insert(name.clone(), WorkshopValue::Number(next));
-            if (next - chase.destination).abs() < 1e-6 {
+                .insert(name.clone(), next);
+            if done {
                 finished_players.push((*entity, name.clone()));
             }
         }
@@ -995,18 +991,17 @@ impl WorkshopVm {
                     over_time,
                 } => {
                     let key = name.to_ascii_lowercase();
-                    let cur = self
-                        .global_vars
-                        .get(&key)
-                        .map(WorkshopValue::as_f64)
-                        .unwrap_or(0.0);
-                    let dest = self.eval_expr(destination, ctx).as_f64();
+                    let dest = self.eval_expr(destination, ctx);
                     let param = self.eval_expr(rate_or_duration, ctx).as_f64().abs();
-                    if let Some(chase) = make_chase(cur, dest, param, *over_time) {
-                        self.global_chases.insert(key, chase);
-                    } else {
-                        self.global_chases.remove(&key);
-                        self.global_vars.insert(key, WorkshopValue::Number(dest));
+                    let cur = self.global_vars.get(&key);
+                    match start_chase(cur, &dest, param, *over_time) {
+                        Ok(chase) => {
+                            self.global_chases.insert(key, chase);
+                        }
+                        Err(snap) => {
+                            self.global_chases.remove(&key);
+                            self.global_vars.insert(key, snap);
+                        }
                     }
                 }
                 WorkshopAction::StopChasingGlobalVariable { name } => {
@@ -1019,24 +1014,22 @@ impl WorkshopVm {
                     rate_or_duration,
                     over_time,
                 } => {
+                    let dest = self.eval_expr(destination, ctx);
+                    let param = self.eval_expr(rate_or_duration, ctx).as_f64().abs();
                     for entity in self.eval_expr(target, ctx).as_entities() {
                         let key = name.to_ascii_lowercase();
-                        let cur = self
-                            .player_vars
-                            .get(&entity)
-                            .and_then(|m| m.get(&key))
-                            .map(WorkshopValue::as_f64)
-                            .unwrap_or(0.0);
-                        let dest = self.eval_expr(destination, ctx).as_f64();
-                        let param = self.eval_expr(rate_or_duration, ctx).as_f64().abs();
-                        if let Some(chase) = make_chase(cur, dest, param, *over_time) {
-                            self.player_chases.insert((entity, key), chase);
-                        } else {
-                            self.player_chases.remove(&(entity, key.clone()));
-                            self.player_vars
-                                .entry(entity)
-                                .or_default()
-                                .insert(key, WorkshopValue::Number(dest));
+                        let cur = self.player_vars.get(&entity).and_then(|m| m.get(&key));
+                        match start_chase(cur, &dest, param, *over_time) {
+                            Ok(chase) => {
+                                self.player_chases.insert((entity, key), chase);
+                            }
+                            Err(snap) => {
+                                self.player_chases.remove(&(entity, key.clone()));
+                                self.player_vars
+                                    .entry(entity)
+                                    .or_default()
+                                    .insert(key, snap);
+                            }
                         }
                     }
                 }
@@ -1241,22 +1234,88 @@ pub(crate) struct EvalContext<'a> {
     pub(crate) current_array_index: Option<usize>,
 }
 
-fn make_chase(cur: f64, dest: f64, param: f64, over_time: bool) -> Option<ActiveChase> {
-    if !cur.is_finite() || !dest.is_finite() || !param.is_finite() {
-        return None;
+fn start_chase(
+    cur: Option<&WorkshopValue>,
+    dest: &WorkshopValue,
+    param: f64,
+    over_time: bool,
+) -> Result<ActiveChase, WorkshopValue> {
+    if matches!(dest, WorkshopValue::Vector(_)) || matches!(cur, Some(WorkshopValue::Vector(_))) {
+        let cur_v = cur.map_or([0.0; 3], WorkshopValue::as_vec3);
+        let dest_v = dest.as_vec3();
+        let finite = cur_v.iter().all(|c| c.is_finite())
+            && dest_v.iter().all(|c| c.is_finite())
+            && param.is_finite();
+        let dist = vec_distance(cur_v, dest_v);
+        if !finite || (over_time && param <= 1e-6) {
+            return Err(WorkshopValue::Vector(dest_v));
+        }
+        let rate_per_sec = if over_time { dist / param } else { param };
+        return Ok(ActiveChase {
+            destination: ChaseTarget::Vector(dest_v),
+            rate_per_sec,
+        });
+    }
+    let cur_n = cur.map_or(0.0, WorkshopValue::as_f64);
+    let dest_n = dest.as_f64();
+    if !cur_n.is_finite()
+        || !dest_n.is_finite()
+        || !param.is_finite()
+        || (over_time && param <= 1e-6)
+    {
+        return Err(WorkshopValue::Number(dest_n));
     }
     let rate_per_sec = if over_time {
-        if param <= 1e-6 {
-            return None;
-        }
-        (dest - cur).abs() / param
+        (dest_n - cur_n).abs() / param
     } else {
         param
     };
-    Some(ActiveChase {
-        destination: dest,
+    Ok(ActiveChase {
+        destination: ChaseTarget::Scalar(dest_n),
         rate_per_sec,
     })
+}
+
+fn step_active_chase(
+    cur: Option<&WorkshopValue>,
+    chase: &ActiveChase,
+    dt: f64,
+) -> (WorkshopValue, bool) {
+    let max_step = chase.rate_per_sec * dt;
+    match chase.destination {
+        ChaseTarget::Scalar(dest) => {
+            let next = step_chase(cur.map_or(0.0, WorkshopValue::as_f64), dest, max_step);
+            (WorkshopValue::Number(next), (next - dest).abs() < 1e-6)
+        }
+        ChaseTarget::Vector(dest) => {
+            let next = step_chase_vec(cur.map_or([0.0; 3], WorkshopValue::as_vec3), dest, max_step);
+            (WorkshopValue::Vector(next), vec_distance(next, dest) < 1e-6)
+        }
+    }
+}
+
+fn vec_distance(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let dz = b[2] - a[2];
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
+
+fn step_chase_vec(cur: [f64; 3], dest: [f64; 3], max_step: f64) -> [f64; 3] {
+    let dx = dest[0] - cur[0];
+    let dy = dest[1] - cur[1];
+    let dz = dest[2] - cur[2];
+    let len = (dx * dx + dy * dy + dz * dz).sqrt();
+    if len <= max_step || len <= 1e-12 {
+        dest
+    } else {
+        let scale = max_step / len;
+        [
+            cur[0] + dx * scale,
+            cur[1] + dy * scale,
+            cur[2] + dz * scale,
+        ]
+    }
 }
 
 fn step_chase(cur: f64, dest: f64, max_step: f64) -> f64 {
