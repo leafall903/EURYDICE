@@ -12,7 +12,7 @@ to start work and make no claim of completion or live acceptance.
 
 ## Review baseline
 
-- Correctness reference — original Overwatch 1 retail `1.74.0.0.104319`.
+- Correctness reference — original retail `1.74.0.0.104319`.
 - EURYDICE — [reviewed source at 05aae41cd260](https://github.com/leafall903/EURYDICE/commit/05aae41cd26078b4addfa558aa69211ddc92b68b). Compare current `main` and its tests before coding. A later fix may already satisfy the contract.
 - OpenWatch — source file manifest SHA-256 `366cb280e140513aee02d305fe150eb81956c6e9faa1560e4eb38d1d40f31ef1`. The branch and commit could not be verified. This digest identifies the reviewed snapshot only.
 

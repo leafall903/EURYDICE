@@ -12,7 +12,7 @@ Before changing behavior, inspect **both** EURYDICE's existing Rust implementati
 
 ### Mechanism decisions
 
-OpenWatch and EURYDICE are equal technical sources. Original Overwatch 1 retail
+OpenWatch and EURYDICE are equal technical sources. Original retail
 `1.74.0.0.104319` behavior settles questions of correctness. A difference
 between the two implementations is a reason to compare them. It does not
 establish which one is correct.
