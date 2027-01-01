@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "case_id": "typed-map-mode-selection-v1",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "Pending live-client verification of typed map and mode selection.",
+  "source": "Synthetic map catalog verifying typed GUID selection, legacy name resolution, mode pairing, Practice Range exclusion, and multilingual names.",
+  "mode_skirmish": "0x0230000000000010",
+  "mode_other": "0x0230000000000020",
+  "maps": [
+    {
+      "guid": "0x0800000000000101",
+      "name": "Alpha Court",
+      "modes": ["0x0230000000000010"],
+      "spawns": [{ "team": 0, "position": [0.0, 1.0, 2.0] }]
+    },
+    {
+      "guid": "0x0800000000000102",
+      "name": "测试场 / [!! Tést !!]",
+      "modes": ["0x0230000000000010"],
+      "spawns": [{ "team": 0, "position": [3.0, 1.0, 4.0] }]
+    },
+    {
+      "guid": "0x0800000000000103",
+      "name": "Incompatible Map",
+      "modes": ["0x0230000000000020"],
+      "spawns": [{ "team": 0, "position": [5.0, 1.0, 6.0] }]
+    }
+  ],
+  "queries": [
+    { "raw": "0x0800000000000101", "expect_guid": "0x0800000000000101" },
+    { "raw": "alpha court", "expect_guid": "0x0800000000000101" },
+    { "raw": "测试场 / [!! Tést !!]", "expect_guid": "0x0800000000000102" },
+    { "raw": "0x0800000000000103", "expect_guid": null },
+    { "raw": "0x0800000000000999", "expect_guid": null }
+  ]
+}
