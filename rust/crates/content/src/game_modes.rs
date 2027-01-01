@@ -24,6 +24,10 @@ fn parse_guid(text: &str) -> Option<u64> {
     u64::from_str_radix(hex, 16).ok()
 }
 
+fn non_blank(label: &str) -> Option<&str> {
+    (!label.trim().is_empty()).then_some(label)
+}
+
 impl GameModeCatalog {
     pub fn load(path: impl AsRef<Path>) -> io::Result<Self> {
         let text = fs::read_to_string(path)?;
@@ -41,9 +45,7 @@ impl GameModeCatalog {
                     format!("invalid mode GUID {key:?}"),
                 )
             })?;
-            if mode.name.trim().is_empty() {
-                continue;
-            }
+            // A missing translation must not change which modes a room can select.
             by_guid.insert(guid, mode);
         }
         Ok(Self { by_guid })
@@ -61,17 +63,20 @@ impl GameModeCatalog {
         &self,
         mode_guid: orpheus_core::ModeGuid,
     ) -> Option<orpheus_core::LocalizedText> {
-        self.by_mode_guid(mode_guid)
-            .map(|m| orpheus_core::LocalizedText::new(m.name.clone()))
+        self.display_name(mode_guid.raw())
+            .map(orpheus_core::LocalizedText::new)
     }
 
     pub fn display_name(&self, mode_guid: u64) -> Option<&str> {
-        self.get(mode_guid).map(|m| m.name.as_str())
+        non_blank(&self.get(mode_guid)?.name)
     }
 
     pub fn english_name(&self, mode_guid: u64) -> Option<&str> {
         let mode = self.get(mode_guid)?;
-        mode.en_name.as_deref().or(Some(mode.name.as_str()))
+        mode.en_name
+            .as_deref()
+            .and_then(non_blank)
+            .or_else(|| non_blank(&mode.name))
     }
 
     pub fn len(&self) -> usize {
@@ -103,22 +108,75 @@ mod tests {
         assert_eq!(catalog.display_name(0x0230_0000_0000_9999), None);
     }
 
+    #[derive(Deserialize)]
+    struct LocaleContract {
+        schema_version: u32,
+        cases: Vec<LocaleCase>,
+        invalid_keys: Vec<String>,
+    }
+
+    #[derive(Deserialize)]
+    struct LocaleCase {
+        id: String,
+        mode: serde_json::Value,
+        display: Option<String>,
+        english: Option<String>,
+    }
+
+    fn locale_contract() -> LocaleContract {
+        let contract: LocaleContract = serde_json::from_str(include_str!(
+            "../../../../fixtures/behavior/catalog-locale-v1.json"
+        ))
+        .expect("valid catalog locale contract");
+        assert_eq!(contract.schema_version, 1);
+        assert!(!contract.cases.is_empty());
+        assert!(!contract.invalid_keys.is_empty());
+        contract
+    }
+
     #[test]
     fn mode_lookup_by_typed_guid_is_locale_invariant() {
-        let en = GameModeCatalog::from_json(
-            r#"{ "0x0230000000000016": { "name": "Hybrid", "en_name": "Hybrid" } }"#,
-        )
-        .unwrap();
-        let stress = GameModeCatalog::from_json(
-            r#"{ "0x0230000000000016": { "name": "__LOCALE_STRESS_001__", "en_name": "__LOCALE_STRESS_002__" } }"#,
-        )
-        .unwrap();
-        let guid = orpheus_core::ModeGuid::new(0x0230_0000_0000_0016);
-        assert!(en.by_mode_guid(guid).is_some());
-        assert!(stress.by_mode_guid(guid).is_some());
-        assert_eq!(
-            stress.localized_name(guid).unwrap().into_display_string(),
-            "__LOCALE_STRESS_001__"
-        );
+        use orpheus_core::{LocalizedText, ModeGuid};
+
+        let guid = ModeGuid::new(1);
+        let neighbor = ModeGuid::new(2);
+        let raw = guid.raw();
+        for case in locale_contract().cases {
+            let id = case.id;
+            let input = serde_json::json!({
+                (guid.to_string()): case.mode,
+                (neighbor.to_string()): {"name": "Neighbor"},
+            });
+            let catalog = GameModeCatalog::from_json(&input.to_string()).expect("valid modes");
+
+            assert_eq!(catalog.len(), 2, "{id}");
+            let mode = catalog
+                .by_mode_guid(guid)
+                .expect("mode must remain addressable");
+            assert_eq!(mode.name, case.mode["name"], "{id}");
+            assert_eq!(catalog.get(raw), Some(mode), "{id}");
+            assert_eq!(catalog.display_name(raw), case.display.as_deref(), "{id}");
+            assert_eq!(
+                catalog.localized_name(guid),
+                case.display.map(LocalizedText::new),
+                "{id}"
+            );
+            assert_eq!(catalog.english_name(raw), case.english.as_deref(), "{id}");
+            assert_eq!(
+                catalog.display_name(neighbor.raw()),
+                Some("Neighbor"),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn blank_names_do_not_mask_invalid_mode_keys() {
+        for key in locale_contract().invalid_keys {
+            let input = serde_json::json!({(key.as_str()): {"name": ""}});
+            let error =
+                GameModeCatalog::from_json(&input.to_string()).expect_err("invalid mode key");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{key}");
+        }
     }
 }
