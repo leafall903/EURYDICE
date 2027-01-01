@@ -15,6 +15,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+mod career;
 mod custom_rooms;
 pub mod handler;
 #[cfg(feature = "inspector")]
@@ -317,17 +318,7 @@ impl Server {
             );
         }
         let game_addr = game.local_addr();
-        let career_accounts = Arc::clone(&accounts);
-        game.set_career_recorder(Arc::new(move |player_name, record| {
-            if let Ok(account) = career_accounts.get(player_name) {
-                if let Err(error) = account.record_career_match(record) {
-                    orpheus_core::log_warn!(
-                        "career",
-                        "failed to persist match for {player_name}: {error}"
-                    );
-                }
-            }
-        }))?;
+        game.set_career_recorder(career::recorder(Arc::clone(&accounts)))?;
         let bnet = BnetService::start(
             addr(config.host, config.stall_port),
             addr(config.host, config.rpc_port),

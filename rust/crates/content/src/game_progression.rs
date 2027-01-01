@@ -73,8 +73,30 @@ pub struct MatchXpBreakdown {
     pub total_xp: u64,
 }
 
+/// The room binds its immutable roster identity before handing a report to the recorder.
+/// A retired routing ID can be reused, so it alone is not a match incarnation.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct CareerParticipant {
+    pub match_id: [u64; 2],
+    pub instance: u64,
+    /// Synthetic and guest rosters may only have a match-local owner.
+    pub account: Option<[u64; 2]>,
+    pub owner: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct CareerEventKey {
+    pub participant: CareerParticipant,
+    pub interval: u64,
+    pub completed: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CareerMatchRecord {
+    /// Unbound only for a local scoreboard snapshot, before room delivery.
+    pub participant: Option<CareerParticipant>,
+    /// Zero-based participation interval. A hero switch does not start a new one.
+    pub interval: u64,
     pub mode_name: String,
     pub mode_guid: u64,
     /// `true` when the match completed normally (awards games played/won, medals, XP);
@@ -116,4 +138,86 @@ pub struct CareerMatchRecord {
     pub bronze_medals: u32,
     pub per_hero: BTreeMap<u64, HeroCareerDelta>,
     pub xp: MatchXpBreakdown,
+}
+
+impl CareerMatchRecord {
+    pub fn event_key(&self) -> Option<CareerEventKey> {
+        Some(CareerEventKey {
+            participant: self.participant?,
+            interval: self.interval,
+            completed: self.completed,
+        })
+    }
+
+    /// Subtract only cumulative counters. The lifetime consumer takes a maximum
+    /// for bests, and match awards belong solely to the final report.
+    pub fn subtract_prior_participation(&mut self, prior: &Self) {
+        macro_rules! subtract_counts {
+            ($now:ident, $before:ident, $($field:ident),+ $(,)?) => {
+                $($now.$field = $now.$field.saturating_sub($before.$field);)+
+            };
+        }
+        macro_rules! subtract_common {
+            ($now:ident, $before:ident) => {
+                subtract_counts!(
+                    $now,
+                    $before,
+                    eliminations,
+                    deaths,
+                    objective_kills,
+                    final_blows,
+                    solo_kills,
+                    critical_hits,
+                    critical_hit_kills,
+                    defensive_assists,
+                    offensive_assists,
+                    environmental_kills,
+                    melee_final_blows,
+                    turrets_destroyed,
+                    shots_fired,
+                    shots_hit,
+                    multikills,
+                );
+                $now.time_on_fire_secs =
+                    ($now.time_on_fire_secs - $before.time_on_fire_secs).max(0.0);
+            };
+        }
+        subtract_common!(self, prior);
+        subtract_counts!(
+            self,
+            prior,
+            hero_damage,
+            all_damage,
+            barrier_damage,
+            damage_taken,
+            healing,
+            self_healing,
+            damage_blocked,
+            objective_time_secs,
+        );
+        self.per_hero.retain(|guid, current| {
+            let Some(previous) = prior.per_hero.get(guid) else {
+                return true;
+            };
+            subtract_common!(current, previous);
+            current.time_played_secs =
+                (current.time_played_secs - previous.time_played_secs).max(0.0);
+            current.hero_damage = (current.hero_damage - previous.hero_damage).max(0.0);
+            current.all_damage = (current.all_damage - previous.all_damage).max(0.0);
+            current.barrier_damage = (current.barrier_damage - previous.barrier_damage).max(0.0);
+            current.damage_taken = (current.damage_taken - previous.damage_taken).max(0.0);
+            current.healing = (current.healing - previous.healing).max(0.0);
+            current.self_healing = (current.self_healing - previous.self_healing).max(0.0);
+            current.damage_blocked = (current.damage_blocked - previous.damage_blocked).max(0.0);
+            current.objective_time_secs =
+                (current.objective_time_secs - previous.objective_time_secs).max(0.0);
+            current.custom_stats.retain(|stat, value| {
+                if let Some(old) = previous.custom_stats.get(stat) {
+                    *value = (*value - old).max(0.0);
+                }
+                *value > 0.0
+            });
+            !current.is_empty()
+        });
+    }
 }

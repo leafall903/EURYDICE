@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "case_id": "career-event-key",
+  "target_build": 104319,
+  "source": "game_service::room and game_progression::MatchScoreboard",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "not-applicable",
+  "input": {
+    "match_id": [12, 34],
+    "instances": [111, 112],
+    "account": [55, 66],
+    "admit_frame": 125,
+    "leave_seconds": 6,
+    "rejoin_frame": 500,
+    "empty_leave_seconds": 8.25,
+    "return_frame": 625,
+    "finish_seconds": 14,
+    "damage": [40, 17]
+  },
+  "expected": {
+    "leave": [0, false, 4, 40, 1],
+    "finish": [2, true, 4, 17, 1],
+    "board_shots": 2,
+    "board_damage": 57,
+    "reports": 2,
+    "finish_bonus": 250
+  }
+}
