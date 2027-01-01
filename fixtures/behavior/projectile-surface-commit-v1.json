@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "case_id": "projectile-surface-commit",
+  "target_build": 104319,
+  "source": "Synthetic two-panel scene using map-breakable-placement-v1 identities and ProjectileFlight's strict closer-than-actor rule",
+  "scope": "Rust player flight, world ray, sphere sweep, interception, blast and mine visibility, authoritative destruction",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "pending",
+  "input": {
+    "origin": [0.0, 1.0, 0.0],
+    "direction": [0.0, 0.0, 1.0],
+    "second_panel": [0.0, 0.0, -1.0],
+    "travel": 8.0,
+    "terrain_radii": [0.0, 0.1],
+    "actor_center_z": [1.5, 2.5],
+    "actor_radius": 0.5,
+    "barrier_z": 1.25,
+    "matrix_eye": [0.0, 1.0, 1.75],
+    "matrix_depth": 1.0,
+    "expiry_distance": 1.0,
+    "splash_skin_panel": [0.0, 0.0, 1.0005],
+    "blast_radius": 5.0,
+    "behind_panel_z": 4.0,
+    "mine_target": [0.0, 0.0, 2.8],
+    "rebound": {
+      "m_projectileSpeed": 640.0,
+      "m_E365DB20": {
+        "$": "STU_3FE1A93B",
+        "m_D9EFD182": {"$": "STUConfigVarBool", "m_value": 1},
+        "m_360294F0": {"$": "STUConfigVarInt", "m_value": 2}
+      }
+    }
+  },
+  "expected": {
+    "actor_contacts_z": [1.0, 2.0],
+    "front_panel_z": 2.0,
+    "blocked_fractures": 0,
+    "direct_fractures": 1,
+    "rebound_fractures": 2,
+    "rebound_count": 2,
+    "splash_hits_after_break": 1
+  }
+}

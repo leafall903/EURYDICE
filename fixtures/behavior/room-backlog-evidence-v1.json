@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "case_id": "room-backlog.synthetic-policy.v1",
+  "target_build": 104319,
+  "source": {
+    "revision": "e80d29ea54a2a70219f5ec4a56058e76287e45f3",
+    "paths": ["rust/src/game_service/room_thread.rs", "rust/crates/sim/src/game_timing.rs"],
+    "basis": "Two synthetic rooms on one router. Stall the first simulation while dispatching one command burst. Keep the second resident sending and retiring independently. In a separate two-seat room, retire a backlogged member or clear its world between input turns."
+  },
+  "evidence": "synthetic-room-scheduling",
+  "client_acceptance": "pending",
+  "input": {
+    "rooms": [[11, 1], [11, 2]],
+    "commands": 32,
+    "peer_budget": 16,
+    "neighbor_frames": 4,
+    "repeat": 3,
+    "stalls_ms": [0, 50, 50]
+  },
+  "expected": {
+    "turns": 2,
+    "backlogged_turns": 1,
+    "recoveries": 1,
+    "recoveries_after_last_pending_member_leaves": 1,
+    "recoveries_while_teammate_pending": 0,
+    "recoveries_after_world_clear_and_empty_turn": 1,
+    "peak_pending_items": 32,
+    "missed_ticks": 6,
+    "neighbor_input_steps": 0,
+    "faults": 0
+  }
+}

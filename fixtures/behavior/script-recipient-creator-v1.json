@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "case_id": "script-recipient-creator-v1",
+  "input": {
+    "pet_definition": "0x0400000000F00283",
+    "creator": 91,
+    "authored_owner": 92,
+    "replacement": 93,
+    "unknown": 94,
+    "relation": {
+      "$": "STU_2B2E2F6D",
+      "m_7BDB02D1": 0,
+      "m_81A364DE": {"$": "STUConfigVarDynamic", "m_identifier": 402, "m_60DB8F99": false}
+    }
+  },
+  "expected": {
+    "initial_creator": 91,
+    "transferred_creator": 93
+  }
+}

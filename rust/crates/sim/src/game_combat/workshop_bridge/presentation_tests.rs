@@ -1,0 +1,558 @@
+use std::{collections::BTreeMap, sync::Arc};
+
+use orpheus_workshop::{ScriptName, ScriptNameUse, ScriptNames, WorkshopValue, parse_workshop};
+
+use crate::{
+    contact_world::ContactWorld,
+    game_combat::{PlayerBodyState, RoomSimulation},
+    game_replication::BodyId,
+    mover::Mover,
+    mover_settings::MoverSettings,
+};
+
+fn add_player(room: &mut RoomSimulation, owner: u32, slot: u8, generation: u32) {
+    let mover = Mover::new(
+        MoverSettings::default(),
+        Arc::new(ContactWorld::new(Vec::new()).expect("contact world")),
+        [f64::from(slot), 0.0, 0.0],
+        0,
+        8,
+    )
+    .expect("player mover");
+    let id = BodyId {
+        entity: 0xa000_0100 + 16 * generation + owner,
+        generation: u64::from(generation),
+    };
+    let state = PlayerBodyState::new(id, owner, slot, 0, 1, mover, None, 1, None);
+    room.spawn_player_body(state).expect("player");
+}
+
+fn room_with_script(script: &str) -> RoomSimulation {
+    let program = parse_workshop(script).expect("parse fixture");
+    assert_eq!(program.unknown_summary_line(), None);
+    let mut room = RoomSimulation::new(Vec::new()).expect("room");
+    room.attach_workshop_program(program);
+    add_player(&mut room, 71, 0, 1);
+    add_player(&mut room, 72, 1, 1);
+    room
+}
+
+// Exercise the normal localized input route with a small synthetic script dictionary.
+fn localized(script: &str, extra: &[(&str, &str, ScriptNameUse)]) -> String {
+    use ScriptNameUse::{Block, Call, Plain};
+    let mut zh = script.to_owned();
+    let mut names = Vec::new();
+    for &(word, english, usage) in [
+        ("规则", "rule", Block),
+        ("动作", "actions", Block),
+        ("事件", "event", Block),
+        ("持续 - 每名玩家", "Ongoing - Each Player", Plain),
+        ("事件玩家", "Event Player", Plain),
+        ("最后创建的实体", "Last Created Entity", Plain),
+        ("上一个文本ID", "Last Text ID", Plain),
+        ("创建效果", "Create Effect", Call),
+        ("消除效果", "Destroy Effect", Call),
+        ("创建HUD文本", "Create HUD Text", Call),
+        ("消除HUD文本", "Destroy HUD Text", Call),
+        ("等待", "Wait", Call),
+        ("无视条件", "Ignore Condition", Plain),
+        ("设置玩家变量", "Set Player Variable", Call),
+    ]
+    .iter()
+    .chain(extra)
+    {
+        zh = zh.replace(english, word);
+        names.push(ScriptName {
+            name: word.into(),
+            english: english.into(),
+            r#use: usage,
+        });
+    }
+    assert_ne!(zh, script);
+    ScriptNames::new(BTreeMap::from([("zhCN".into(), names)]))
+        .to_english(&zh)
+        .into_owned()
+}
+
+#[test]
+fn waiting_players_destroy_their_own_objects_without_overwriting_global_handles() {
+    #[derive(serde::Deserialize)]
+    struct Case {
+        schema: u8,
+        script: Vec<String>,
+        created_tick: u32,
+        resumed_tick: u32,
+        global: [u32; 2],
+        first: [u32; 2],
+        second: [u32; 2],
+        remaining_marks: Vec<u32>,
+        remaining_texts: Vec<u32>,
+    }
+    let case: Case = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/workshop-player-handles-v1.json"
+    ))
+    .expect("handles contract");
+    assert_eq!(case.schema, 1);
+    let en = case.script.join("\n");
+    for script in [&en, &localized(&en, &[])] {
+        let mut room = room_with_script(script);
+        room.step_workshop_tick(case.created_tick);
+        let vm = room.workshop_vm().expect("script");
+        assert_eq!(vm.mark_views().len(), 3);
+        assert_eq!(vm.hud_views().len(), 3);
+        assert_eq!(vm.status().pending_waits, 3);
+        assert_eq!(vm.player_var(71, "E"), None);
+        room.step_workshop_tick(case.resumed_tick);
+        let vm = room.workshop_vm().expect("resumed");
+        for (player, [entity, text]) in [(71, case.first), (72, case.second)] {
+            assert_eq!(vm.player_var(player, "Before"), Some(&WorkshopValue::Null));
+            assert_eq!(
+                vm.player_var(player, "Prior"),
+                Some(&WorkshopValue::Number(0.0))
+            );
+            assert_eq!(
+                vm.player_var(player, "E"),
+                Some(&WorkshopValue::Entity(entity))
+            );
+            assert_eq!(
+                vm.player_var(player, "T"),
+                Some(&WorkshopValue::Number(f64::from(text)))
+            );
+        }
+        assert_eq!(
+            vm.global_var("E"),
+            Some(&WorkshopValue::Entity(case.global[0]))
+        );
+        assert_eq!(
+            vm.global_var("T"),
+            Some(&WorkshopValue::Number(f64::from(case.global[1])))
+        );
+        assert_eq!(
+            vm.mark_views().iter().map(|m| m.id).collect::<Vec<_>>(),
+            case.remaining_marks
+        );
+        assert_eq!(
+            vm.hud_views().iter().map(|m| m.id).collect::<Vec<_>>(),
+            case.remaining_texts
+        );
+    }
+}
+
+#[test]
+fn a_reoccupied_owner_leaves_once_before_the_new_player_joins() {
+    let mut room = room_with_script(
+        r#"
+        rule("join") { event { Player Joined Match; } actions {
+            Set Player Variable(Event Player, Before, Last Text ID);
+            Create HUD Text(Event Player, Null, Null, "seat");
+            Wait(0.016, Ignore Condition); Destroy HUD Text(Last Text ID);
+        } }
+        rule("leave") { event { Player Left Match; } actions {
+            Global.Left += 1; Global.Old = Last Text ID;
+        } }
+    "#,
+    );
+    room.step_workshop_tick(6);
+    assert!(room.retire_player_owner(71).is_some());
+    assert!(room.retire_player_owner(71).is_none());
+    add_player(&mut room, 71, 0, 2);
+    room.step_workshop_tick(7);
+    let vm = room.workshop_vm().expect("replacement");
+    assert_eq!(vm.global_var("Left"), Some(&WorkshopValue::Number(1.0)));
+    assert_eq!(vm.global_var("Old"), Some(&WorkshopValue::Number(1.0)));
+    assert_eq!(
+        vm.player_var(71, "Before"),
+        Some(&WorkshopValue::Number(0.0))
+    );
+    assert_eq!(vm.hud_texts().keys().copied().collect::<Vec<_>>(), [3]);
+    room.step_workshop_tick(8);
+    assert!(
+        room.workshop_vm()
+            .expect("after wait")
+            .hud_texts()
+            .is_empty()
+    );
+    room.attach_workshop_program(
+        parse_workshop(
+            "rule(\"new\") { event { Ongoing - Global; } actions { Global.X = Last Text ID; } }",
+        )
+        .expect("new script"),
+    );
+    room.step_workshop_tick(9);
+    assert_eq!(
+        room.workshop_vm().expect("new").global_var("X"),
+        Some(&WorkshopValue::Number(0.0))
+    );
+}
+
+#[test]
+fn beams_refresh_both_endpoints_and_filter_each_room_viewer() {
+    #[derive(serde::Deserialize)]
+    struct Case {
+        schema: u8,
+        script: Vec<String>,
+        initial: [[f64; 3]; 2],
+        moved: [[f64; 3]; 2],
+        colors: [[u8; 4]; 2],
+    }
+    let case: Case = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/workshop-beam-view-v1.json"
+    ))
+    .expect("beam contract");
+    assert_eq!(case.schema, 1);
+    let mut room = room_with_script(&case.script.join("\n"));
+    room.player_body_by_owner_mut(72).expect("B").team = 1;
+    room.step_workshop_tick(1);
+    let a = room.workshop_hud();
+    assert_eq!(a, room.workshop_hud_for(71));
+    assert_eq!(a.marks.len(), 2);
+    for mark in &a.marks {
+        assert_eq!([mark.position, mark.end.expect("end")], case.initial);
+        assert_eq!(mark.color, case.colors[0]);
+    }
+    assert!(room.workshop_hud_for(72).marks.is_empty());
+    assert!(room.workshop_hud_for(73).marks.is_empty());
+    room.player_body_by_owner_mut(71).expect("A").team = 1;
+    room.player_body_by_owner_mut(72).expect("B").team = 0;
+    add_player(&mut room, 73, 2, 1);
+    room.step_workshop_tick(2);
+    let a = room.workshop_hud_for(71);
+    assert_eq!(a.marks.len(), 1);
+    assert_eq!(a.marks[0].effect, "grapple beam");
+    assert_eq!(
+        [a.marks[0].position, a.marks[0].end.expect("fixed end")],
+        case.initial
+    );
+    assert_eq!(a.marks[0].color, case.colors[0]);
+    for owner in [72, 73] {
+        let view = room.workshop_hud_for(owner);
+        assert_eq!(view.marks.len(), 1);
+        let beam = &view.marks[0];
+        assert_eq!(beam.effect, "good beam");
+        assert_eq!([beam.position, beam.end.expect("moving end")], case.moved);
+        assert_eq!(beam.color, case.colors[1]);
+        let encoded = serde_json::to_value(&view).expect("observer output");
+        assert_eq!(encoded["marks"][0]["end"], serde_json::json!(case.moved[1]));
+        assert!(encoded["marks"][0].get("audience").is_none());
+    }
+    room.step_workshop_tick(3);
+    assert!(room.workshop_hud_for(72).marks.is_empty());
+    assert_eq!(room.workshop_hud_for(71).marks.len(), 1);
+    room.step_workshop_tick(4);
+    assert!(
+        room.workshop_vm()
+            .expect("after cleanup")
+            .mark_views()
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_departed_beam_target_does_not_reappear_at_the_origin_or_on_a_reused_seat() {
+    let mut room = room_with_script(
+        r#"
+        rule("follow") { event { Ongoing - Global; } actions {
+            Create Beam Effect(All Players(All Teams), Bad Beam, Players In Slot(0, Team 1),
+                Players In Slot(1, Team 1), Color(Blue), Visible To and Position);
+        } }
+    "#,
+    );
+    room.step_workshop_tick(1);
+    assert_eq!(room.workshop_hud().marks[0].end, Some([1.0, 0.0, 0.0]));
+    assert!(room.retire_player_owner(72).is_some());
+    add_player(&mut room, 72, 1, 2);
+    room.step_workshop_tick(2);
+    assert!(room.workshop_hud().marks.is_empty());
+    room.step_workshop_tick(6);
+    assert!(room.workshop_hud().marks.is_empty());
+}
+
+#[test]
+fn icons_follow_the_target_but_only_reach_current_viewers_and_delete_by_class() {
+    #[derive(serde::Deserialize)]
+    struct Case {
+        schema: u8,
+        script: Vec<String>,
+        point: [f64; 3],
+        moved: [f64; 3],
+        kind: String,
+        color: [u8; 4],
+    }
+    let case: Case = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/workshop-icon-view-v1.json"
+    ))
+    .expect("icon contract");
+    assert_eq!(case.schema, 1);
+    let en = case.script.join("\n");
+    use ScriptNameUse::{Call, Plain};
+    let zh = localized(
+        &en,
+        &[
+            ("创建图标", "Create Icon", Call),
+            ("消除图标", "Destroy Icon", Call),
+            ("消除所有图标", "Destroy All Icons", Plain),
+            ("箭头：向下", "Arrow: Down", Plain),
+            ("剧毒2", "Poison 2", Plain),
+        ],
+    );
+    for script in [en, zh] {
+        let mut room = room_with_script(&script);
+        room.step_workshop_tick(6);
+        let initial = room.workshop_hud();
+        assert_eq!(initial.marks.len(), 4);
+        let arrow = &initial.marks[2];
+        assert_eq!(arrow.position, [1.0, 0.0, 0.0]);
+        assert_eq!(arrow.icon.as_deref(), Some(case.kind.as_str()));
+        assert!(arrow.offscreen);
+        assert_eq!(arrow.color, case.color);
+        let static_icon = &initial.marks[3];
+        assert_eq!(static_icon.icon.as_deref(), Some("poison 2"));
+        assert_eq!(static_icon.position, case.point);
+        assert!(!static_icon.offscreen);
+
+        room.player_body_by_owner_mut(71).expect("viewer").team = 1;
+        room.player_body_by_owner_mut(72).expect("target").mover = Mover::new(
+            MoverSettings::default(),
+            Arc::new(ContactWorld::new(Vec::new()).expect("contact world")),
+            case.moved,
+            0,
+            8,
+        )
+        .expect("moved");
+        room.step_workshop_tick(7);
+        let hidden = room.workshop_hud_for(71);
+        assert!(hidden.marks.iter().all(|v| v.icon.is_none()));
+        let target = room.workshop_hud_for(72);
+        assert_eq!(target.marks[2].position, case.moved);
+        assert_eq!(target.marks[3].position, case.point);
+        room.step_workshop_tick(8);
+        let after = room.workshop_hud_for(72);
+        assert_eq!(after.marks.len(), 3);
+        assert_eq!(after.marks[2].id, static_icon.id);
+        room.step_workshop_tick(9);
+        let remaining = room.workshop_hud_for(72);
+        assert_eq!(remaining.marks.len(), 2);
+        assert_eq!(remaining.marks[0].effect, "sphere");
+        assert_eq!(remaining.marks[1].text, "near");
+    }
+}
+
+#[test]
+fn an_unknown_icon_is_diagnosed_and_a_reused_seat_cannot_take_over_an_attachment() {
+    let program = parse_workshop(r#"
+        rule("bad") { event { Ongoing - Global; } actions {
+            Create Icon(Local Player, Local Player, Not A Symbol, None, Color(Red), True);
+        } }
+        rule("ok") { event { Ongoing - Global; } actions {
+            Create Icon(Local Player, Players In Slot(1, Team 1), Flag, Visible To and Position, Color(Blue), True);
+            Create Effect(Local Player, Sphere, Color(White), Vector(0,1,2), 1, None);
+            Create HUD Text(Local Player, Null, Null, "kept");
+        } }
+    "#).expect("invalid enum stays local to the rule");
+    assert_eq!(program.unknown_names.get("icon: not a symbol"), Some(&1));
+    let mut room = RoomSimulation::new(Vec::new()).expect("room");
+    room.attach_workshop_program(program);
+    add_player(&mut room, 71, 0, 1);
+    add_player(&mut room, 72, 1, 1);
+    room.step_workshop_tick(6);
+    assert_eq!(room.workshop_hud().marks.len(), 2);
+    assert!(room.retire_player_owner(72).is_some());
+    add_player(&mut room, 72, 1, 2);
+    for tick in 7..=12 {
+        room.step_workshop_tick(tick);
+        let overlay = room.workshop_hud();
+        assert_eq!(overlay.marks.len(), 1);
+        assert_eq!(overlay.marks[0].effect, "sphere");
+        assert_eq!(overlay.texts[0].text, "kept");
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct ProgressCase {
+    schema: u8,
+    unit: String,
+    script: Vec<String>,
+    initial: [f64; 2],
+    updated: [f64; 2],
+    colors: [[u8; 4]; 2],
+    limits: Vec<(String, f64)>,
+}
+
+fn progress_case() -> ProgressCase {
+    let case: ProgressCase = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/workshop-progress-view-v1.json"
+    ))
+    .expect("progress contract");
+    assert_eq!(case.schema, 1);
+    assert_eq!(case.unit, "percent");
+    case
+}
+
+#[test]
+fn progress_views_use_scoped_text_ids_and_delete_by_class_in_both_languages() {
+    use ScriptNameUse::{Call, Plain};
+    let case = progress_case();
+    let en = case.script.join("\n");
+    let zh = localized(
+        &en,
+        &[
+            ("创建进度条HUD文本", "Create Progress Bar HUD Text", Call),
+            (
+                "创建进度条地图文本",
+                "Create Progress Bar In-World Text",
+                Call,
+            ),
+            ("消除进度条HUD文本", "Destroy Progress Bar HUD Text", Call),
+            (
+                "消除进度条地图文本",
+                "Destroy Progress Bar In-World Text",
+                Call,
+            ),
+            (
+                "消除所有进度条HUD文本",
+                "Destroy All Progress Bar HUD Text",
+                Plain,
+            ),
+            (
+                "消除所有进度条地图文本",
+                "Destroy All Progress Bar In-World Text",
+                Plain,
+            ),
+            ("可见，值和颜色", "Visible To, Values, and Color", Plain),
+        ],
+    );
+    for script in [en, zh] {
+        let mut room = room_with_script(&script);
+        for tick in [6, 7] {
+            room.step_workshop_tick(tick);
+            for (slot, owner) in [71, 72].into_iter().enumerate() {
+                let overlay = room.workshop_hud_for(owner);
+                assert_eq!(overlay.texts.len(), 2);
+                assert_eq!(overlay.marks.len(), 2);
+                let hud = overlay
+                    .texts
+                    .iter()
+                    .find(|t| t.progress.is_some())
+                    .expect("HUD progress");
+                let world = overlay
+                    .marks
+                    .iter()
+                    .find(|m| m.progress.is_some())
+                    .expect("world progress");
+                let vm = room.workshop_vm().expect("script");
+                assert_eq!(
+                    vm.player_var(owner, "Hud"),
+                    Some(&WorkshopValue::Number(f64::from(hud.id)))
+                );
+                assert_eq!(
+                    vm.player_var(owner, "World"),
+                    Some(&WorkshopValue::Number(f64::from(world.id)))
+                );
+                assert_ne!(hud.id, world.id);
+                let value = if tick == 6 {
+                    case.initial[slot]
+                } else {
+                    case.updated[slot]
+                };
+                assert_eq!(hud.progress, Some(value));
+                assert_eq!(hud.text, format!("live {value}"));
+                assert_eq!(hud.bar_color, Some(case.colors[(tick - 6) as usize]));
+                assert_eq!(world.progress, Some(case.initial[slot]));
+                assert_eq!(world.bar_color, Some(case.colors[0]));
+                assert_eq!(world.scale, 2.0);
+                assert_eq!(world.text, "fixed");
+            }
+        }
+        room.step_workshop_tick(8);
+        for owner in [71, 72] {
+            let overlay = room.workshop_hud_for(owner);
+            assert_eq!(overlay.texts.len(), 1);
+            assert_eq!(overlay.texts[0].text, "ordinary");
+            assert_eq!(overlay.marks.len(), 2);
+        }
+        room.step_workshop_tick(9);
+        let last = room.workshop_hud();
+        assert_eq!(last.texts.len(), 1);
+        assert_eq!(last.marks.len(), 1);
+        assert_eq!(last.marks[0].text, "near");
+        room.attach_workshop_program(parse_workshop("rule(\"new\") { event { Ongoing - Global; } actions { Global.X = Last Text ID; } }").expect("new script"));
+        room.step_workshop_tick(10);
+        let new = room.workshop_hud();
+        assert!(new.texts.is_empty() && new.marks.is_empty());
+    }
+}
+
+#[test]
+fn progress_clamps_only_the_view_and_single_deletion_keeps_ordinary_text() {
+    for (input, expected) in progress_case().limits {
+        let mut room = room_with_script(&format!(
+            r#"
+            rule("limits") {{ event {{ Ongoing - Global; }} actions {{
+                Global.P = {input};
+                Create Progress Bar HUD Text(Local Player, Global.P, Null, Left, 0, Color(Red), Color(White), Values);
+                Global.H = Last Text ID;
+                Create Progress Bar In-World Text(Local Player, Global.P, Null, Vector(1,2,3), 1, Do Not Clip, Color(Red), Color(White), Values);
+                Global.W = Last Text ID;
+                Destroy All HUD Text; Destroy All In-World Text;
+                Wait(0.016, Ignore Condition);
+                Create HUD Text(Local Player, Null, Null, "kept");
+                Destroy Progress Bar HUD Text(Global.H); Destroy Progress Bar In-World Text(Global.W);
+            }} }}
+        "#
+        ));
+        room.step_workshop_tick(5);
+        let view = room.workshop_hud();
+        assert_eq!(view.texts[0].progress, Some(expected));
+        assert_eq!(view.marks[0].progress, Some(expected));
+        let raw = input
+            .parse::<f64>()
+            .map_or(WorkshopValue::Null, WorkshopValue::Number);
+        assert_eq!(
+            room.workshop_vm().expect("script").global_var("P"),
+            Some(&raw)
+        );
+        room.step_workshop_tick(6);
+        let after = room.workshop_hud();
+        assert_eq!(after.texts.len(), 1);
+        assert_eq!(after.texts[0].text, "kept");
+        assert!(after.marks.is_empty());
+    }
+}
+
+#[test]
+fn departing_players_lose_cached_eyes_frozen_audiences_and_attached_marks_immediately() {
+    #[derive(serde::Deserialize)]
+    struct Case {
+        departure: Vec<String>,
+    }
+    let case: Case = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/workshop-player-handles-v1.json"
+    ))
+    .expect("departure contract");
+    let mut room = room_with_script(&case.departure.join("\n"));
+    room.step_workshop_tick(6);
+    let initial = room.workshop_hud();
+    assert_eq!(initial.marks.len(), 2);
+    assert_eq!(initial.texts.len(), 2);
+    assert!(initial.eye.is_some());
+    let other_eye = room.workshop_hud_for(72).eye;
+    assert_ne!(other_eye, initial.eye);
+
+    assert!(room.retire_player_owner(71).is_some());
+    assert_eq!(room.workshop_hud_for(71), Default::default());
+    let other = room.workshop_hud();
+    assert_eq!(other.eye, other_eye);
+    assert!(other.marks.is_empty());
+    assert_eq!(other.texts.len(), 1);
+    assert_eq!(other.texts[0].text, "original roster");
+    add_player(&mut room, 71, 0, 2);
+    assert_eq!(room.workshop_hud_for(71), Default::default());
+    assert_eq!(room.workshop_hud(), other);
+    for tick in 7..=12 {
+        room.step_workshop_tick(tick);
+        let replacement = room.workshop_hud_for(71);
+        assert!(replacement.eye.is_some());
+        assert!(replacement.texts.is_empty() && replacement.marks.is_empty());
+        assert_eq!(room.workshop_hud_for(72), other);
+    }
+}

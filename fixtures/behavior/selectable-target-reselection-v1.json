@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "case_id": "selectable-target-reselection-v1",
+  "source": {
+    "basis": "Synthetic shared target, two peers acknowledging terminal health at different times and a third joining after two selections."
+  },
+  "evidence": "rust-synthetic",
+  "input": {
+    "initial_body": 3221233152,
+    "hit_points": 100,
+    "shot_damage": 120,
+    "respawn_ms": 3000
+  },
+  "expected": {
+    "respawn": [[3221233152, 3], [3221233153, 1]],
+    "after_respawn": [[3221233153, 3], [3221233155, 1]],
+    "delayed": [[3221233152, 3], [3221233155, 1]],
+    "live_body": 3221233155
+  }
+}

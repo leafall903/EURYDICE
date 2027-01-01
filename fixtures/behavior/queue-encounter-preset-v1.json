@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "case_id": "queue-encounter-preset",
+  "target_build": 104319,
+  "source": "00224f66 rust/crates/statescript/src/script_graph/store/catalog.rs::preset_mode_variables and sim/src/scene_assets.rs::prepare_junkenstein",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "pending",
+  "scope": "Rust StateScript, retail 104319. Distinguish an authored boolean selector from false, absent, numeric and ambiguous values.",
+  "input": {
+    "equivalent_launch": {
+      "difficulty_override": 9951,
+      "shared_variables": [6751, 9948, 10274, 11386, 32098, 32271],
+      "invalid_seat_layouts": [[4, 1], [3, 0]]
+    },
+    "mode": "0x0230000000000333",
+    "presets": {
+      "0x0230000000000333": {
+        "0x0FD0000000000881": {
+          "51": true,
+          "52": true,
+          "53": false
+        },
+        "0x0FD0000000000882": {
+          "51": 1,
+          "52": true,
+          "54": 1
+        }
+      },
+      "0x0230000000000334": {
+        "0x0FD0000000000883": {
+          "51": true
+        }
+      }
+    }
+  },
+  "expected": [
+    {
+      "flag": 51,
+      "expected": "0x0FD0000000000881"
+    },
+    {
+      "flag": 52,
+      "expected": null
+    },
+    {
+      "flag": 53,
+      "expected": null
+    },
+    {
+      "flag": 54,
+      "expected": null
+    },
+    {
+      "flag": 55,
+      "expected": null
+    }
+  ]
+}

@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "case_id": "barrier-damage-message-v1",
+  "target_build": 104319,
+  "source": "Synthetic receiver and ordinary entity listener matching the damage-taken bindings used by retail shield scripts.",
+  "evidence": "RoomSimulation hitscan and projectile interception, component 51 updates and server VM parameter delivery.",
+  "client_acceptance": "Pending owner, shooter and observer checks for hit audio, impact effects and shield break.",
+  "input": {
+    "health": 100,
+    "damage": 17,
+    "weaker": 11,
+    "tag": "0x0D80000000007051",
+    "other_tag": "0x0D80000000007052",
+    "receiver": {
+      "model": "000000007101.00C",
+      "resource": "000000007102.098",
+      "triangles": [
+        [[-4,-4,2],[4,-4,2],[4,4,2]],
+        [[-4,-4,2],[4,4,2],[-4,4,2]]
+      ],
+      "default_flags": 7,
+      "overrides": []
+    },
+    "listener": {
+      "pos": 0, "uid": 0, "rid": 0, "remote": -1, "state": null,
+      "server_only": true, "client_only": false, "class": "STUStatescriptEntryGameMessage",
+      "fields": {
+        "m_gameMessage": {"$": "STUConfigVarGameMessage", "m_gameMessage": "0x0240000000000011"},
+        "m_B60ABDA4": {"$": "STUConfigVarDynamic", "m_60DB8F99": 0, "m_identifier": 901},
+        "m_params": [
+          {"m_B5051BCE": "0x0A40000000000012", "m_out_Var": {"$": "STUConfigVarDynamic", "m_60DB8F99": 0, "m_identifier": 902}},
+          {"m_B5051BCE": "0x0A40000000000013", "m_out_Var": {"$": "STUConfigVarDynamic", "m_60DB8F99": 0, "m_identifier": 903}},
+          {"m_B5051BCE": "0x0A4000000000003D", "m_out_Var": {"$": "STUConfigVarDynamic", "m_60DB8F99": 0, "m_identifier": 904}}
+        ],
+        "m_outPlug": {"$": "STUStatescriptOutputPlug", "links": []}
+      }
+    }
+  },
+  "expected": {
+    "remaining": 83,
+    "health_updates": 1,
+    "allied_updates": 0
+  }
+}

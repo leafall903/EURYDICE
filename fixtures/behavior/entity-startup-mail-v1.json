@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "case_id": "entity-startup-mail-v1",
+  "target_build": 104319,
+  "evidence": "synthetic-rust",
+  "source": "Direct placement fixture with both initialization orders and a live topic binding.",
+  "client_acceptance": "Verify directed startup mail arrives on the first receiver frame and unrelated messages do not fire.",
+  "input": {
+    "orders": ["sender_first", "receiver_first"],
+    "next_topic": "0x02400000000000A2",
+    "prior_sender": 47
+  },
+  "expected": {
+    "cases": [
+      {"receiver_graph": 72, "accept": true, "startup_mode_messages": 2},
+      {"receiver_graph": 75, "accept": false, "startup_mode_messages": 1}
+    ]
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "case_id": "snapshot-serial-cost.synthetic-policy.v1",
+  "target_build": 104319,
+  "source": {
+    "revision": "bfbbf3c0adf37107b9291cc346e539bbd4345ba5",
+    "paths": [
+      "rust/crates/sim/src/game_replication/delivery/body_lifecycle.rs",
+      "rust/crates/sim/src/game_replication/delivery/frame_send.rs",
+      "rust/crates/sim/src/game_replication/delivery/mod.rs",
+      "rust/crates/sim/src/game_egress.rs"
+    ],
+    "basis": "Synthetic player bodies on the same ECS scene and one late spectator. Delay the first ACK, report a hole, and acknowledge a reliable-only retry. Drop the next packet carrying a selected spectator script baseline, then confirm the same record on retry before sampling. All publication and ACK application remain serial."
+  },
+  "evidence": "synthetic-serial-workload",
+  "client_acceptance": "pending",
+  "input": {
+    "participants": [1, 4, 12],
+    "observer_join_offset": 4,
+    "warmup_ticks": 24,
+    "sample_ticks": 128,
+    "rounds": 3,
+    "change_every_ticks": 4
+  },
+  "expected": {
+    "spectator_reliable_retries": 1,
+    "spectator_reliable_retry_sequence": 2,
+    "spectator_script_losses": 1,
+    "participant_retries": 0,
+    "max_order_differences": 0
+  },
+  "measurement": {
+    "noise_band": "Use the full relative max-minus-min P99 spread of repeated serial trials on the same idle machine, with a 5% floor.",
+    "noise_floor_percent": 5,
+    "max_added_cost_percent": 2,
+    "allocation": "Report capacity bytes of movement and payload vectors separately. Capture allocation counts with a per-thread heap profiler in a separate run. Capacity is not total allocator traffic.",
+    "stop": "Stop on any sequence, visibility, baseline or reliable discrepancy, missing allocation evidence, or improvement at or below noise. A prototype must not regress total P99 or allocated bytes by more than 2%."
+  }
+}

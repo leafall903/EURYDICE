@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "case_id": "projectile.authoritative-alias-impact.v1",
+  "target_build": 104319,
+  "evidence": {
+    "authority": "A physical flight has a single terminal impact. An acknowledged introduction may add a lease ID for the same owner shot.",
+    "wire": "Each ID needs its own destroy and impact counter. Only one owner release carries world coordinates. Additional copies retain the native suppressed release state."
+  },
+  "input": {
+    "shot": 1000,
+    "alias_delay": 4,
+    "contact": 1005,
+    "point": [
+      12.5,
+      3.25,
+      -7.75
+    ],
+    "impacts": 3
+  },
+  "expected": {
+    "destroys": 2,
+    "world_releases": 1,
+    "suppressed_releases": 1
+  },
+  "controls": [
+    "Both creates confirmed in order, reversed, together or at the delivery deadline",
+    "Unconfirmed IDs do not consume the world position",
+    "Independent shots retain independent effects",
+    "Predicted-only impact and cancellation do not gain an authoritative effect"
+  ]
+}

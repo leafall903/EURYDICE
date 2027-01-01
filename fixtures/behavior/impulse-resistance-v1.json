@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "case_id": "impulse-resistance-v1",
+  "target_build": 104319,
+  "source": "Synthetic radial ModifyHealth, hitscan and queued combat impulses with movement modifier slot 26",
+  "evidence": "synthetic-native",
+  "client_acceptance": "Compare full, reduced and blocked launches on moving and stationary targets. Check damage and motion correction separately.",
+  "input": {
+    "impulse": [12.0, 6.0, 0.0],
+    "radial": {
+      "m_E33EFEE1": {"$": "STUConfigVarFloat", "m_value": 12.0},
+      "m_10399AE7": {"$": "STUConfigVarFloat", "m_value": 6.0},
+      "m_amount": {"$": "STUConfigVarFloat", "m_value": 0.0},
+      "m_93CDFD2F": 1,
+      "m_instigator": {"$": "STU_B5A0CAF0"}
+    },
+    "target": [4.0, 0.0, 0.0],
+    "set_velocity": [0.0, 4.0, 8.0]
+  },
+  "expected": {
+    "hit_health": 90.0,
+    "profiles": [
+      {"scale": 0.0, "effective": [0.0, 0.0, 0.0]},
+      {"scale": 0.5, "effective": [6.0, 3.0, 0.0]},
+      {"scale": 1.0, "effective": [12.0, 6.0, 0.0]},
+      {"scale": 1.5, "effective": [18.0, 9.0, 0.0]}
+    ]
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "case_id": "piercing-before-absorption-v1",
+  "target_build": 104319,
+  "source": "Synthetic piercing direct hit and forward absorption volume, using the authored travel contact and team rules.",
+  "evidence": "RoomSimulation advances the same flight in one elapsed step or four successive ticks, comparing ordered damage, ownership, terminal outcomes and defense events.",
+  "client_acceptance": "Pending owner and observer checks of the first hit marker and the single disappearance without an explosion at the absorption surface.",
+  "input": {
+    "shooter": [-8, 0, -8],
+    "deflector": [0, 0, -12],
+    "near": [-5, 0, -8],
+    "far": [4, 0, -8],
+    "deflector_yaw": 0,
+    "reflect": false,
+    "range": 8,
+    "width": 2,
+    "damage": 17,
+    "distance_per_tick": 4,
+    "travel_limit": 15,
+    "blast_radius": 20,
+    "tag": "0x0D80000000007051"
+  },
+  "expected": {
+    "enemy_field_hits": ["near"],
+    "friendly_field_hits": ["near", "far"],
+    "absorption_point": [-2, 1, -8],
+    "terminal_count": 1
+  }
+}

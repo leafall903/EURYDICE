@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "case_id": "custom-start-seat",
+  "target_build": 104319,
+  "source": "CustomRooms::action and LobbyTransport::receive_until across a custom room handoff",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "pending",
+  "input": {"owner": 11, "match": [15, 16], "connection": 22},
+  "buffered_start": {
+    "action": 5,
+    "adjacent_actions": [1, 3, 4],
+    "started_before_handoff": [true, true, false],
+    "started_after_handoff": [true, false, false]
+  },
+  "expected": [
+    {"session": 11, "match": [15, 16], "connection": 22, "accepted": true},
+    {"session": 12, "match": [15, 16], "connection": 22, "accepted": false},
+    {"session": 11, "match": [15, 17], "connection": 22, "accepted": false},
+    {"session": 11, "match": [14, 16], "connection": 22, "accepted": false},
+    {"session": 11, "match": [15, 16], "connection": 23, "accepted": false}
+  ]
+}

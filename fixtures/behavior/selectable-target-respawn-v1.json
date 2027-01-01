@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "case_id": "selectable-target-respawn-v1",
+  "evidence": "synthetic-rust",
+  "input": {
+    "health": 100.0,
+    "armour": 50.0,
+    "shields": 25.0,
+    "fatal_damage": 300.0,
+    "resurrect_range": 5.0,
+    "last_bot_wire": 3221749759
+  },
+  "expected": {
+    "active_targets": 1,
+    "slot": 3,
+    "remaining_anchors_after_reselect": 1
+  }
+}

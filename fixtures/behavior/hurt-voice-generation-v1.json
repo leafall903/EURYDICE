@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "case_id": "hurt-voice-generation",
+  "target_build": 104319,
+  "source": "00224f66 game_combat/script_requests/apply.rs take_player_cues and game_combat/health_events.rs SampledBody::identity",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "pending",
+  "input": {
+    "catalog": {
+      "hurt_cooldown_ticks": 5,
+      "hurt": {
+        "minor": {"stimulus": "0x0EE0000000000003", "lines": ["0x0760000000000006"]}
+      }
+    },
+    "ticks": [10, 14, 15, 16, 21]
+  },
+  "expected": {
+    "delivery_counts": [2, 0, 0, 2, 1]
+  }
+}

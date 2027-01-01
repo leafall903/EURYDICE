@@ -1,0 +1,21 @@
+{
+  "target_build": 104319,
+  "source": "Owner script send and room recipient admission.",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "Verify visible reactions on live recipients after replacement and disconnection.",
+  "schema_version": 1,
+  "case_id": "owner-message-admission-v1",
+  "input": {
+    "owner": 42,
+    "live": [47, 49],
+    "unsupported": 50,
+    "retired": 52,
+    "unknown": 53,
+    "message": "0x0240000000000041"
+  },
+  "expected": {
+    "broadcast_receivers": [47, 49],
+    "retired_deliveries": 0,
+    "available_slots": 1
+  }
+}

@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "case_id": "queue-party-admission",
+  "target_build": 104319,
+  "source": "00224f66 rust/src/server/queue_handlers.rs::try_matchmake_card and rust/crates/lobby/src/lobby_matchmaker.rs::build_roster",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "pending",
+  "input": {
+    "maps": [
+      {"id": 10, "preset": 30, "seats": [3, 3]},
+      {"id": 11, "preset": 31, "seats": [2, 1]},
+      {"id": 12, "preset": 32, "seats": [1, 2]}
+    ],
+    "unavailable": 11,
+    "opening": {
+      "card": 1,
+      "parties": [[9, 10], [11, 12]],
+      "cancel_index": 0
+    },
+    "rotation": {
+      "cards": [1, 2],
+      "party": [5, 6],
+      "other": [7, 8],
+      "seats": [2, 0],
+      "roles": [1, 2]
+    }
+  },
+  "expected": {
+    "attempts": [11, 12],
+    "preset": 32,
+    "teams": [[3], [1, 2]],
+    "eligible_after_switch": [7, 8],
+    "assigned_roles": [2, 1],
+    "ffa_seats": [[0, 0, null], [0, 1, null]],
+    "role_seats": [[0, 0, 2], [0, 1, 1]],
+    "restored_after_superseded_open": [[11, 12]],
+    "delivery_releases": [9],
+    "missing_ranked_seat": [53003, 53002],
+    "group_leave": [true, true, false, false],
+    "departure_refunds": [10],
+    "join_cancellations": [[9, 10], [11]],
+    "retry_after_open_failure": [[11, 12], [9, 10]]
+  }
+}

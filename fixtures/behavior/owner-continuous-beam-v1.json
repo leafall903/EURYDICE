@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "case_id": "owner-continuous-beam-v1",
+  "target_build": 104319,
+  "source": "Synthetic server-only continuous ModifyHealth. The owner carries a direct instigator, a loadout, fixed and evaluated hit tags. The paired NPC uses its existing contact and pause admission.",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "pending",
+  "input": {
+    "owner": 2684354817,
+    "targets": [2684354818, 2684354819],
+    "unsupported": 2684354820,
+    "pose_frame": 47,
+    "tick_ms": 16,
+    "amount": 125,
+    "period_seconds": 2,
+    "loadout": "0x0B9000000000000A",
+    "tags": ["0x0D800000000003A1", "0x0D800000000003A2"]
+  },
+  "expected": {
+    "owner_damage": 1.0,
+    "npc_damage": 2.0
+  }
+}

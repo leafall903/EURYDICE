@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "case_id": "placed-voice-sample-clock",
+  "target_build": 104319,
+  "source": "Placed emitter RoomPublicationSample and the StateScript voice delay contract. Synthetic provider, recipient, stimulus and line.",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "pending",
+  "input": {
+    "frames_and_recipients": [
+      [0, null], [8, 2], [20, 2], [40, 1], [46, null], [60, null],
+      [100, 1], [107, 1], [108, 1], [108, 1], [109, null]
+    ],
+    "catalog": {
+      "criteria": {}, "heroes": {},
+      "sets": {"0x07A0000000000001": {"0x0EE0000000000042": ["0x0760000000001002"]}}
+    },
+    "scripts": {
+      "version": 1, "bodies": {}, "missing": [],
+      "graphs": [{
+        "index": 1, "items": 3, "states": [1, 2], "entries": [0],
+        "remote": [], "sync_vars": [], "containers": {}, "unknown_nodes": [], "fields": {},
+        "header": {
+          "m_nodesBitCount": 4, "m_statesBitCount": 4,
+          "m_remoteSyncNodesBitCount": 4, "m_syncVarsBitCount": 4
+        },
+        "nodes": [
+          {
+            "pos": 0, "uid": 0, "rid": 0, "remote": -1, "state": null,
+            "class": "STUStatescriptEntry", "client_only": false, "server_only": false,
+            "fields": {"m_outPlug": {"$": "Plug", "links": [[1, "m_beginPlug"]], "m_FF3DAF1E": []}}
+          },
+          {
+            "pos": 1, "uid": 1, "rid": 1, "remote": -1, "state": 0,
+            "class": "STUStatescriptStateGameMessageEntry", "client_only": false, "server_only": false,
+            "fields": {
+              "m_2BBEEAB8": true,
+              "m_gameMessage": {"m_gameMessage": "0x0240000000000031"},
+              "m_452862E6": {"$": "Plug", "links": [[2, "m_beginPlug"]], "m_FF3DAF1E": [1]}
+            }
+          },
+          {
+            "pos": 2, "uid": 2, "rid": 2, "remote": -1, "state": 1,
+            "class": "STU_40E05F6B", "client_only": false, "server_only": false,
+            "fields": {
+              "m_2BBEEAB8": true,
+              "m_stimulus": {"$": "STUConfigVarVoiceStimulus", "m_voiceStimulus": "0x0EE0000000000042"},
+              "m_targets": {"$": "STU_B5A0CAF0"},
+              "m_8C8C5285": {"$": "STU_B5A0CAF0"},
+              "m_B0263D2D": {"$": "STUConfigVarFloat", "m_value": 0.125}
+            }
+          }
+        ]
+      }]
+    }
+  },
+  "expected": {
+    "play_frames": [108],
+    "line": "0x0760000000001002"
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "case_id": "direct-script-placements-v1",
+  "target_build": 104319,
+  "source": "Synthetic ENTITY records and StateScript component overrides model retail map header eligibility, client-only ownership, authored graph order and placement-local values.",
+  "evidence": "synthetic-reference",
+  "client_acceptance": "pending",
+  "input": {
+    "modes": [101, 202, 303],
+    "first_entity": 50,
+    "definition": 53,
+    "definition_graphs": [91, 13],
+    "instance_graph": 7,
+    "excluded_graph": 143,
+    "variable": 47,
+    "message_topics": [55, 56, 0],
+    "readback_topics": ["0x0240000000000037", null],
+    "invalid_topics": [null, {"$": "STUConfigVarGameMessage"}, {"$": "STUConfigVarGameMessage", "m_gameMessage": "broken"}, {"$": "STUConfigVarGameMessage", "m_gameMessage": null, "m_resourceKey": "0x1"}],
+    "duplicate_keys": [
+      ["{\"51\":{},\"51\":{}}", "duplicate map"],
+      ["{\"51\":{},\"0x51\":{}}", "duplicate map"],
+      ["{\"51\":{\"direct_script_placements_by_mode\":{\"65\":[],\"65\":[]}}}", "duplicate ENTITY placement mode"],
+      ["{\"51\":{\"direct_script_placements_by_mode\":{\"65\":[],\"0x65\":[]}}}", "duplicate ENTITY placement mode"],
+      ["{\"51\":{\"direct_script_placements_by_mode\":{\"65\":[{\"placeable\":50,\"position\":[0,0,0],\"script_bindings\":[{\"graph\":7,\"variables\":{\"47\":31,\"47\":32}}]}]}}}", "duplicate placement override slot 47"]
+    ],
+    "default": 20,
+    "overrides": [31, 32],
+    "position": [3.5, 0.0, -2.0],
+    "animation": "0x0A00000000000001"
+  },
+  "expected": {
+    "first_mode_places": [50, 51],
+    "second_mode_places": [51],
+    "third_mode_places": [],
+    "ordered_graphs": [91, 13, 7],
+    "roots": [7, 13, 91],
+    "origin": [0.0, 0.0, 0.0],
+    "null_animation_asset": 0
+  }
+}

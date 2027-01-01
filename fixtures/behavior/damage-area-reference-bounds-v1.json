@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "case_id": "damage-area-reference-bounds-v1",
+  "target_build": 104319,
+  "source": "Synthetic AREA records and indexed STUv1 components in a shared ENTITY tail. Only the damage area's own teUUID binds a world-space box.",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "pending",
+  "box": [0, 0, 0, 1, 2, -4, 8, 3, 5, 7],
+  "rounded_degenerate": 0.0001,
+  "reverse_index": {
+    "sibling_offset": 24,
+    "overlapping_root_offsets": [28, 32, 52],
+    "adjacent_root_offset": 56
+  },
+  "expected": [{"rotation": [0.0, 0.0, 0.0, 1.0], "center": [2.0, -4.0, 8.0], "half_extents": [3.0, 5.0, 7.0]}],
+  "profile_samples": [[100, 1, 0], [0, 1, 0], [-1, 0, 1]]
+}

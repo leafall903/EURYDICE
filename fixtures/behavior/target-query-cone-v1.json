@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "case_id": "target-query-cone-v1",
+  "target_build": 104319,
+  "source": "Analytic ray intersections with upright actor capsules in a synthetic production room. Pitch in degrees is positive upward. A centre wall blocks the distant horizontal target.",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "pending",
+  "origin": [0.0, 1.5, 0.0],
+  "actors": [
+    [7101, [0.0, 6.05, 5.0]],
+    [7102, [0.0, -4.85, 5.0]],
+    [7103, [0.0, 0.25, 8.0]],
+    [7104, [0.0, 0.25, 3.0]],
+    [7105, [0.0, 6.0, 0.0]]
+  ],
+  "cases": [
+    [45.0, 10.0, false, [7101]],
+    [-45.0, 10.0, false, [7102]],
+    [45.0, 5.0, false, []],
+    [90.0, 10.0, false, [7105]],
+    [0.0, 10.0, false, [7104, 7103]],
+    [0.0, 10.0, true, [7104]]
+  ]
+}

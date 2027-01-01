@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "case_id": "room-confirmed-elimination-v1",
+  "target_build": 104319,
+  "source": "Synthetic hostile bots, distinct player bodies, a damage contributor and a support link. A separate prepared listener pair checks the native cooldown and presentation outputs.",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "pending",
+  "input": {
+    "topic": "0x0240000000000093",
+    "target_parameter": "0x0A40000000000015",
+    "final_blow_parameter": "0x0A40000000000091",
+    "gameplay_graph": 475,
+    "presentation_graph": 455,
+    "initial_cooldown": 8
+  },
+  "expected": {
+    "final_blow": true,
+    "queued_listeners": 3,
+    "cooldown": 0,
+    "presentation_actions": 1
+  }
+}
