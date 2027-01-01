@@ -109,6 +109,10 @@ pub(super) fn shared_voice_lifecycle_contract() {
             _: Option<&Value>,
         ) -> Result<Option<u32>, &'static str> {
             self.events.push(json!(["submit", targets]));
+            if let Some(handles) = self.case.get("handles").cloned() {
+                let handle = self.selected("handles", handles);
+                return Ok(Some(handle.as_u64().unwrap().try_into().unwrap()));
+            }
             Ok(Some(
                 self.case
                     .get("handle")

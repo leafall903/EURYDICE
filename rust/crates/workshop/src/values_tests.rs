@@ -110,6 +110,235 @@ fn sample_world() -> WorkshopWorldSnapshot {
     }
 }
 
+fn run_values(actions: &str, world: &WorkshopWorldSnapshot) -> WorkshopVm {
+    let program = parse_workshop(&format!(
+        r#"rule("values") {{ event {{ Ongoing - Global; }} actions {{ {actions} }} }}"#
+    ))
+    .expect("parse values");
+    assert_eq!(program.unknown_summary_line(), None);
+    assert!(!program.rules[0].disabled);
+    let mut vm = WorkshopVm::new(program);
+    assert!(vm.step_tick(world).is_empty());
+    vm
+}
+
+#[test]
+fn powers_and_remainders_follow_expression_and_variable_rules() {
+    let vm = run_values(
+        r#"
+        Global.Precedence = 2 * 3 ^ 2 + 5 % 3;
+        Global.Chain = 2 ^ 3 ^ 2;
+        Global.Negative = Raise To Power(-3, 2);
+        Global.Unary = -3 ^ 2;
+        Global.Reciprocal = 4 ^ -1;
+        Global.Zero = Raise To Power(0, 0);
+        Global.Rounded = Raise To Power(16777217, 1);
+        Global.Rem = Modulo(-13, 5);
+        Global.Infix = -13 % -5;
+        Global.Safe = Modulo(42, 0);
+        Global.Small = 0.0000000000003 % 0.0000000000002;
+        Global.Mutable = 0;
+        Global.Mutable ^= 0;
+        Global.Items = Array(-3, 3, 8);
+        Global.Items[0] ^= 2;
+        Modify Global Variable At Index(Items, 1, Raise To Power, 3);
+        Global.Items[2] %= 3;
+        Global.Who = Players In Slot(0, Team 1);
+        Set Player Variable(Global.Who, Score, 5);
+        Global.Who.Score ^= 2;
+        Modify Player Variable(Global.Who, Score, Modulo, 6);
+        "#,
+        &sample_world(),
+    );
+    for (name, value) in [
+        ("Precedence", 20.0),
+        ("Chain", 64.0),
+        ("Negative", 0.0),
+        ("Unary", 0.0),
+        ("Reciprocal", 0.25),
+        ("Zero", 1.0),
+        ("Rounded", 16_777_216.0),
+        ("Rem", -3.0),
+        ("Infix", -3.0),
+        ("Safe", 0.0),
+        ("Mutable", 0.0),
+    ] {
+        assert_eq!(
+            vm.global_var(name),
+            Some(&WorkshopValue::Number(value)),
+            "{name}"
+        );
+    }
+    assert_num_close(vm.global_var("Small"), 1e-13, 1e-20);
+    assert_eq!(
+        vm.global_var("Items"),
+        Some(&WorkshopValue::Array(vec![
+            WorkshopValue::Number(0.0),
+            WorkshopValue::Number(27.0),
+            WorkshopValue::Number(2.0),
+        ]))
+    );
+    assert_eq!(vm.player_var(1, "Score"), Some(&WorkshopValue::Number(1.0)));
+}
+
+#[test]
+fn trig_units_quadrants_and_shortest_turns_are_distinct() {
+    use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
+
+    let vm = run_values(
+        r#"
+        Global.Tan = Tangent From Degrees(-45);
+        Global.RadTan = Tangent From Radians(0.7853981633974483);
+        Global.Asin = Arcsine In Degrees(0.5);
+        Global.RadAsin = Arcsine In Radians(-1);
+        Global.Acos = Arccosine In Degrees(-1);
+        Global.RadAcos = Arccosine In Radians(0);
+        Global.Atan = Arctangent In Degrees(1, -1);
+        Global.RadAtan = Arctangent In Radians(-1, -1);
+        Global.Axis = Arctangent In Degrees(-1, 0);
+        Global.East = Angle Difference(170, -170);
+        Global.West = Angle Difference(-170, 170);
+        Global.Half = Angle Difference(0, 180);
+        Global.Multi = Angle Difference(810, -810);
+        Global.Bad = Arctangent In Degrees(1);
+        "#,
+        &sample_world(),
+    );
+    for (name, value) in [
+        ("Tan", -1.0),
+        ("RadTan", 1.0),
+        ("Asin", 30.0),
+        ("RadAsin", -FRAC_PI_2),
+        ("Acos", 180.0),
+        ("RadAcos", FRAC_PI_2),
+        ("Atan", 135.0),
+        ("RadAtan", -3.0 * FRAC_PI_4),
+        ("Axis", -90.0),
+        ("East", 20.0),
+        ("West", -20.0),
+        ("Half", -180.0),
+        ("Multi", -180.0),
+    ] {
+        assert_num_close(vm.global_var(name), value, 1e-7);
+    }
+    assert_eq!(vm.global_var("Bad"), Some(&WorkshopValue::Null));
+}
+
+#[test]
+fn vector_angles_keep_displacement_length_and_pitch_sign() {
+    let vm = run_values(
+        r#"
+        Global.Delta = Vector Towards(Vector(2, 1, 6), Vector(5, 1, 2));
+        Global.Length = Magnitude Of(Global.Delta);
+        Global.Facing = Direction From Angles(135, -30);
+        Global.Yaw = Horizontal Angle From Direction(Global.Facing * 6);
+        Global.Pitch = Vertical Angle From Direction(Global.Facing * 6);
+        Global.Downward = Direction From Angles(0, 90);
+        Global.Upright = Horizontal Angle From Direction(Up);
+        Global.Empty = Vertical Angle From Direction(Vector(0, 0, 0));
+        Global.Opposite = Angle Between Vectors(Vector(0, 2, 0), Down);
+        Global.EmptyAngle = Angle Between Vectors(Vector(0, 0, 0), Left);
+        Global.Tiny = Angle Between Vectors(Vector(0.0000000001, 0, 0), Left);
+        Global.Same = Angle Between Vectors(Vector(1, 1, 1), Vector(1, 1, 1));
+        Global.Who = Players In Slot(0, Team 2);
+        Global.Distance = Magnitude Of(Array(Array(Global.Who), Forward));
+        Global.Dot = Dot Product(Global.Who, Left);
+        Global.Cross = Cross Product(Global.Who, Up);
+        Global.Unit = Normalize(Global.Who);
+        Global.None = Magnitude Of(Empty Array);
+        "#,
+        &sample_world(),
+    );
+    assert_vec_close(vm.global_var("Delta"), [3.0, 0.0, -4.0], 0.0);
+    assert_vec_close(
+        vm.global_var("Facing"),
+        [0.612372436, 0.5, -0.612372436],
+        1e-7,
+    );
+    assert_vec_close(vm.global_var("Downward"), [0.0, -1.0, 0.0], 1e-7);
+    assert_vec_close(vm.global_var("Cross"), [0.0, 0.0, 10.0], 0.0);
+    assert_vec_close(vm.global_var("Unit"), [1.0, 0.0, 0.0], 0.0);
+    for (name, value) in [
+        ("Length", 5.0),
+        ("Yaw", 135.0),
+        ("Pitch", -30.0),
+        ("Upright", 0.0),
+        ("Empty", 0.0),
+        ("Opposite", 180.0),
+        ("EmptyAngle", 90.0),
+        ("Tiny", 0.0),
+        ("Same", 0.0),
+        ("Distance", 10.0),
+        ("Dot", 10.0),
+        ("None", 0.0),
+    ] {
+        assert_num_close(vm.global_var(name), value, 1e-6);
+    }
+}
+
+#[test]
+fn player_angles_use_eye_height_and_project_signed_speed() {
+    let mut world = sample_world();
+    let player = &mut world.players[0];
+    player.position = [2.0, 0.0, 1.0];
+    player.eye_position = [2.0, 2.0, 1.0];
+    player.velocity = [3.0, -12.0, 4.0];
+    player.facing = [1.0, -1.0, 0.0];
+    let vm = run_values(
+        r#"
+        Global.P = Players In Slot(0, Team 1);
+        Global.Yaw = Horizontal Facing Angle Of(Array(Global.P, Null));
+        Global.Pitch = Vertical Facing Angle Of(Global.P);
+        Global.RightTurn = Horizontal Angle Towards(Global.P, Vector(2, 0, 6));
+        Global.Level = Vertical Angle Towards(Global.P, Vector(2, 2, 6));
+        Global.Upward = Vertical Angle Towards(Global.P, Vector(2, 7, 6));
+        Global.Flat = Horizontal Speed Of(Global.P);
+        Global.Signed = Speed Of In Direction(Global.P, Vector(0, 3, 0));
+        Global.OffAxis = Speed Of In Direction(Global.P, Vector(3, 0, 4));
+        Global.Zero = Speed Of In Direction(Global.P, Vector(0, 0, 0));
+        Global.Absent = Horizontal Angle Towards(Null, Left);
+        Global.Missing = Vertical Facing Angle Of(Players In Slot(5, Team 2));
+        "#,
+        &world,
+    );
+    for (name, value) in [
+        ("Yaw", 90.0),
+        ("Pitch", 45.0),
+        ("RightTurn", -90.0),
+        ("Level", -45.0),
+        ("Upward", -90.0),
+        ("Flat", 5.0),
+        ("Signed", -12.0),
+        ("OffAxis", 5.0),
+        ("Zero", 0.0),
+        ("Absent", 0.0),
+        ("Missing", 0.0),
+    ] {
+        assert_num_close(vm.global_var(name), value, 1e-6);
+    }
+}
+
+#[test]
+fn powers_keep_parser_limits_and_nested_unknowns_disable_only_their_rule() {
+    let rule = |expr: &str| {
+        format!(
+            r#"rule("test") {{ event {{ Ongoing - Global; }} actions {{ Global.Bad = {expr}; }} }}"#
+        )
+    };
+    assert!(parse_workshop(&rule("2 ^")).is_err());
+    assert!(parse_workshop(&rule(&format!("1{}", " ^ 1".repeat(257)))).is_err());
+    let source = rule("Angle Difference(0, Unlisted Query(1))")
+        + r#"rule("other") { event { Ongoing - Global; } conditions { Angle Difference(10, 30) == 20; } actions { Global.Good = 3 ^ 2; } }"#;
+    let program = parse_workshop(&source).expect("parse independent rules");
+    assert_eq!(program.unknown_names.get("unlisted query"), Some(&1));
+    assert!(program.rules[0].disabled);
+    assert!(!program.rules[1].disabled);
+    let mut vm = WorkshopVm::new(program);
+    assert!(vm.step_tick(&sample_world()).is_empty());
+    assert_eq!(vm.global_var("Bad"), None);
+    assert_eq!(vm.global_var("Good"), Some(&WorkshopValue::Number(9.0)));
+}
+
 #[test]
 fn parses_and_evaluates_math_vector_and_coordinate_space_values() {
     let source = r#"

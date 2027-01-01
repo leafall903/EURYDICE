@@ -415,22 +415,8 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                             .expect("for-code state");
                         self.publish_for_code(key, node)?;
                     }
-                    Some(StateKind::TrackedTargets) => {
-                        let node = self
-                            .graph(id)
-                            .state(usize::from(raw))
-                            .expect("tracked target state");
-                        self.refresh_tracked_targets(key, node)?;
-                    }
-                    Some(StateKind::GenericTrackedTargets) => {
-                        let node = self
-                            .graph(id)
-                            .state(usize::from(raw))
-                            .expect("generic tracked target state");
-                        self.refresh_generic_tracked_targets(key, node)?;
-                        if self.should_try_tracked_targets_transition(key, node) {
-                            self.try_complete(key, node, 0)?;
-                        }
+                    Some(kind @ (StateKind::TrackedTargets | StateKind::GenericTrackedTargets)) => {
+                        self.poll_target_tracker(key, kind)?;
                     }
                     Some(StateKind::ViewTargets { next_sample })
                         if self.machine.frame >= next_sample =>
@@ -550,6 +536,28 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             }
         }
         Ok(samples_queued)
+    }
+
+    pub(in crate::script_init) fn poll_target_tracker(
+        &mut self,
+        key: StateKey,
+        kind: StateKind,
+    ) -> Result<(), InitFault> {
+        let node = self
+            .graph(key.instance)
+            .state(usize::from(key.raw))
+            .expect("tracked target state");
+        match kind {
+            StateKind::TrackedTargets => self.refresh_tracked_targets(key, node),
+            StateKind::GenericTrackedTargets => {
+                self.refresh_generic_tracked_targets(key, node)?;
+                if self.should_try_tracked_targets_transition(key, node) {
+                    self.try_complete(key, node, 0)?;
+                }
+                Ok(())
+            }
+            _ => unreachable!("only target trackers can be polled"),
+        }
     }
 
     pub(in crate::script_init) fn clear_tick(&mut self, key: StateKey) {

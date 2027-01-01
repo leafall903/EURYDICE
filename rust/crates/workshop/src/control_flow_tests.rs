@@ -765,6 +765,25 @@ fn an_expression_too_deep_for_the_stack_is_refused() {
 }
 
 #[test]
+fn conditional_arms_share_the_expression_depth_limit_with_calls() {
+    let rule = |value: &str| {
+        parse_workshop(&format!(
+            r#"rule("Choice") {{ event {{ Ongoing - Global; }} actions {{ Global.X = {value}; }} }}"#
+        ))
+    };
+    // At depth 63 the selected value itself fits in the final operand slot.
+    // A surrounding call also consumes one slot, even in an unselected arm.
+    for (prefix, suffix) in [("True ? ", " : 0"), ("False ? 0 : ", "")] {
+        let chain = |n: usize| format!("{}1{}", prefix.repeat(n), suffix.repeat(n));
+        assert!(rule(&chain(63)).is_ok());
+        let error = rule(&chain(64)).unwrap_err();
+        assert!(error.to_string().contains("nested too deeply"), "{error}");
+        assert!(rule(&format!("If-Then-Else(True, 2, {})", chain(62))).is_ok());
+        assert!(rule(&format!("If-Then-Else(True, 2, {})", chain(63))).is_err());
+    }
+}
+
+#[test]
 fn player_variables_take_arrays_and_vectors_can_be_negated() {
     let source = r#"
 rule("Everyone")

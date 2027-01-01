@@ -44,7 +44,7 @@ impl fmt::Display for InputError {
                 remaining,
             } => write!(f, "the record says {declared} bits, {remaining} are left"),
             Self::CommandCount(count) => write!(f, "{count} commands"),
-            Self::Truncated => f.write_str("the record runs past the datagram"),
+            Self::Truncated => f.write_str("input exceeds the record or datagram boundary"),
             Self::Bits(error) => fmt::Display::fmt(&error, f),
         }
     }
@@ -118,17 +118,18 @@ pub fn read_commands(reader: &mut BitReader<'_>) -> Result<Vec<Command>, InputEr
             remaining: reader.left(),
         });
     }
-    reader.advance(24)?; // Latency and key flags.
-    let count = reader.bits(8)? as u8;
+    let mut record = reader.take_record(declared as usize)?;
+    record.advance(24)?; // Latency and key flags.
+    let count = record.bits(8)? as u8;
     if !(1..=MAX_COMMANDS).contains(&count) {
         return Err(InputError::CommandCount(count));
     }
 
     let mut commands = Vec::with_capacity(usize::from(count));
-    let mut command = first_command(reader)?;
+    let mut command = first_command(&mut record)?;
     commands.push(command);
     for _ in 1..count {
-        command = next_command(reader, command)?;
+        command = next_command(&mut record, command)?;
         commands.push(command);
     }
     Ok(commands)
@@ -405,6 +406,129 @@ mod tests {
         assert_eq!(commands[3].aim(), (33067, -65537));
         assert_eq!(reader.position(), 437);
         assert_eq!(reader.left(), 3);
+    }
+
+    #[test]
+    fn declared_span_bounds_header_absolute_click_and_delta_commands() {
+        #[derive(serde::Deserialize)]
+        struct Record {
+            count: u8,
+            click: bool,
+            bits: usize,
+        }
+
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../fixtures/behavior/command-record-limits-v1.json"
+        ))
+        .unwrap();
+        assert_eq!(fixture["schema_version"], 1);
+        assert_eq!(fixture["case_id"], "command-record-limits-v1");
+        let input = &fixture["input"];
+        let records: [Record; 4] = serde_json::from_value(input["records"].clone()).unwrap();
+        let last_frames: [u32; 4] =
+            serde_json::from_value(fixture["expected"]["last_frames"].clone()).unwrap();
+        let short_header = input["short_header_bits"].as_u64().unwrap() as usize;
+        for (record, last) in records.into_iter().zip(last_frames) {
+            let mut body = BitWriter::new();
+            body.bits(0, 24).unwrap();
+            body.bits(u64::from(record.count), 8).unwrap();
+            body.bits(u64::from(u32::MAX), 32).unwrap();
+            body.bit(false);
+            body.bits(0, 32).unwrap();
+            body.bits(if record.click { u64::from(SUBFRAME) } else { 0 }, 24)
+                .unwrap();
+            body.bits(0, 8).unwrap();
+            if record.click {
+                body.bits(123, 8).unwrap();
+                body.bits(0, 32).unwrap();
+            }
+            body.bits(15, 16).unwrap();
+            for _ in 1..record.count {
+                body.bit(false);
+                body.bit(false);
+            }
+            assert_eq!(body.bit_len(), record.bits);
+            for declared in [short_header, record.bits - 1, record.bits] {
+                let mut packet = BitWriter::new();
+                packet.bits(0, 3).unwrap();
+                packet.bit(true);
+                packet.bits(declared as u64, 32).unwrap();
+                // Leave the entire body available even for a short record.
+                packet.append(&body);
+                packet.bits(0x35, 6).unwrap();
+                let mut reader =
+                    BitReader::with_range(packet.as_bytes(), 3, packet.bit_len()).unwrap();
+                let result = read_commands(&mut reader);
+                assert_eq!(reader.position(), 3 + 33 + declared);
+                if declared == record.bits {
+                    let commands = result.unwrap();
+                    assert_eq!(commands.len(), usize::from(record.count));
+                    assert_eq!(commands.last().unwrap().frame, last);
+                    assert_eq!(
+                        commands[0].click.map(|click| click.subframe),
+                        record.click.then_some(123)
+                    );
+                } else {
+                    assert_eq!(result, Err(InputError::Truncated));
+                    reader.advance(record.bits - declared).unwrap();
+                }
+                assert_eq!(reader.bits(6).unwrap(), 0x35);
+                assert_eq!(reader.left(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn changed_delta_click_requires_every_declared_bit_and_preserves_the_next_record() {
+        let case: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../fixtures/behavior/command-record-limits-v1.json"
+        ))
+        .unwrap();
+        let fields: Vec<(u64, usize)> =
+            serde_json::from_value(case["input"]["changed_delta_value_width"].clone()).unwrap();
+        let mut body = BitWriter::new();
+        for (value, width) in fields {
+            body.bits(value, width).unwrap();
+        }
+        let bits = case["input"]["changed_delta_bits"].as_u64().unwrap() as usize;
+        assert_eq!(body.bit_len(), bits);
+        for declared in 0..=bits {
+            let mut packet = BitWriter::new();
+            packet.bits(3, 5).unwrap();
+            packet.bit(true);
+            packet.bits(declared as u64, 32).unwrap();
+            packet.append(&body);
+            packet.bit(false); // absent record
+            packet.bits(5, 3).unwrap();
+            let mut reader = BitReader::with_range(packet.as_bytes(), 5, packet.bit_len()).unwrap();
+            let result = read_commands(&mut reader);
+            assert_eq!(reader.position(), 5 + 33 + declared);
+            if declared < bits {
+                assert_eq!(result, Err(InputError::Truncated), "{declared} bits");
+                reader.advance(bits - declared).unwrap();
+            } else {
+                let commands = result.unwrap();
+                assert_eq!(commands.len(), 2);
+                let frames = [commands[0].frame, commands[1].frame];
+                assert_eq!(
+                    serde_json::json!(frames),
+                    case["expected"]["changed_delta_frames"]
+                );
+                let last = commands[1];
+                assert_eq!(
+                    (last.pitch, last.yaw, last.extra, last.action),
+                    (-1, 3, 0, 7)
+                );
+                assert_eq!(last.subframe(), 170);
+                assert_eq!(
+                    serde_json::json!(last.aim()),
+                    case["expected"]["changed_delta_aim"]
+                );
+            }
+            assert!(read_commands(&mut reader).unwrap().is_empty());
+            assert_eq!(reader.bits(3).unwrap(), 5);
+            assert_eq!(reader.left(), 0);
+        }
     }
 
     #[test]

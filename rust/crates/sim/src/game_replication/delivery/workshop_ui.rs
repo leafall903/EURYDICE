@@ -163,6 +163,10 @@ fn text_variables(view: &WorkshopMarkView, viewers: &Value) -> Variables {
 }
 
 fn effect_variables(view: &WorkshopMarkView, viewers: &Value) -> Option<Variables> {
+    // The single-position presenter cannot carry a second endpoint.
+    if view.end.is_some() || view.icon.is_some() || view.progress.is_some() {
+        return None;
+    }
     Some(Variables::from([
         (EFFECT_VIEWERS, viewers.clone()),
         (EFFECT_KIND, identifier(effect_kind(&view.effect)?)),
@@ -486,12 +490,18 @@ impl WorldDelivery {
         let hud = vm
             .hud_views()
             .iter()
-            .filter(|view| view.audience.contains(&self.owner))
+            .filter(|view| view.progress.is_none() && view.audience.contains(&self.owner))
             .map(|view| (TextKey::Hud(view.id), hud_variables(view, viewers)));
         let world = vm
             .mark_views()
             .iter()
-            .filter(|view| view.effect.is_empty() && view.audience.contains(&self.owner))
+            .filter(|view| {
+                view.effect.is_empty()
+                    && view.end.is_none()
+                    && view.icon.is_none()
+                    && view.progress.is_none()
+                    && view.audience.contains(&self.owner)
+            })
             .map(|view| (TextKey::World(view.id), text_variables(view, viewers)));
         hud.chain(world).collect()
     }

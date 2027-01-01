@@ -114,6 +114,7 @@ impl Language {
         let quoted = one_quote(source);
         let mut out = String::with_capacity(source.len());
         let mut pos = 0;
+        let mut modify: Option<ModifyArguments> = None;
         while let Some(ch) = source[pos..].chars().next() {
             let len = verbatim_len(&source[pos..]);
             if len > 0 {
@@ -122,6 +123,9 @@ impl Language {
                 continue;
             }
             if !is_word(ch) && (ch.is_ascii() || !self.by_first.contains_key(&one_quote_char(ch))) {
+                if modify.as_mut().is_some_and(|args| !args.advance(ch)) {
+                    modify = None;
+                }
                 out.push(ch);
                 pos += ch.len_utf8();
                 continue;
@@ -129,9 +133,14 @@ impl Language {
             let word = word_len(&source[pos..]).max(ch.len_utf8());
             let after_dot = out.ends_with('.');
             let called = source[pos + word..].trim_start().starts_with('(');
-            let is_own = after_dot || (!called && own.contains(&source[pos..pos + word]));
+            let operation = modify.as_ref().is_some_and(ModifyArguments::at_operation);
+            let is_own =
+                after_dot || (!called && !operation && own.contains(&source[pos..pos + word]));
             let len = match self.name_at(&quoted[pos..]) {
                 Some(name) if !is_own => {
+                    if modify.is_none() && name.r#use == ScriptNameUse::Call {
+                        modify = ModifyArguments::for_call(&name.english);
+                    }
                     out.push_str(&name.english);
                     foreign += usize::from(!english.contains(&name.name.to_lowercase()));
                     name.name.len()
@@ -166,6 +175,46 @@ impl Language {
             .find(|name| name.r#use == wanted)
             // `rule(` opens a block; a value or an action always has its arguments.
             .or((longest.r#use != ScriptNameUse::Call).then_some(longest))
+    }
+}
+
+// A Modify action can name a variable and an operation with the same spelling.
+// Only its operation argument is a catalogue choice. Count separators outside
+// nested calls, using the same string and comment skipping as the translator.
+struct ModifyArguments {
+    depth: usize,
+    before_operation: usize,
+}
+
+impl ModifyArguments {
+    fn for_call(name: &str) -> Option<Self> {
+        let before_operation = match name {
+            "Modify Global Variable" => 1,
+            "Modify Player Variable" | "Modify Global Variable At Index" => 2,
+            "Modify Player Variable At Index" => 3,
+            _ => return None,
+        };
+        Some(Self {
+            depth: 0,
+            before_operation,
+        })
+    }
+
+    fn advance(&mut self, ch: char) -> bool {
+        match ch {
+            '(' => self.depth += 1,
+            ')' if self.depth <= 1 => return false,
+            ')' => self.depth -= 1,
+            ',' if self.at_operation() => return false,
+            ',' if self.depth == 1 => self.before_operation -= 1,
+            ';' | '{' | '}' => return false,
+            _ => {}
+        }
+        true
+    }
+
+    fn at_operation(&self) -> bool {
+        self.depth == 1 && self.before_operation == 0
     }
 }
 

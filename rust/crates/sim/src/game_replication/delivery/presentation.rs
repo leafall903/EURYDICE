@@ -26,13 +26,7 @@ impl WorldDelivery {
     ) {
         // A split input gap can update physics history immediately. The owner
         // VM and health publish only after the queued command completes.
-        if matches!(
-            self.input.work.front(),
-            Some(InputWork::Command {
-                pending: Some(_),
-                ..
-            })
-        ) {
+        if self.input.has_partial_command() {
             return;
         }
         let Some(id) = self.body_script.as_ref().map(|script| script.id) else {
@@ -51,16 +45,13 @@ impl WorldDelivery {
                 wire
             }
         };
-        let target_console_overlay = self.practice_console_pos.and_then(|_| {
-            let pos = simulation.player_position(id.entity)?;
-            self.near_practice_console_at(pos).then(|| {
-                let picker_body = if self.practice_target_picker_open {
-                    id.entity
-                } else {
-                    0
-                };
-                (simulation.practice_target_hero(), picker_body)
-            })
+        let target_console_overlay = self.can_use_console(simulation, id).then(|| {
+            let picker_body = if self.practice_target_picker_open {
+                id.entity
+            } else {
+                0
+            };
+            (simulation.practice_target_hero(), picker_body)
         });
         let (health, next) = {
             let Some(runtime) = simulation
@@ -438,6 +429,9 @@ impl WorldDelivery {
     ) -> io::Result<()> {
         if self.team_updates.contains_key(&self.owner) {
             return Ok(());
+        }
+        if self.practice_target_picker_open && !self.near_practice_console(scene) {
+            self.practice_target_picker_open = false;
         }
         if self.team_controller_refresh.is_none() {
             if self.refresh_selection && self.created.contains(&self.owner) {
@@ -839,7 +833,7 @@ impl WorldDelivery {
             round,
             phase,
             mode_clock,
-            team,
+            (team, self.payload_mode_view.as_ref()),
             objectives,
         )?;
         snapshot.preserve_pulse_delivery(
@@ -1150,7 +1144,7 @@ impl WorldDelivery {
             round,
             phase,
             presentation::ObjectiveClock { now, remaining },
-            team,
+            (team, self.payload_mode_view.as_ref()),
             objectives,
         )?;
         snapshot.preserve_pulse_delivery(

@@ -117,6 +117,9 @@ pub(crate) fn poll<H: Host>(state: &mut State, host: &mut H) -> Result<Vec<Actio
             state.handle = host.submit(stimulus.expect("allowed loaded stimulus"), &targets)?;
             if valid_entity(state.handle) {
                 state.submitted = true;
+                // A rejection is retried while the state remains active. Once accepted,
+                // the line's own duration governs completion, including pending handles.
+                state.failed = false;
             } else {
                 state.failed = true;
             }

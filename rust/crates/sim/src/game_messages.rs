@@ -418,6 +418,176 @@ mod tests {
     }
 
     #[test]
+    fn bool_channel_tail_peeks_preserve_commands_and_bounded_alignment() {
+        use crate::commands::{InputError, read_commands};
+        let case = tail_case();
+        let schemas = fixture_schemas();
+        let input = &case.input;
+        let expected = &case.expected;
+        let mut tail = input.command_record(input.command_bits);
+        tail.bits(input.two_bit_marker, 2).unwrap();
+        let mut packet = BitWriter::new();
+        packet
+            .raw_bits(&input.mixed_channel, input.mixed_bits)
+            .unwrap();
+        packet.append(&tail);
+        let limit = packet.bit_len();
+        packet.bit(true); // Outside the bounded view, in its final storage byte.
+        packet.bits(input.next_byte, 8).unwrap();
+        let view = |end| BitReader::with_range(packet.as_bytes(), 0, end).unwrap();
+        let mut reader = view(limit);
+        let channel = read_channel(&mut reader, &schemas).unwrap();
+        assert_eq!(channel.reliable[0].message.fields[&0xa0], Value::Bool(true));
+        assert_eq!(channel.unreliable[0].fields[&0xa0], Value::Bool(false));
+        assert_eq!(reader.position(), input.mixed_bits);
+        let peek = reader.rest();
+        assert_eq!(peek, tail.as_bytes());
+        assert_eq!(reader.rest(), peek);
+        assert_eq!(reader.position(), input.mixed_bits);
+        let mut consuming = reader;
+        assert_eq!(consuming.raw_bits(tail.bit_len()).unwrap(), peek);
+        assert_eq!(consuming.position(), limit);
+        let commands = read_commands(&mut reader).unwrap();
+        assert_eq!(
+            commands.iter().map(|cmd| cmd.frame).collect::<Vec<_>>(),
+            expected.frames
+        );
+        assert_eq!(reader.position(), expected.command_end);
+        assert_eq!(reader.rest(), [input.two_bit_marker as u8]);
+        assert_eq!(
+            reader.advance(3),
+            Err(BitError::EndOfStream {
+                requested: 3,
+                remaining: 2
+            })
+        );
+        assert_eq!(reader.position(), expected.command_end);
+        reader.align();
+        assert_eq!(reader.position(), limit);
+        assert!(reader.bit().is_err());
+
+        let mut full = view(packet.bit_len());
+        full.advance(expected.command_end).unwrap();
+        assert_eq!(full.bits(2).unwrap(), input.two_bit_marker);
+        full.align();
+        assert_eq!(full.position(), expected.aligned_position);
+        assert_eq!(full.bits(8).unwrap(), input.next_byte);
+        assert_eq!(full.left(), 0);
+
+        // The same backing bytes cannot complete a field outside the view.
+        let mut short = view(input.mixed_bits - 1);
+        assert!(matches!(
+            read_channel(&mut short, &schemas),
+            Err(ChannelError::Codec(_))
+        ));
+        let mut short = view(expected.command_end - 1);
+        read_channel(&mut short, &schemas).unwrap();
+        assert_eq!(
+            read_commands(&mut short),
+            Err(InputError::RecordLength {
+                declared: input.command_bits as u32,
+                remaining: input.command_bits - 1,
+            })
+        );
+        assert_eq!(short.position(), input.mixed_bits + 33);
+    }
+
+    #[derive(serde::Deserialize)]
+    struct TailCase {
+        input: TailInput,
+        expected: TailExpected,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct TailInput {
+        mixed_channel: Vec<u8>,
+        mixed_bits: usize,
+        wheel_channel: Vec<u8>,
+        command_body: Vec<u8>,
+        command_bits: usize,
+        two_bit_marker: u64,
+        next_byte: u64,
+    }
+
+    impl TailInput {
+        fn command_record(&self, declared: usize) -> BitWriter {
+            let mut record = BitWriter::new();
+            record.bit(true);
+            record.bits(declared as u64, 32).unwrap();
+            record
+                .raw_bits(&self.command_body, self.command_bits)
+                .unwrap();
+            record
+        }
+    }
+
+    #[derive(serde::Deserialize)]
+    struct TailExpected {
+        frames: [u32; 2],
+        command_end: usize,
+        aligned_position: usize,
+        wheel_action: String,
+        wheel_target: u32,
+    }
+
+    fn tail_case() -> TailCase {
+        serde_json::from_str(include_str!(
+            "../../../../fixtures/behavior/message-command-tail-v1.json"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn ingress_keeps_the_wheel_target_and_only_consumes_a_complete_command_window() {
+        use crate::commands::InputError;
+        use crate::game_ingress::{GameIngress, IngressError};
+        use crate::game_parameters::ClientWheelAction;
+        let TailCase { input, expected } = tail_case();
+        let schemas = Schemas::from_json(
+            r#"{"A7FBBD0C":{"21608":[
+                {"type":8,"off":120,"size":8,"count":0,"array":false},
+                {"type":0,"off":128,"size":1,"count":0,"array":false},
+                {"type":14,"off":132,"size":4,"count":0,"array":false,
+                 "fields":[{"type":6,"off":0,"size":4,"count":0,"array":false}]}
+            ]}}"#,
+        )
+        .unwrap();
+        for declared in [input.command_bits, input.command_bits - 1] {
+            let mut packet = BitWriter::new();
+            packet.raw(&input.wheel_channel);
+            packet.append(&input.command_record(declared));
+            let mut seen = Vec::new();
+            let result =
+                GameIngress::new().receive(&schemas, packet.as_bytes(), |message, frame| {
+                    seen.push((ClientWheelAction::read(&message).unwrap(), frame));
+                });
+            let [(wheel, frame)] = seen.as_slice() else {
+                panic!("expected exactly one wheel selection")
+            };
+            assert_eq!(format!("{:#018x}", wheel.asset()), expected.wheel_action);
+            assert!(wheel.confirmed());
+            assert_eq!(wheel.target(), Some(expected.wheel_target));
+            if declared == input.command_bits {
+                assert_eq!(*frame, Some(expected.frames[1]));
+                assert_eq!(
+                    result
+                        .unwrap()
+                        .iter()
+                        .map(|cmd| cmd.frame)
+                        .collect::<Vec<_>>(),
+                    expected.frames
+                );
+            } else {
+                assert_eq!(*frame, None);
+                assert!(matches!(
+                    result,
+                    Err(IngressError::Commands(InputError::Truncated))
+                ));
+            }
+        }
+    }
+
+    #[test]
     fn rejects_excess_counts_and_malformed_messages() {
         let mut writer = BitWriter::new();
         let overflow = vec![EncodedMessage::from_bytes(Vec::new()); MAX_PER_KIND + 1];

@@ -273,6 +273,8 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 .insert(id, value.clone()),
         };
         if prev.as_ref().is_none_or(|old| !same(old, &value)) {
+            #[cfg(feature = "node-observations")]
+            self.machine.observe_changed_variable(key);
             self.machine.snapshot_dirty = true;
             match key {
                 VarKey::Entity(_) => {
@@ -588,6 +590,9 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         issue: Issue,
         registration_rejected: bool,
     ) {
+        #[cfg(feature = "node-observations")]
+        self.machine
+            .observe_execution(crate::script_init::ExecutionEvent::Diagnostic(site));
         let server_only = self
             .machine
             .snapshot

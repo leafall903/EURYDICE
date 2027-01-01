@@ -196,10 +196,16 @@ impl WorldDelivery {
     }
 
     pub fn queue_encounter_presentation(&mut self, scene: &PreparedScene) -> io::Result<()> {
+        self.queue_encounter_state(scene.simulation())
+    }
+
+    pub(in crate::game_replication) fn queue_encounter_state(
+        &mut self,
+        sim: &RoomSimulation,
+    ) -> io::Result<()> {
         if !self.mode_ready() || self.mode.data_in_flight() {
             return Ok(());
         }
-        let sim = scene.simulation();
         // Phase/signal states on `0x0C8C` (including `0x06AF` which hides player
         // ability/portrait HUD on match end, `0x06C4`, `0x06F9`, `0x069D`) must
         // replicate promptly and NEVER be blocked by `encounter_outcome_queued`.
@@ -216,18 +222,25 @@ impl WorldDelivery {
         // Retail order: Outcome (`0x08F9`/`0x08FA` + Component 114 `winner`) and
         // Result Summary (`0x0CC7`) arrive BEFORE Phase 5 (`0x0695`) starts the
         // post-match screen sequence (`0x180A`).
-        if !self.encounter_outcome_queued {
-            if let Some(stamp) = self.mode.latest_data().checked_add(1) {
-                if let Some(payload) = sim.encounter_outcome_wire(stamp)? {
-                    let mut chunk = self.mode.reliable_delta(&payload).map_err(invalid)?;
-                    if let Some(result) = sim.encounter_match_result() {
-                        chunk.update.operation = Some(Operation::Update(vec![result]));
-                    }
-                    self.push(Record::script(chunk, false));
-                    self.encounter_outcome_queued = true;
-                    return Ok(());
-                }
-            }
+        if !self.encounter_outcome_queued && sim.encounter_ended() {
+            // A later VM frame can supply the native winner. Do not encode
+            // a partial outcome or consume a stamp before both parts exist.
+            let Some(result) = sim.encounter_match_result() else {
+                return Ok(());
+            };
+            let stamp = self
+                .mode
+                .latest_data()
+                .checked_add(1)
+                .ok_or_else(|| invalid("encounter outcome stamp exhausted"))?;
+            let payload = sim
+                .encounter_outcome_wire(stamp)?
+                .ok_or_else(|| invalid("ended encounter has no outcome action"))?;
+            let mut chunk = self.mode.reliable_delta(&payload).map_err(invalid)?;
+            chunk.update.operation = Some(Operation::Update(vec![result]));
+            self.push(Record::script(chunk, false));
+            self.encounter_outcome_queued = true;
+            return Ok(());
         }
         if !self.encounter_result_queued {
             if let Some(payload) = sim.encounter_result_wire()? {
@@ -525,8 +538,10 @@ impl WorldDelivery {
                 self.sync_target_console(scene, tick)?;
             }
             Some(HeroSelectAction::TargetHero { hero, confirmed }) => {
-                self.practice_target_picker_open = false;
-                if confirmed {
+                // A queued reply can arrive after a close, movement or replacement.
+                // Only the live body that opened the picker can commit the choice.
+                let was_open = std::mem::take(&mut self.practice_target_picker_open);
+                if was_open && confirmed && self.near_practice_console(scene) {
                     if let Some(hero) = hero {
                         scene
                             .simulation_mut()
@@ -551,7 +566,8 @@ impl WorldDelivery {
         let Some(guid) = self.assembly_choice else {
             return Ok(());
         };
-        if scene.selected_phase() == Some(MatchPhase::Assemble)
+        if self.input.has_partial_command()
+            || scene.selected_phase() == Some(MatchPhase::Assemble)
             || self.custom_mode_view.is_none_or(|(phase, _)| {
                 matches!(phase, MatchPhase::Waiting | MatchPhase::Assemble)
             })
@@ -726,6 +742,11 @@ impl WorldDelivery {
 
     pub fn has_input_work(&self) -> bool {
         !self.input.work.is_empty()
+    }
+
+    /// Queue depth for opt-in timing. A partially consumed command is one item.
+    pub fn pending_input_items(&self) -> usize {
+        self.input.work.len()
     }
 
     pub fn combat_body_active(&self) -> bool {

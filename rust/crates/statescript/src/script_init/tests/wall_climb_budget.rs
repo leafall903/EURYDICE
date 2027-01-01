@@ -317,6 +317,50 @@ fn assert_cleared(component: &Component) {
 }
 
 #[test]
+fn forward_and_fire_against_a_wall_cannot_start_or_sustain_a_climb() {
+    let case = budget_contract();
+    let input = &case["input"];
+    let jump = input["jump_button"].as_u64().unwrap() as u32;
+    let forward = input["forward"].as_i64().unwrap() as i8;
+    let idle = input["buttons_without_jump"].as_array().unwrap();
+    assert_eq!(jump, orpheus_wire::commands::JUMP);
+    for placement in input["placements"].as_array().unwrap() {
+        let mut world = TallWallWorld::new(&case);
+        let mut component = paired_controllers(&case, placement, &mut world);
+        let mut frame = 0;
+        for held in [false, true, false] {
+            let before = world.impulses.len();
+            for other in idle {
+                frame += 1;
+                let buttons = other.as_u64().unwrap() as u32;
+                assert_eq!(buttons & jump, 0);
+                component
+                    .advance_command(
+                        Command {
+                            frame,
+                            forward,
+                            buttons: if held { buttons | jump } else { buttons },
+                            ..Default::default()
+                        },
+                        &mut world,
+                    )
+                    .unwrap();
+                world.step(input["step_ms"].as_f64().unwrap());
+            }
+            if held {
+                assert!(world.impulses.len() > before);
+            } else {
+                assert_eq!(
+                    world.impulses.len() - before,
+                    case["expected"]["drives_without_jump"].as_u64().unwrap() as usize
+                );
+                assert_cleared(&component);
+            }
+        }
+    }
+}
+
+#[test]
 fn wall_climb_on_a_tall_wall_exhausts_the_authored_budget_while_jump_stays_held() {
     let case = budget_contract();
     for placement in case["input"]["placements"].as_array().unwrap() {

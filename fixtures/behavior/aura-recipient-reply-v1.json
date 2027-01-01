@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "case_id": "aura-recipient-reply-v1",
+  "target_build": 104319,
+  "source": "Authored status application messages bind the applying entity. Replies are dispatched by the recipient VM through the room outbox.",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "pending",
+  "version": 1,
+  "on_apply": {"0x04A0000000F00281": 72},
+  "input": {
+    "return_topic": "0x0240000000F00281",
+    "effect": "0x04A0000000F00281"
+  },
+  "expected": {
+    "live_requests": 1,
+    "delay_frames": 1,
+    "retired_requests": 0
+  }
+}

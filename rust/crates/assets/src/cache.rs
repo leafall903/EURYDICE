@@ -166,11 +166,11 @@ pub fn ensure_pack_with_progress(
     let normalized = normalize_install_candidate(install).unwrap_or_else(|| install.to_path_buf());
     let install = normalized.as_path();
     let expected = stamp(install, locale)?;
-    let is_current = |dir: &Path| {
+    let is_current = |dir: &Path, expected: &str| {
         dir.join(MANIFEST).is_file()
             && fs::read_to_string(dir.join(STAMP)).is_ok_and(|found| found == expected)
     };
-    if is_current(pack) {
+    if is_current(pack, &expected) {
         return Ok(());
     }
     let (Some(parent), Some(name)) = (pack.parent(), pack.file_name()) else {
@@ -182,11 +182,14 @@ pub fn ensure_pack_with_progress(
     let name = name.to_string_lossy();
     fs::create_dir_all(parent)?;
     let _lock = LockGuard::acquire(parent.join(format!("{name}.lock")))?;
-    if is_current(pack) {
+    // The active installation can change while another process derives a pack.
+    let expected = stamp(install, locale)?;
+    if is_current(pack, &expected) {
         return Ok(());
     }
     let opened = Install::open(install, locale)?;
-    let (version, key) = read_build_identity(install)?;
+    let (version, key) = opened_build_identity(&opened)?;
+    let expected = format_stamp(&version, &key, locale, locale);
     if let Some(prev_state) = state::load(pack).filter(|s| {
         s.is_compatible(
             &version,
@@ -248,6 +251,7 @@ pub fn ensure_pack_auto_with_progress(
     let name = name.to_string_lossy();
     fs::create_dir_all(parent)?;
     let _lock = LockGuard::acquire(parent.join(format!("{name}.lock")))?;
+    let (version, key) = read_build_identity(install)?;
     if let Some((locale, speech_locale)) =
         matches_current_stamp(pack, &version, &key, preferred_locale)
     {
@@ -267,6 +271,7 @@ pub fn ensure_pack_auto_with_progress(
             Install::open_resolved(install, &text, &speech)?
         }
     };
+    let (version, key) = opened_build_identity(&opened)?;
     let expected = format_stamp(&version, &key, opened.locale(), opened.speech_locale());
     let updated_derivations = if let Some(prev_state) = state::load(pack).filter(|s| {
         s.is_compatible(
@@ -438,15 +443,22 @@ pub fn read_build_identity(install: &Path) -> Result<(String, String)> {
     let root = install_root(install);
     let info = BuildInfo::read(root)
         .map_err(|error| asset_error(format!("{}: {error}", root.display())))?;
+    build_identity(&info)
+}
+
+/// Stamp the same row that supplied the opened CASC storage, even if an
+/// installer has subsequently replaced the table on disk.
+pub fn opened_build_identity(install: &Install) -> Result<(String, String)> {
+    build_identity(install.game().storage().info())
+}
+
+fn build_identity(info: &BuildInfo) -> Result<(String, String)> {
     let key = info
         .get("BuildKey")
         .ok_or_else(|| asset_error(".build.info has no build key"))?;
-    let version = info.get("Version").unwrap_or_default();
-    if !version.ends_with(BUILD) {
-        return Err(asset_error(format!(
-            "the install is build {version}; ORPHEUS requires 1.74.0.0.{BUILD}"
-        )));
-    }
+    let version = info
+        .get("Version")
+        .ok_or_else(|| asset_error(".build.info has no version"))?;
     Ok((version.to_owned(), key.to_owned()))
 }
 
@@ -528,6 +540,98 @@ fn remove_folder(path: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
     use orpheus_casc::mini_install::MiniInstall;
+
+    #[test]
+    fn pack_identity_requires_retail_rows_and_the_complete_target_version() {
+        let contract: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../fixtures/behavior/retail-build-identity-v1.json"
+        ))
+        .unwrap();
+        assert_eq!(contract["schema_version"], 1);
+        assert_eq!(contract["case_id"], "retail-build-identity-v1");
+        let input = &contract["input"];
+        let expected = &contract["expected"];
+        let version = expected["version"].as_str().unwrap();
+        let key = expected["build_config"].as_str().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let retail = root.path().join("_retail_");
+        let info = root.path().join(".build.info");
+        let pack = root.path().join("pack");
+        fs::create_dir(&pack).unwrap();
+        fs::write(pack.join(MANIFEST), "{}").unwrap();
+        let wanted = format_stamp(version, key, "zhCN", "zhCN");
+        fs::write(pack.join(STAMP), &wanted).unwrap();
+
+        for table in ["mixed", "legacy", "bad_first", "trailing_column"] {
+            fs::write(&info, input[table].as_str().unwrap()).unwrap();
+            assert_eq!(stamp(&retail, "zhCN").unwrap(), wanted);
+            let status = ensure_pack_auto(&retail, Some("zhCN"), &pack).unwrap();
+            assert!(!status.rebuilt);
+            assert_eq!(status.locale, "zhCN");
+            assert!(is_pack_current(&retail, Some("zhCN"), &pack).unwrap());
+            assert!(!is_pack_current(&retail, Some("enUS"), &pack).unwrap());
+        }
+
+        let header = input["header"].as_str().unwrap();
+        for row in input["rejected_rows"].as_array().unwrap() {
+            let row = row.as_str().unwrap();
+            fs::write(&info, format!("{header}\n{row}\n")).unwrap();
+            let error = is_pack_current(&retail, None, &pack).unwrap_err();
+            assert!(
+                error.to_string().contains("no active retail build"),
+                "{row}"
+            );
+        }
+        let missing_key = input["missing_key"].as_str().unwrap();
+        fs::write(&info, format!("{header}\n{missing_key}\n")).unwrap();
+        let error = read_build_identity(&retail).unwrap_err();
+        assert!(error.to_string().contains("no build key"));
+
+        for other in input["rejected_versions"].as_array().unwrap() {
+            let other = other.as_str().unwrap();
+            fs::write(&info, format!("{header}\n1|{other}|{key}|pro\n")).unwrap();
+            // Even a stamp matching the foreign installation cannot admit it.
+            fs::write(pack.join(STAMP), format_stamp(other, key, "zhCN", "zhCN")).unwrap();
+            let error = ensure_pack_auto(&retail, Some("zhCN"), &pack).unwrap_err();
+            assert!(
+                error.to_string().contains(&format!("requires {version}")),
+                "{other}"
+            );
+            assert!(stamp(&retail, "zhCN").is_err());
+        }
+        for table in input["malformed_tables"].as_array().unwrap() {
+            let raw = table[0].as_str().unwrap();
+            fs::write(&info, raw).unwrap();
+            fs::write(pack.join(STAMP), &wanted).unwrap();
+            let error = ensure_pack_auto(&retail, None, &pack).unwrap_err();
+            assert!(
+                error.to_string().contains(table[1].as_str().unwrap()),
+                "{error}"
+            );
+            assert!(ensure_pack(&retail, "zhCN", &pack).is_err());
+            assert_eq!(fs::read_to_string(pack.join(STAMP)).unwrap(), wanted);
+            assert!(!root.path().join("pack.lock").exists());
+        }
+    }
+
+    #[test]
+    fn opened_pack_identity_follows_the_selected_storage_row() {
+        let root = tempfile::tempdir().unwrap();
+        MiniInstall::default().write(root.path());
+        let info = root.path().join(".build.info");
+        let initial = read_build_identity(root.path()).unwrap();
+        let table = fs::read_to_string(&info).unwrap();
+        let (header, row) = table.split_once('\n').unwrap();
+        let wrong = row.replace("1.74.0.0.104319", "2.0.0.0.104319");
+        let missing = row.replace(&initial.1, "");
+        fs::write(&info, format!("{header}\n{wrong}{missing}{row}")).unwrap();
+        let opened = Install::open(root.path(), "enUS").unwrap();
+        assert_eq!(opened_build_identity(&opened).unwrap(), initial);
+        fs::write(&info, format!("{header}\n{wrong}")).unwrap();
+        assert!(read_build_identity(root.path()).is_err());
+        assert!(Install::open(root.path(), "enUS").is_err());
+        assert_eq!(opened_build_identity(&opened).unwrap(), initial);
+    }
 
     #[test]
     fn stamp_includes_build_key_locale_and_code_hash() {

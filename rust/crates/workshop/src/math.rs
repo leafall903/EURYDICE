@@ -2,6 +2,32 @@
 
 use crate::{ast::WorkshopBinOp, vm::WorkshopValue};
 
+/// Workshop rounds a computed value at the call boundary. The VM stores it as f64.
+pub(crate) fn single(value: f64) -> f64 {
+    f64::from(value as f32)
+}
+
+pub(crate) fn modulo(value: f64, divisor: f64) -> f64 {
+    if divisor == 0.0 {
+        0.0
+    } else {
+        single(value % divisor)
+    }
+}
+
+pub(crate) fn power(base: f64, exponent: f64) -> f64 {
+    if base < 0.0 {
+        0.0
+    } else {
+        single(base.powf(exponent))
+    }
+}
+
+pub(crate) fn angle_difference(from: f64, to: f64) -> f64 {
+    let turn = (to - from).rem_euclid(360.0);
+    if turn >= 180.0 { turn - 360.0 } else { turn }
+}
+
 fn quotient(value: f64, divisor: f64) -> f64 {
     if divisor.abs() > 1e-12 {
         value / divisor

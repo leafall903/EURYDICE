@@ -146,6 +146,75 @@ fn view_query_ranks_visible_actors_and_rejects_unavailable_profiles() {
 }
 
 #[test]
+fn view_sight_uses_the_captured_fracture_state_across_break_and_reset() {
+    use crate::{
+        collision_scene::BreakableState,
+        game_combat::tests::{fixture_bots_at, practice_range_combat::breakable_panels},
+        scene_assets::MOVER_CATEGORY,
+    };
+
+    let fixture: Json = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/script-view-targets-v1.json"
+    ))
+    .unwrap();
+    let case = &fixture["room"]["breakable_sight"];
+    let panels = breakable_panels(serde_json::from_value(case["second_panel"].clone()).unwrap());
+    let position = serde_json::from_value(case["target"].clone()).unwrap();
+    let bots = fixture_bots_at([(1, [0.0; 3]), (1, position)]);
+    let (source, target) = (bots[0].entity, bots[1].entity);
+    let mut room = RoomSimulation::new(bots).unwrap();
+    room.enable_spatial_queries(false, panels.rays, RoomSpatialNeeds::Queries);
+    room.enable_spatial_actor_rays(Arc::new(MoverCatalog::with_entries([(
+        2,
+        MoverSettings::default(),
+    )])));
+    let placement = u32::try_from(panels.placement).unwrap();
+    let live = Arc::new(BreakableState::with_zones(&[(placement, (0, 1))].into()));
+    room.set_breakables(Arc::clone(&live));
+
+    let check = |frame: &RoomSpatialFrame, static_mask, name: &str| {
+        let sight = ViewSightProfile {
+            static_mask,
+            block_actor_flags: 0,
+            samples: serde_json::from_value(case["samples"].clone()).unwrap(),
+        };
+        let query = ViewTargetQuery {
+            source,
+            offset: serde_json::from_value(case["eye"].clone()).unwrap(),
+            eye_heading: Some(0.0),
+            eye_pitch: Some(0.0),
+            range: 23.0,
+            aperture: 34.0,
+            limit: 1,
+            profile: 1,
+            masks: [1, team_bit(1).unwrap(), 0],
+            ranking: &Json::Null,
+            sight: Some(&sight),
+        };
+        let visible = case["visible"][name].as_bool().unwrap();
+        let expected = if visible { vec![target] } else { Vec::new() };
+        assert_eq!(frame.view_targets(&query), Some(expected), "{name}");
+    };
+    let intact = room.capture_spatial_frame(100).unwrap().unwrap();
+    check(&intact, MOVER_CATEGORY, "intact");
+    check(&intact, 1, "other_mask");
+    assert!(live.mark_broken(panels.placement));
+    check(&intact, MOVER_CATEGORY, "same_frame_after_break");
+    let broken = room.capture_spatial_frame(101).unwrap().unwrap();
+    check(&broken, MOVER_CATEGORY, "next_frame_after_break");
+    room.reset_breakables();
+    check(&broken, MOVER_CATEGORY, "same_frame_after_reset");
+    let restored = room.capture_spatial_frame(102).unwrap().unwrap();
+    check(&restored, MOVER_CATEGORY, "next_frame_after_reset");
+
+    let unzoned = Arc::new(BreakableState::with_zones(&Default::default()));
+    room.set_breakables(Arc::clone(&unzoned));
+    assert!(!unzoned.mark_broken(panels.placement));
+    let permanent = room.capture_spatial_frame(103).unwrap().unwrap();
+    check(&permanent, MOVER_CATEGORY, "without_fracture_zone");
+}
+
+#[test]
 fn native_signed_health_ranking_selects_the_wounded_actor_and_keeps_component_penalty() {
     use crate::game_combat::script_requests::ActorHealthSnapshot;
     let fixture: Json = serde_json::from_str(include_str!(

@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "case_id": "projectile-proximity-landing-v1",
+  "target_build": 104319,
+  "source": {
+    "basis": "Synthetic persistent volley and a two-stage proximity listener. The native actor flies until terminal terrain contact. A dedicated landing listener can then transfer to one independently timed, damageable actor. Remote activation, termination scripts and rebound keep their native actor."
+  },
+  "evidence": "rust-synthetic",
+  "client_acceptance": "pending",
+  "input": {
+    "origin": [-0.75, 0.5, 0.25],
+    "direction": [-1.0, 0.0, 0.0],
+    "projectile": {
+      "m_projectileSpeed": 50.0,
+      "m_projectileEntity": {
+        "m_entityDef": {"$": "STU_8556841E", "m_entityDef": "0x040000000000617A"}
+      },
+      "m_55E8761C": {
+        "m_147777B3": {"$": "STUConfigVarBool", "m_value": true},
+        "m_5A05F629": true
+      }
+    },
+    "rebound": {
+      "$": "STU_3FE1A93B",
+      "m_D9EFD182": {"$": "STUConfigVarBool", "m_value": true},
+      "m_360294F0": {"$": "STUConfigVarInt", "m_value": 1},
+      "m_0D20DAFD": 0.5
+    }
+  },
+  "expected": {
+    "landed_creates": 1,
+    "health": 50.0,
+    "arm_ticks": 94,
+    "lifetime_ticks": 1125,
+    "wall_rebounds": 1
+  }
+}

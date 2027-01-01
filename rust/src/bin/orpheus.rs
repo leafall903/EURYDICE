@@ -25,11 +25,11 @@ use orpheus_assets::{
     cache::{
         BUILD, DERIVATIONS_KEY, DERIVATIONS_VERSION, check_derived_stamp_current, default_app_dir,
         default_runtime_dir, default_state_dir, discover_game_install,
-        ensure_pack_auto_with_progress, is_pack_current, save_game_path,
+        ensure_pack_auto_with_progress, is_pack_current, read_build_identity, save_game_path,
     },
     locate_client_program,
 };
-use orpheus_casc::{BuildInfo, install_root};
+use orpheus_casc::install_root;
 use orpheus_launcher::{
     LaunchOptions, MAX_174_FPS, MIN_174_FPS, detect_tank_locale, find_existing_relay_dll,
     launch_and_inject_client,
@@ -507,10 +507,6 @@ fn cmd_play(args: impl Iterator<Item = OsString>) -> io::Result<()> {
             PLAY_USAGE,
         )
     })?;
-    if let Err(err) = save_game_path(&game_install) {
-        orpheus_core::log_warn!("cli", "failed to save game path: {err}");
-    }
-
     let stages = StageProgress::stderr(4);
     stages.stage(1, "Checking / deriving 104319 runtime pack");
     resolve_runtime_pack(
@@ -519,6 +515,9 @@ fn cmd_play(args: impl Iterator<Item = OsString>) -> io::Result<()> {
         opts.locale.as_deref(),
         PLAY_USAGE,
     )?;
+    if let Err(err) = save_game_path(&game_install) {
+        orpheus_core::log_warn!("cli", "failed to save game path: {err}");
+    }
     if opts.config.data.as_os_str().is_empty() {
         opts.config.data = default_state_dir()
             .ok_or_else(|| usage_error("cannot determine default --data-dir", PLAY_USAGE))?;
@@ -681,25 +680,16 @@ fn cmd_doctor(mut args: impl Iterator<Item = OsString>) -> io::Result<bool> {
     match &game {
         Some(path) => {
             let root = install_root(path);
-            match BuildInfo::read(root) {
-                Ok(info) => {
-                    let version = info.get("Version").unwrap_or("unknown");
+            match read_build_identity(root) {
+                Ok((version, _)) => {
                     let exe = locate_client_program(root);
-                    if version.ends_with(BUILD) {
-                        println!(
-                            "[OK]   Overwatch install: {} (version {version}, exe_present={})",
-                            root.display(),
-                            exe.is_file()
-                        );
-                        if let Some(loc) = detect_tank_locale(root, locale.as_deref()) {
-                            println!("[OK]   Detected client locale: {loc}");
-                        }
-                    } else {
-                        println!(
-                            "[FAIL] Overwatch install {} is version {version}; requires 1.74.0.0.{BUILD}",
-                            root.display()
-                        );
-                        ok = false;
+                    println!(
+                        "[OK]   Overwatch install: {} (version {version}, exe_present={})",
+                        root.display(),
+                        exe.is_file()
+                    );
+                    if let Some(loc) = detect_tank_locale(root, locale.as_deref()) {
+                        println!("[OK]   Detected client locale: {loc}");
                     }
                 }
                 Err(error) => {

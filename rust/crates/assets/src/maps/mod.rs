@@ -115,6 +115,7 @@ struct DefCache {
     models: HashMap<u32, u32>,
     movers: HashSet<u32>,
     script_bindings: HashMap<u32, BTreeMap<u32, BTreeMap<u32, Json>>>,
+    direct_sources: HashMap<u32, direct_script_placements::Sources>,
     target_tags: HashMap<u32, Vec<u64>>,
 }
 
@@ -592,6 +593,19 @@ fn build_all(install: &Install) -> Result<BuiltMaps> {
         let entry = build_map_entry(header, parsed, &def_cache, &mode_ids, None, None)?;
         combined_maps.insert(key, Json::Object(entry));
     }
+    for (&map, header) in &active_headers {
+        let rows = direct_script_placements::derive(
+            &parsed_maps[&map],
+            &def_cache,
+            &header.modes,
+            &mode_ids,
+            &mut graph_roots,
+        )?;
+        let entry = combined_maps
+            .get_mut(&guid_hex(map))
+            .ok_or_else(|| asset_error("missing direct script map"))?;
+        entry["direct_script_placements_by_mode"] = rows;
+    }
     for (map, placements) in area_script_placements::derive(
         install,
         &active_headers,
@@ -926,13 +940,11 @@ fn build_def_cache(decoded: &HashMap<u64, Asset>) -> Result<DefCache> {
                 } else if comp.class == STU_MOVEMENT_COMPONENT {
                     cache.movers.insert(def_idx);
                 } else if comp.class == STU_STATESCRIPT_COMPONENT {
-                    if let Some(Value::Array(graphs)) = comp.get("m_B634821A") {
-                        for graph_val in graphs {
-                            if let Some((g_idx, vars)) = extract_room_binding(asset, graph_val) {
-                                scripts.insert(g_idx, vars);
-                            }
-                        }
-                    }
+                    cache.direct_sources.entry(def_idx).or_default().record(
+                        asset,
+                        comp,
+                        &mut scripts,
+                    );
                 }
             }
         }
@@ -948,30 +960,33 @@ fn build_def_cache(decoded: &HashMap<u64, Asset>) -> Result<DefCache> {
     Ok(cache)
 }
 
-fn read_placeables(data: &[u8]) -> Vec<(usize, u8)> {
+fn read_placeables(data: &[u8]) -> Result<Vec<(usize, u8)>> {
     if data.len() < 16 {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let count = u32_le(data, 0) as usize;
     let mut offset = u32_le(data, 8) as usize;
     let extra = u32_le(data, 12);
     if extra != 0 || offset == 0 {
-        return Vec::new();
+        return Ok(Vec::new());
+    }
+    if count > data.len() / 24 {
+        return Err(asset_error("invalid map placement count"));
     }
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
         if offset + 24 > data.len() {
-            return Vec::new();
+            return Err(asset_error("truncated map placement record"));
         }
         let kind = data[offset + 19];
         let length = u32_le(data, offset + 20) as usize;
         if length < 24 || offset + length > data.len() {
-            return Vec::new();
+            return Err(asset_error("invalid map placement record length"));
         }
         out.push((offset, kind));
         offset += length;
     }
-    out
+    Ok(out)
 }
 
 fn parse_map_chunks(light_data: &[u8], area_data: &[u8], entity_data: &[u8]) -> Result<ParsedMap> {
@@ -981,7 +996,7 @@ fn parse_map_chunks(light_data: &[u8], area_data: &[u8], entity_data: &[u8]) -> 
     let mut entities = Vec::new();
 
     for (selector, data) in [(9u16, light_data), (10u16, area_data), (11u16, entity_data)] {
-        for (offset, kind) in read_placeables(data) {
+        for (offset, kind) in read_placeables(data)? {
             if kind == LIGHT {
                 light_count += 1;
             } else if kind == AREA {
@@ -994,6 +1009,10 @@ fn parse_map_chunks(light_data: &[u8], area_data: &[u8], entity_data: &[u8]) -> 
                 continue;
             }
             let body = offset + 24;
+            let end = offset + u32_le(data, offset + 20) as usize;
+            if end < body + 112 {
+                return Err(asset_error("truncated ENTITY placement header"));
+            }
             let definition = u64_le(data, body);
             let identifier = u64_le(data, body + 8);
             let position = [
@@ -1017,6 +1036,9 @@ fn parse_map_chunks(light_data: &[u8], area_data: &[u8], entity_data: &[u8]) -> 
             uuid.copy_from_slice(&data[offset..offset + 16]);
 
             let comp_count = u32_le(data, body + 64) as usize;
+            if comp_count > (end - body - 112) / 8 {
+                return Err(asset_error("truncated ENTITY component table"));
+            }
             let mut rail_start = None;
             let mut capture_area = None;
             let mut rail_curve = None;
@@ -1409,6 +1431,20 @@ fn extract_room_binding(asset: &Asset, graph_val: &Value) -> Option<(u32, BTreeM
                     "$": class_name,
                     "m_identifier": guid_hex(override_obj.guid("m_identifier")),
                 })),
+                "STUConfigVarGameMessage" if override_obj.guid("m_resourceKey") == 0 => {
+                    let topic = override_obj.guid("m_gameMessage");
+                    Some(json!({
+                        "$": class_name,
+                        "m_gameMessage": (topic != 0).then(|| guid_hex(topic)),
+                    }))
+                }
+                "STUConfigVarAnimation" if override_obj.guid("m_resourceKey") == 0 => {
+                    let animation = override_obj.guid("m_animation");
+                    Some(json!({
+                        "$": class_name,
+                        "m_animation": (animation != 0).then(|| guid_hex(animation)),
+                    }))
+                }
                 "STUConfigVarEffect" if override_obj.guid("m_resourceKey") == 0 => Some(json!({
                     "$": class_name,
                     "m_effect": guid_hex(override_obj.guid("m_effect")),
@@ -1453,6 +1489,7 @@ fn extract_room_binding(asset: &Asset, graph_val: &Value) -> Option<(u32, BTreeM
 mod area_script_placements;
 mod builders;
 use builders::*;
+mod direct_script_placements;
 mod objectives;
 use objectives::*;
 mod placed_voice;

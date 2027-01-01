@@ -1115,14 +1115,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             if changed & mask == 0 {
                 continue;
             }
-            if let Some(variable) = script_expr::lvalue(field(&node.fields, name))
-                .expect("validated movement sample output")
-            {
-                self.write(
-                    source_key(key.instance, variable),
-                    Value::Bool(sample.flags & mask != 0),
-                )?;
-            }
+            self.write_movement_flag(key, node, name, sample.flags & mask != 0)?;
         }
         let was_airborne = previous & 1 != 0;
         let airborne = sample.flags & 1 != 0;
@@ -1163,6 +1156,21 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 Some(key),
                 depth + 1,
             )?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::script_init) fn write_movement_flag(
+        &mut self,
+        key: StateKey,
+        node: &Node,
+        name: &str,
+        active: bool,
+    ) -> Result<(), InitFault> {
+        if let Some(variable) = script_expr::lvalue(field(&node.fields, name))
+            .expect("validated movement sample output")
+        {
+            self.write(source_key(key.instance, variable), Value::Bool(active))?;
         }
         Ok(())
     }

@@ -22,6 +22,8 @@
   },
   "input": {
     "jump_button": 64,
+    "forward": 127,
+    "buttons_without_jump": [0, 1, 0],
     "wall_height": 1000,
     "start_height": 100,
     "frames": 320,
@@ -42,6 +44,7 @@
     ]
   },
   "expected": {
+    "drives_without_jump": 0,
     "consumed_budget_survives_jump_release": true,
     "consumed_budget_survives_wall_change_without_ground": true,
     "confirmed_ground_rearms": true,

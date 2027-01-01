@@ -10,7 +10,7 @@ use std::{
 use orpheus_lobby::{
     accounts::{Profile, account_id_for},
     lobby_leaderboard::leaderboard_page,
-    lobby_leaving::{match_disconnected, parse_leave_match_lobby, ranked_empty_roster},
+    lobby_leaving::parse_leave_match_lobby,
     lobby_login::Identity,
     lobby_presence::View,
     lobby_social::{
@@ -35,6 +35,7 @@ use orpheus_wire::jam_codec::{
 
 use super::{
     LobbyCtx,
+    queue_handlers::membership,
     router::Opcode,
     social::{
         broadcast_party_state, build_party_state_fields, build_player_record,
@@ -66,11 +67,20 @@ fn read_str_field(fields: &Fields, key: u32) -> Option<String> {
 
 #[recv(ReqLeavingGame)]
 fn handle_leaving_game(ctx: &mut LobbyCtx<'_, '_>, _m: &LobbyMessage) -> Result<(), io::Error> {
+    if ctx
+        .lobby
+        .social
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .request_leave(&ctx.lease.replaced, [0, 0], false)
+    {
+        return Ok(());
+    }
+    let old = ctx.lease.channel();
     if let Some(seat) = ctx.lease.seat.take() {
         if let Err(err) = ctx.lobby.game.release_seat(&seat.handoff) {
             orpheus_core::log_warn!("lobby", "failed to release seat: {err}");
         }
-        let old = ctx.lease.channel();
         ctx.lease.set_seat(None);
         ctx.session.send(&leave_chat_channel(old))?;
         ctx.session.send(&join_chat_channel(general_channel()))?;
@@ -81,56 +91,16 @@ fn handle_leaving_game(ctx: &mut LobbyCtx<'_, '_>, _m: &LobbyMessage) -> Result<
 /// Handle `52902` (`REQ_LEAVE_MATCH_LOBBY`) when the player has an active non-custom match lobby.
 /// Returns `Ok(true)` if handled as non-custom, `Ok(false)` if custom-room handler should process it.
 pub(super) fn handle_non_custom_leave_lobby(
-    ctx: &mut LobbyCtx<'_, '_>,
+    ctx: &LobbyCtx<'_, '_>,
     m: &LobbyMessage,
 ) -> Result<bool, io::Error> {
     let Some(req) = parse_leave_match_lobby(m) else {
         return Ok(false);
     };
-    let me_lo = ctx.login.identity.account_lo;
-    let targets: Vec<u32> = if req.as_group {
-        let social = ctx.lobby.social.lock().unwrap_or_else(|e| e.into_inner());
-        social
-            .state
-            .party_for(me_lo)
-            .map(|p| p.members.clone())
-            .unwrap_or_else(|| vec![me_lo])
-    } else {
-        vec![me_lo]
-    };
-
-    let mut cleared = Vec::new();
-    {
-        let mut social = ctx.lobby.social.lock().unwrap_or_else(|e| e.into_inner());
-        for lo in targets {
-            if let Some(info) = social.clear_non_custom_for_account(lo) {
-                cleared.push((lo, info));
-            }
-        }
-    }
-    if cleared.is_empty() {
-        return Ok(false);
-    }
-
-    if let Some(seat) = ctx.lease.seat.take() {
-        if let Err(err) = ctx.lobby.game.release_seat(&seat.handoff) {
-            orpheus_core::log_warn!("lobby", "failed to release seat: {err}");
-        }
-        ctx.lease.set_seat(None);
-    }
-
-    for (lo, info) in cleared {
-        let id = if lo == me_lo && req.match_lobby_id != [0, 0] {
-            req.match_lobby_id
-        } else {
-            info.match_lobby_id
-        };
-        let _ = push_to_peer(ctx.lobby, lo, match_disconnected(id));
-        if info.ranked {
-            let _ = push_to_peer(ctx.lobby, lo, ranked_empty_roster());
-        }
-    }
-    Ok(true)
+    // Each login releases its own active or pending seat on the next poll.
+    // A stale request for another match must never close this session's seat.
+    let mut hub = ctx.lobby.social.lock().unwrap_or_else(|e| e.into_inner());
+    Ok(hub.request_leave(&ctx.lease.replaced, req.match_lobby_id, req.as_group))
 }
 
 #[recv(ReqLeaderboard)]
@@ -656,10 +626,16 @@ fn handle_party_accept(
     may_invite: bool,
     now: u64,
 ) -> Result<(), io::Error> {
-    let (joined_pid, members) = {
+    let (joined_pid, members, previous, exits) = {
         let mut social = ctx.lobby.social.lock().unwrap_or_else(|e| e.into_inner());
-        social.state.ensure_solo_party(me_lo, may_invite);
-        let Some(pid) = social.state.accept_invite(me_lo, inviter_lo, now) else {
+        let previous = social.state.ensure_solo_party(me_lo, may_invite);
+        let Some(target) = social.state.member_party.get(&inviter_lo).copied() else {
+            return Ok(());
+        };
+        let (joined, exits) = membership::change(&mut social, [previous, target], |state| {
+            state.accept_invite(me_lo, inviter_lo, now)
+        });
+        let Some(pid) = joined else {
             return Ok(());
         };
         let members = social
@@ -668,8 +644,12 @@ fn handle_party_accept(
             .get(&pid)
             .map(|p| p.members.clone())
             .unwrap_or_default();
-        (pid, members)
+        (pid, members, previous, exits)
     };
+    membership::notify(ctx, exits)?;
+    if previous != joined_pid {
+        broadcast_party_state(ctx.lobby, previous, now);
+    }
     broadcast_party_state(ctx.lobby, joined_pid, now);
     let join_chat = join_chat_channel(party_channel(joined_pid));
     for m_lo in members {
@@ -685,17 +665,17 @@ fn handle_party_kick(
     may_invite: bool,
     now: u64,
 ) -> Result<(), io::Error> {
-    let result = {
+    let (result, exits) = {
         let mut social = ctx.lobby.social.lock().unwrap_or_else(|e| e.into_inner());
-        social.state.ensure_solo_party(me_lo, may_invite);
-        let res = social.state.kick_or_cancel(me_lo, target_lo);
-        if let Some((_, true)) = res {
-            let solo_pid = social.state.ensure_solo_party(target_lo, true);
-            (res, Some(solo_pid))
-        } else {
-            (res, None)
-        }
+        let pid = social.state.ensure_solo_party(me_lo, may_invite);
+        membership::change(&mut social, [pid], |state| {
+            let res = state.kick_or_cancel(me_lo, target_lo);
+            let solo =
+                matches!(res, Some((_, true))).then(|| state.ensure_solo_party(target_lo, true));
+            (res, solo)
+        })
     };
+    membership::notify(ctx, exits)?;
     if let (Some((pid, was_member)), solo_pid) = result {
         if was_member {
             let _ = push_to_peer(ctx.lobby, target_lo, leave_chat_channel(party_channel(pid)));
@@ -720,13 +700,16 @@ fn handle_party_leave(
     may_invite: bool,
     now: u64,
 ) -> Result<(), io::Error> {
-    let (old_pid, new_solo_pid) = {
+    let ((old_pid, new_solo_pid), exits) = {
         let mut social = ctx.lobby.social.lock().unwrap_or_else(|e| e.into_inner());
-        social.state.ensure_solo_party(me_lo, may_invite);
-        let old = social.state.leave_party(me_lo);
-        let solo = social.state.ensure_solo_party(me_lo, may_invite);
-        (old, solo)
+        let pid = social.state.ensure_solo_party(me_lo, may_invite);
+        membership::change(&mut social, [pid], |state| {
+            let old = state.leave_party(me_lo);
+            let solo = state.ensure_solo_party(me_lo, may_invite);
+            (old, solo)
+        })
     };
+    membership::notify(ctx, exits)?;
     if let Some(old) = old_pid {
         let _ = push_to_peer(ctx.lobby, me_lo, leave_chat_channel(party_channel(old)));
         broadcast_party_state(ctx.lobby, old, now);
@@ -742,20 +725,32 @@ fn handle_party_join_group(
     may_invite: bool,
     now: u64,
 ) -> Result<(), io::Error> {
-    let joined = {
+    let (joined, exits, previous) = {
         let mut social = ctx.lobby.social.lock().unwrap_or_else(|e| e.into_inner());
-        social.state.ensure_solo_party(me_lo, may_invite);
-        if let Some(pid) = social.state.party_for(target_lo).map(|p| p.party_id) {
-            let _ = social.state.invite_player(target_lo, me_lo, now);
-            social
-                .state
-                .accept_invite(me_lo, target_lo, now)
-                .map(|p| (p, pid))
-        } else {
-            None
-        }
+        let previous = social.state.ensure_solo_party(me_lo, may_invite);
+        let Some(target) = social.state.member_party.get(&target_lo).copied() else {
+            return Ok(());
+        };
+        let (joined, exits) = membership::change(&mut social, [previous, target], |state| {
+            // An unexpired invitation may already be pending.
+            let pending = state
+                .parties
+                .get(&target)?
+                .invites
+                .iter()
+                .any(|invite| invite.target_lo == me_lo && invite.expires_at > now);
+            if !pending {
+                state.invite_player(target_lo, me_lo, now)?;
+            }
+            state.accept_invite(me_lo, target_lo, now)
+        });
+        (joined, exits, previous)
     };
-    if let Some((pid, _)) = joined {
+    membership::notify(ctx, exits)?;
+    if let Some(pid) = joined {
+        if previous != pid {
+            broadcast_party_state(ctx.lobby, previous, now);
+        }
         broadcast_party_state(ctx.lobby, pid, now);
         let _ = push_to_peer(ctx.lobby, me_lo, join_chat_channel(party_channel(pid)));
     }
@@ -800,7 +795,7 @@ fn handle_party_accept_merge(
     let Some(asking_pid) = fields.get(&0x78).and_then(read_id16) else {
         return Ok(());
     };
-    let merged_members = {
+    let (merged_members, exits) = {
         let mut social = ctx.lobby.social.lock().unwrap_or_else(|e| e.into_inner());
         let my_pid = social.state.ensure_solo_party(me_lo, may_invite);
         let can_merge = social.state.parties.get(&my_pid).is_some_and(|p| {
@@ -810,29 +805,31 @@ fn handle_party_accept_merge(
                         <= orpheus_lobby::lobby_social::MAX_PARTY_SIZE
                 })
         });
-        if !can_merge {
+        if !can_merge || asking_pid == my_pid {
             return Ok(());
         }
-        let moved = social
-            .state
-            .parties
-            .remove(&asking_pid)
-            .map(|p| p.members)
-            .unwrap_or_default();
-        if let Some(target) = social.state.parties.get_mut(&my_pid) {
-            target.merge_invites.remove(&asking_pid);
-            for m in &moved {
-                target.members.push(*m);
+        membership::change(&mut social, [my_pid, asking_pid], |state| {
+            let moved = state
+                .parties
+                .remove(&asking_pid)
+                .map(|p| p.members)
+                .unwrap_or_default();
+            if let Some(target) = state.parties.get_mut(&my_pid) {
+                target.merge_invites.remove(&asking_pid);
+                for m in &moved {
+                    target.members.push(*m);
+                }
+                let members_snapshot = target.members.clone();
+                for m in &moved {
+                    state.member_party.insert(*m, my_pid);
+                }
+                Some((my_pid, members_snapshot))
+            } else {
+                None
             }
-            let members_snapshot = target.members.clone();
-            for m in &moved {
-                social.state.member_party.insert(*m, my_pid);
-            }
-            Some((my_pid, members_snapshot))
-        } else {
-            None
-        }
+        })
     };
+    membership::notify(ctx, exits)?;
     if let Some((pid, members)) = merged_members {
         broadcast_party_state(ctx.lobby, pid, now);
         let join_chat = join_chat_channel(party_channel(pid));

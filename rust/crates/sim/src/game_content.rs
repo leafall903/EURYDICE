@@ -222,6 +222,7 @@ pub(crate) struct HealthPackPlacement<'a> {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct PlacementScriptBinding {
     pub graph: u32,
+    #[serde(deserialize_with = "direct::variables")]
     pub variables: BTreeMap<u32, serde_json::Value>,
 }
 
@@ -481,15 +482,22 @@ impl MapCatalog {
             Ok(metadata) if !metadata.is_file() => Ok(Self::default()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(error) => Err(error),
-            Ok(_) => Self::from_json(&fs::read_to_string(path)?),
+            Ok(_) => Self::from_json(&fs::read_to_string(path)?)?.validate_direct_catalog(),
         }
     }
 
     pub fn from_json(text: &str) -> io::Result<Self> {
-        let raw: IndexMap<String, RawMap> = serde_json::from_str(text)
+        let direct::Entries(raw): direct::Entries<String, RawMap> = serde_json::from_str(text)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         let mut entries = IndexMap::with_capacity(raw.len());
         for (guid, raw) in raw {
+            let map = hex_guid(&guid)?;
+            if entries.contains_key(&map) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("duplicate map {guid}"),
+                ));
+            }
             let modes = raw
                 .modes
                 .iter()
@@ -580,9 +588,10 @@ impl MapCatalog {
                 })
                 .collect();
             entries.insert(
-                hex_guid(&guid)?,
+                map,
                 MapEntry {
                     name: raw.name,
+                    queue_enabled: raw.state.as_deref() == Some("Enabled"),
                     modes,
                     placeables: raw.placeables,
                     placeables_by_mode,
@@ -591,6 +600,7 @@ impl MapCatalog {
                     scene_collision_by_mode,
                     spawn_room_script_placements_by_mode,
                     area_script_placements_by_mode,
+                    direct: direct::parse(map, raw.direct_script_placements_by_mode)?,
                     voice_script_placements_by_mode,
                     route_gate_notification_placements_by_mode,
                     mirrored: raw.mirrored,
@@ -621,6 +631,13 @@ impl MapCatalog {
             );
         }
         Ok(Self { entries })
+    }
+
+    /// Only matchmaking checks availability, after resolving any seasonal map swap.
+    pub fn queue_enabled(&self, map: orpheus_core::MapGuid, mode: orpheus_core::ModeGuid) -> bool {
+        self.entries
+            .get(&map.raw())
+            .is_some_and(|entry| entry.queue_enabled && entry.modes.contains(&mode.raw()))
     }
 
     /// Catalog order is stable among entries with the same display name.
@@ -973,6 +990,7 @@ impl MapCatalog {
 #[derive(Debug)]
 struct MapEntry {
     name: Option<String>,
+    queue_enabled: bool,
     modes: Vec<u64>,
     placeables: Vec<u32>,
     placeables_by_mode: HashMap<u64, Vec<u32>>,
@@ -981,6 +999,7 @@ struct MapEntry {
     scene_collision_by_mode: HashMap<u64, Vec<SceneCollision>>,
     spawn_room_script_placements_by_mode: HashMap<u64, Vec<AreaScriptPlacement>>,
     area_script_placements_by_mode: HashMap<u64, Vec<AreaScriptPlacement>>,
+    direct: Option<direct::ByMode>,
     voice_script_placements_by_mode: HashMap<u64, Vec<VoiceScriptPlacement>>,
     route_gate_notification_placements_by_mode: HashMap<u64, Vec<RouteGateNotificationPlacement>>,
     mirrored: Vec<u32>,
@@ -1302,6 +1321,7 @@ struct RawRailNode {
 #[derive(Deserialize)]
 struct RawMap {
     name: Option<String>,
+    state: Option<String>,
     #[serde(default)]
     modes: Vec<String>,
     #[serde(default)]
@@ -1322,6 +1342,7 @@ struct RawMap {
     spawn_room_script_placements_by_mode: HashMap<String, Vec<AreaScriptPlacement>>,
     #[serde(default)]
     area_script_placements_by_mode: HashMap<String, Vec<AreaScriptPlacement>>,
+    direct_script_placements_by_mode: Option<direct::Raw>,
     #[serde(default)]
     voice_script_placements_by_mode: HashMap<String, Vec<VoiceScriptPlacement>>,
     #[serde(default)]
@@ -1465,6 +1486,7 @@ fn hex_guid(text: &str) -> io::Result<u64> {
     })
 }
 
+mod direct;
 mod skirmish;
 #[cfg(test)]
 mod tests;

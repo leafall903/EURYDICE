@@ -633,20 +633,32 @@ fn noncandidate_projectile_ownership_uses_authored_component72() {
 
 #[test]
 fn persistent_projectile_owner_captures_primary_possessor_without_replacing_credit() {
+    use crate::room_script_world::components::AuthoredPetOwner;
+    use crate::script_expr::EntityRelation;
+    use crate::script_init::WorldEntities;
+
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../../../fixtures/behavior/persistent-projectile-owner-v1.json"
     ))
     .unwrap();
+    let output = u32::try_from(fixture["startup_owner_variable"].as_u64().unwrap()).unwrap();
     let graphs = Arc::new(GraphStore::from_json(fixture["bundle"].to_string().as_bytes()).unwrap());
     for case in fixture["cases"].as_array().unwrap() {
         let bots = crate::game_combat::tests::fixture_bots();
         let known_creator = bots[0].entity;
-        let creator = if case["known_creator"] == true {
+        let controller = u32::try_from(
+            case["sampled_controller"]
+                .as_u64()
+                .unwrap_or_else(|| fixture["controller"].as_u64().unwrap()),
+        )
+        .unwrap();
+        let creator = if case["creator_is_controller"] == true {
+            controller
+        } else if case["known_creator"] == true {
             known_creator
         } else {
             0xa000_ffff
         };
-        let controller = fixture["controller"].as_u64().unwrap() as u32;
         let mut room = RoomSimulation::new(bots).unwrap();
         room.set_script_graphs(Arc::clone(&graphs), 1);
         room.enable_spatial_queries(
@@ -654,6 +666,12 @@ fn persistent_projectile_owner_captures_primary_possessor_without_replacing_cred
             Arc::new(crate::game_combat::tests::fixture_ground()),
             crate::game_combat::RoomSpatialNeeds::Queries,
         );
+        let expected = match case["owner"].as_str().unwrap() {
+            "controller" => Some(controller),
+            "zero" => Some(0),
+            "absent" => None,
+            other => panic!("unknown owner case {other}"),
+        };
         let mut frame = room.capture_spatial_frame(10).unwrap().unwrap();
         if case["controller"] == true {
             let sampled = Arc::make_mut(&mut frame);
@@ -663,14 +681,15 @@ fn persistent_projectile_owner_captures_primary_possessor_without_replacing_cred
                 .unwrap()
                 .controller = Some(controller);
             sampled.player_wires.insert(controller, known_creator);
+            assert_eq!(sampled.primary_possessor(0), Some(0));
+            if case["creator_is_controller"] == true {
+                assert_eq!(sampled.primary_possessor(controller), expected);
+                sampled.player_wires.remove(&controller);
+                assert_eq!(sampled.primary_possessor(controller), expected);
+                sampled.player_wires.insert(controller, known_creator);
+            }
         }
         room.spatial_mut().spatial_frame = Some((10, frame));
-        let expected = match case["owner"].as_str().unwrap() {
-            "controller" => Some(controller),
-            "zero" => Some(0),
-            "absent" => None,
-            other => panic!("unknown owner case {other}"),
-        };
         let definition =
             orpheus_runtime::format::parse_guid(case["definition"].as_str().unwrap()).unwrap();
         room.spawn_impact_deployable(
@@ -696,9 +715,31 @@ fn persistent_projectile_owner_captures_primary_possessor_without_replacing_cred
             "damage credit keeps the physical creator"
         );
         assert_eq!(dep.pet_owner, expected, "{}", case["name"]);
+        let subject = dep.ecs_entity;
+        assert_eq!(
+            room.world.get::<AuthoredPetOwner>(subject).map(|p| p.0),
+            expected
+        );
+        let startup = dep.component.as_ref().unwrap().snapshot().unwrap();
+        assert!(startup.diagnostics.is_empty(), "{:?}", startup.diagnostics);
+        let captured = Value::Entity(expected.unwrap_or(0));
+        assert_eq!(
+            startup.variables.get(&output),
+            Some(&captured),
+            "{}",
+            case["name"]
+        );
+        let created = room.take_created();
+        assert_eq!(created.len(), 1);
+        assert_eq!(created[0].entity, wire);
+        let Some(Operation::Create(first)) = &created[0].operation else {
+            panic!("missing initial impact create");
+        };
+        assert_eq!(owner(first), expected);
         let published = room.capture_spatial_frame(11).unwrap().unwrap();
         assert_eq!(published.actor_owner(wire), expected);
         assert_eq!(published.actor_creator(wire), Some(creator));
+        assert_eq!(published.actor_variable(wire, output), Some(captured));
         let read_owner = |update: EntityUpdate| {
             let Some(Operation::Create(create)) = update.operation else {
                 panic!("Create");
@@ -723,6 +764,21 @@ fn persistent_projectile_owner_captures_primary_possessor_without_replacing_cred
         room.transfer_owner_pets_and_deployables(creator, creator + 0x1000);
         let dep = room.deployable(wire).unwrap();
         assert_eq!((dep.owner, dep.pet_owner), (creator + 0x1000, expected));
+        let mut host = crate::room_script_world::RoomScriptWorld::new(&mut room.world, subject);
+        let site = Site {
+            entity: wire,
+            instance: 1,
+            graph: 1,
+            node: Some(3),
+        };
+        assert_eq!(
+            host.related_entity(site, EntityRelation::OwningController, wire),
+            Some(expected.unwrap_or(0))
+        );
+        assert_eq!(
+            host.related_entity(site, EntityRelation::CreatorBody, wire),
+            Some(creator + 0x1000)
+        );
         assert_eq!(
             read_owner(
                 room.initial_deployable_creates()
@@ -732,5 +788,254 @@ fn persistent_projectile_owner_captures_primary_possessor_without_replacing_cred
             expected_fields,
             "a late observer uses the captured raw owner after creator-body replacement"
         );
+        room.retire_deployable(wire);
+        assert!(room.world.get_entity(subject).is_err());
+        assert!(
+            !room
+                .initial_deployable_creates()
+                .any(|update| update.entity == wire)
+        );
     }
+}
+
+#[test]
+fn landed_actors_keep_distinct_controllers_after_creator_retirement_and_wire_reuse() {
+    use crate::{
+        contact_world::ContactWorld,
+        game_replication::BodyId,
+        mover::Mover,
+        mover_settings::MoverSettings,
+        room_script_world::{RoomScriptWorld, components::AuthoredPetOwner},
+        script_expr::EntityRelation,
+        script_init::WorldEntities,
+    };
+
+    let fixture: Json = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/persistent-projectile-owner-v1.json"
+    ))
+    .unwrap();
+    let number = |name: &str| u32::try_from(fixture[name].as_u64().unwrap()).unwrap();
+    let first = number("controller");
+    let second = number("other_controller");
+    let replacement = number("replacement_controller");
+    let output = number("startup_owner_variable");
+    let definition = asset_guid(&fixture["cases"][0]["definition"]).unwrap();
+    let graphs = GraphStore::from_json(&serde_json::to_vec(&fixture["bundle"]).unwrap()).unwrap();
+    let mut room = RoomSimulation::new(Vec::new()).unwrap();
+    room.set_script_graphs(Arc::new(graphs), 1);
+    room.enable_spatial_queries(
+        false,
+        Arc::new(crate::game_combat::tests::fixture_ground()),
+        crate::game_combat::RoomSpatialNeeds::Queries,
+    );
+    let add_creator = |room: &mut RoomSimulation, id, controller, slot| {
+        let mover = Mover::new(
+            MoverSettings::default(),
+            Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+            [f64::from(slot), 0.0, 0.0],
+            0,
+            0x18,
+        )
+        .unwrap();
+        room.spawn_player_body(PlayerBodyState::new(
+            id, controller, slot, 0, 1, mover, None, 10, None,
+        ))
+        .unwrap();
+    };
+    let a = BodyId {
+        entity: first | 1,
+        generation: 1,
+    };
+    let b = BodyId {
+        entity: second | 1,
+        generation: 1,
+    };
+    add_creator(&mut room, a, first, 0);
+    add_creator(&mut room, b, second, 1);
+    room.prepare_spatial_frame(10).unwrap();
+    let land = |room: &mut RoomSimulation, creator, controller, tick| {
+        room.spawn_impact_deployable(
+            creator,
+            0,
+            ImpactSpawn {
+                definition,
+                on_spawn_graph: None,
+            },
+            [0.0; 3],
+            0,
+            tick,
+        );
+        let creates = room.take_created();
+        assert_eq!(creates.len(), 1);
+        let Some(Operation::Create(create)) = &creates[0].operation else {
+            panic!("missing impact create");
+        };
+        assert_eq!(owner(create), Some(controller));
+        let wire = creates[0].entity;
+        let dep = room.deployable(wire).unwrap();
+        let snap = dep.component.as_ref().unwrap().snapshot().unwrap();
+        assert!(snap.diagnostics.is_empty(), "{:?}", snap.diagnostics);
+        assert_eq!(
+            snap.variables.get(&output),
+            Some(&Value::Entity(controller))
+        );
+        (wire, dep.ecs_entity)
+    };
+    let check = |room: &mut RoomSimulation, (wire, subject), creator, controller| {
+        let dep = room.deployable(wire).unwrap();
+        assert_eq!(
+            (dep.ecs_entity, dep.owner, dep.pet_owner),
+            (subject, creator, Some(controller))
+        );
+        assert_eq!(
+            room.world.get::<AuthoredPetOwner>(subject).unwrap().0,
+            controller
+        );
+        let frame = room.spatial_frame().unwrap();
+        assert_eq!(frame.actor_creator(wire), Some(creator));
+        assert_eq!(frame.actor_owner(wire), Some(controller));
+        assert_eq!(
+            frame.actor_variable(wire, output),
+            Some(Value::Entity(controller))
+        );
+        let site = Site {
+            entity: wire,
+            instance: 1,
+            graph: 1,
+            node: Some(3),
+        };
+        let mut host = RoomScriptWorld::new(&mut room.world, subject);
+        assert_eq!(
+            host.related_entity(site, EntityRelation::OwningController, wire),
+            Some(controller)
+        );
+        assert_eq!(
+            host.related_entity(site, EntityRelation::CreatorBody, wire),
+            Some(creator)
+        );
+        let late = room
+            .initial_deployable_creates()
+            .find(|update| update.entity == wire)
+            .unwrap();
+        let Some(Operation::Create(create)) = late.operation else {
+            panic!("missing late create")
+        };
+        assert_eq!(owner(&create), Some(controller));
+    };
+    let left = land(&mut room, a.entity, first, 10);
+    let right = land(&mut room, b.entity, second, 10);
+    assert_ne!(left.0, right.0);
+    room.advance_deployables(11);
+    room.prepare_spatial_frame(11).unwrap();
+    let original = room.spatial_frame().unwrap();
+    check(&mut room, left, a.entity, first);
+    check(&mut room, right, b.entity, second);
+
+    // Both actors now credit the same physical body. The earlier capture
+    // must not follow that body's current controller or the recycled wire.
+    room.transfer_owner_pets_and_deployables(a.entity, b.entity);
+    assert!(room.retire_player_body(a));
+    room.prepare_spatial_frame(12).unwrap();
+    assert!(room.spatial_frame().unwrap().is_retired(a.entity));
+    check(&mut room, left, b.entity, first);
+    check(&mut room, right, b.entity, second);
+    let reused = BodyId { generation: 2, ..a };
+    add_creator(&mut room, reused, replacement, 0);
+    room.prepare_spatial_frame(13).unwrap();
+    let fresh = land(&mut room, reused.entity, replacement, 13);
+    room.prepare_spatial_frame(14).unwrap();
+    check(&mut room, left, b.entity, first);
+    check(&mut room, right, b.entity, second);
+    check(&mut room, fresh, reused.entity, replacement);
+    assert_eq!(original.actor_creator(left.0), Some(a.entity));
+    assert_eq!(original.actor_owner(left.0), Some(first));
+    assert!(room.retire_player_body(b));
+    room.prepare_spatial_frame(15).unwrap();
+    for (wire, subject) in [left, right] {
+        assert!(room.world.get_entity(subject).is_err());
+        assert!(room.deployable(wire).is_none());
+        assert!(
+            !room
+                .initial_deployable_creates()
+                .any(|update| update.entity == wire)
+        );
+    }
+    check(&mut room, fresh, reused.entity, replacement);
+}
+
+#[test]
+fn rejected_impact_startup_does_not_publish_or_retain_a_controller() {
+    use crate::room_script_world::components::AuthoredPetOwner;
+    use serde_json::json;
+
+    let fixture: Json = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/persistent-projectile-owner-v1.json"
+    ))
+    .unwrap();
+    let mut broken = fixture["bundle"].clone();
+    // Fail after the entry has read its owner. A routing loop reaches the
+    // VM's plug-depth limit without depending on an unsupported node class.
+    let graph = &mut broken["graphs"][0];
+    graph["nodes"][3]["fields"]["m_outPlug"] = json!({
+        "$":"STUStatescriptOutputPlug","links":[[4,"m_beginPlug"]]
+    });
+    graph["containers"]["4"] = json!({
+        "class":"STUStatescriptSubGraph","links":[[4,"m_beginPlug"]]
+    });
+    let bots = crate::game_combat::tests::fixture_bots();
+    let creator = bots[0].entity;
+    let other = bots[1].entity;
+    let mut room = RoomSimulation::new(bots).unwrap();
+    room.enable_spatial_queries(
+        false,
+        Arc::new(crate::game_combat::tests::fixture_ground()),
+        crate::game_combat::RoomSpatialNeeds::Queries,
+    );
+    let mut frame = room.capture_spatial_frame(10).unwrap().unwrap();
+    let controller = u32::try_from(fixture["controller"].as_u64().unwrap()).unwrap();
+    let sampled = Arc::make_mut(&mut frame);
+    sampled.script_targets.get_mut(&creator).unwrap().controller = Some(controller);
+    sampled.player_wires.insert(controller, creator);
+    room.spatial_mut().spatial_frame = Some((10, frame));
+    let definition = asset_guid(&fixture["cases"][0]["definition"]).unwrap();
+    let spawn = |room: &mut RoomSimulation, bundle: &Json, body| {
+        let graphs = GraphStore::from_json(&serde_json::to_vec(bundle).unwrap()).unwrap();
+        room.set_script_graphs(Arc::new(graphs), 1);
+        room.spawn_impact_deployable(
+            body,
+            0,
+            ImpactSpawn {
+                definition,
+                on_spawn_graph: None,
+            },
+            [0.; 3],
+            0,
+            10,
+        );
+    };
+    spawn(&mut room, &broken, creator);
+    assert!(
+        room.services()
+            .runtime_diagnostics
+            .iter()
+            .any(|msg| msg.contains("impact actor") && msg.contains("depth"))
+    );
+    assert!(room.take_created().is_empty());
+    assert_eq!(room.active_room_deployables(), 0);
+    let mut owners = room.world.query::<&AuthoredPetOwner>();
+    assert_eq!(owners.iter(&room.world).count(), 0);
+    spawn(&mut room, &fixture["bundle"], other);
+    let updates = room.take_created();
+    assert_eq!(updates.len(), 1);
+    let Some(Operation::Create(create)) = &updates[0].operation else {
+        panic!("missing retry create");
+    };
+    assert_eq!(owner(create), Some(0));
+    assert_eq!(
+        owners
+            .iter(&room.world)
+            .map(|owner| owner.0)
+            .collect::<Vec<_>>(),
+        [0]
+    );
 }

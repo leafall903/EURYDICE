@@ -713,14 +713,8 @@ pub(super) fn is_named_shield_decay(node: &Node, state: u16) -> bool {
         })
 }
 
-pub(super) fn is_self_shield_recharge(node: &Node, state: u16) -> bool {
-    let fields = &node.fields;
-    let effect = field(fields, "m_modifyHealth");
-    let interval = field(fields, crate::schema::fields::SHAPE_FIELD_95F1FB0B);
-    let amount = field(effect, "m_amount");
-    let off =
-        |value: &Json| matches!(value, Json::Null | Json::Bool(false)) || value.as_u64() == Some(0);
-    let supported_rate = match field(amount, "$").as_str() {
+fn supported_health_rate(amount: &Json) -> bool {
+    match field(amount, "$").as_str() {
         Some(class @ ("STUConfigVarInt" | "STUConfigVarFloat")) => {
             script_expr::native_shape(amount, class, Some("m_value"))
                 && field(amount, "m_value").is_number()
@@ -736,7 +730,42 @@ pub(super) fn is_self_shield_recharge(node: &Node, state: u16) -> bool {
                 && field(amount, "m_expression").is_object()
         }
         _ => false,
-    };
+    }
+}
+
+/// A dual-sided continuous heal whose target, instigator and source are all
+/// the executing body. A recipient script with an external source has its
+/// own admission and must never acquire self credit through this shape.
+pub(in crate::script_init) fn direct_self_heal(node: &Node) -> bool {
+    use crate::schema::{classes, fields};
+    let effect = field(&node.fields, "m_modifyHealth");
+    let period = field(&node.fields, fields::SHAPE_FIELD_95F1FB0B);
+    let owner = |operand| script_expr::native_shape(operand, classes::TARGET_ARRAY_FILTER, None);
+    node.is_networked()
+        && owner(field(&node.fields, fields::PROXIMITY_PARAM_C))
+        && field(&node.fields, fields::CART_TRACKING_PARAM_A).as_u64() == Some(1)
+        && field(&node.fields, fields::GRAPH_FIELD_DD792FF0).as_u64() == Some(3)
+        && field(&node.fields, fields::SPATIAL_QUERY_RADIUS).as_u64() == Some(0)
+        && script_expr::native_shape(period, "STUConfigVarInt", Some("m_value"))
+        && field(period, "m_value")
+            .as_i64()
+            .is_some_and(|value| value > 0)
+        && field(effect, "$").as_str() == Some("STUStatescriptModifyHealth")
+        && field(effect, fields::MODIFY_HEALTH_TYPE).as_u64() == Some(0)
+        && owner(field(effect, "m_instigator"))
+        && owner(field(effect, fields::SHAPE_FIELD_724CBA57))
+        && asset_guid(field(field(effect, "m_loadout"), "m_loadout")).is_some()
+        && supported_health_rate(field(effect, "m_amount"))
+}
+
+pub(super) fn is_self_shield_recharge(node: &Node, state: u16) -> bool {
+    let fields = &node.fields;
+    let effect = field(fields, "m_modifyHealth");
+    let interval = field(fields, crate::schema::fields::SHAPE_FIELD_95F1FB0B);
+    let amount = field(effect, "m_amount");
+    let off =
+        |value: &Json| matches!(value, Json::Null | Json::Bool(false)) || value.as_u64() == Some(0);
+    let supported_rate = supported_health_rate(amount);
 
     node.server_only
         && !node.client_only

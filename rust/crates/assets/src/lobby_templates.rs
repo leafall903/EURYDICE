@@ -23,7 +23,7 @@ const ARCADE: &str = "00A8654E";
 const CONFIG: &str = "1732EBF2";
 const LOBBY: &str = "1A9879A4";
 const CUSTOM_GAMES: &str = "21286B49";
-const RANKED: &str = "2372A2E8";
+pub(super) const RANKED: &str = "2372A2E8";
 const HERO_CATALOG: &str = "70E5A247";
 const PROGRESSION: &str = "779A8581";
 const MODE_RULES: &str = "B9DCA497";
@@ -310,7 +310,9 @@ fn load_or_derive(
     fallback: fn(&Install, &Path) -> Result<Vec<Output>>,
 ) -> Result<JsonValue> {
     let path = out.join(relative);
-    if path.is_file() {
+    // An empty output directory requests a fresh in-memory derivation.
+    // Joining it alone would pick up an unrelated pack in the working directory.
+    if !out.as_os_str().is_empty() && path.is_file() {
         let text = fs::read_to_string(&path)?;
         let clean = text.strip_prefix('\u{feff}').unwrap_or(&text);
         return serde_json::from_str(clean).map_err(|e| asset_error(format!("{relative}: {e}")));
@@ -1350,6 +1352,24 @@ fn build_progression(schemas: &JsonValue, extracted_general: &JsonValue) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn in_memory_templates_ignore_files_visible_from_empty_output() {
+        let dir = tempfile::tempdir().unwrap();
+        orpheus_casc::mini_install::MiniInstall::default().write(dir.path());
+        let install = Install::open(dir.path(), "enUS").unwrap();
+        let path = dir.path().join("input.json");
+        fs::write(&path, "42").unwrap();
+        let fallback = |_: &Install, _: &Path| Err(asset_error("fresh input required"));
+        assert_eq!(
+            load_or_derive(&install, dir.path(), "input.json", fallback).unwrap(),
+            json!(42)
+        );
+        // Use an absolute test path so no process-wide chdir is needed.
+        let err = load_or_derive(&install, Path::new(""), path.to_str().unwrap(), fallback)
+            .expect_err("fresh input must be requested");
+        assert!(err.to_string().contains("fresh input required"), "{err}");
+    }
 
     #[test]
     fn ranked_state_builds_from_arbitrary_derived_season_specs() {

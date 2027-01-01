@@ -87,6 +87,7 @@ fn run() -> Result<(), String> {
     if aux_wheel.is_none() && aux_models.is_none() && aux_map_roots.is_none() {
         if let Some(ref names) = only {
             if names.len() == 1 && names[0] == "client" {
+                cache::read_build_identity(&install).map_err(|error| error.to_string())?;
                 let program = locate_client_program(&install);
                 let outputs =
                     client::derive_from_program(&program).map_err(|error| error.to_string())?;
@@ -109,7 +110,7 @@ fn run() -> Result<(), String> {
         }
         None if aux_wheel.is_none() && aux_models.is_none() && aux_map_roots.is_none() => {
             let (version, build_config) =
-                cache::read_build_identity(&install).map_err(|error| error.to_string())?;
+                cache::opened_build_identity(&opened).map_err(|error| error.to_string())?;
             let prev_state = if full {
                 None
             } else {

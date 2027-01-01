@@ -1,0 +1,21 @@
+{
+  "source": "Prepared encounter selection, authored breach and mode delivery.",
+  "schema_version": 1,
+  "case_id": "encounter-gate-defeat-v1",
+  "target_build": 104319,
+  "evidence": "synthetic input for a prepared encounter and its reliable mode stream",
+  "input": {
+    "standard_card": 60,
+    "endless_card": 67,
+    "stationary_defender": [87.013671875, 12.65625, -64.34765625],
+    "maximum_frames": 20000,
+    "late_join_frames": 2
+  },
+  "expected": {
+    "winning_team": 1,
+    "outcomes_per_viewer": 1,
+    "delivery_order": ["outcome", "summary", "post_match"]
+  },
+  "limits": "The defender is an external target. No fabricated gate damage or result message. The two viewers sample the existing VM clock independently. This does not establish retail HUD timing.",
+  "client_acceptance": "pending"
+}

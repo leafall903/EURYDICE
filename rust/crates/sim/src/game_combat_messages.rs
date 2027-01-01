@@ -17,6 +17,17 @@ pub fn damage_taken_parameters(
     source: u32,
     tags: &crate::script_init::HitTags,
 ) -> crate::script_wire::Variables {
+    let mut parameters = damage_taken_facts(dealt, source, tags);
+    parameters.insert(0x65, crate::script_wire::Value::Vector(direction));
+    parameters
+}
+
+/// Common inputs for damage listeners, including props with no body-facing vector.
+pub(crate) fn damage_taken_facts(
+    dealt: f64,
+    source: u32,
+    tags: &crate::script_init::HitTags,
+) -> crate::script_wire::Variables {
     use crate::script_wire::{Value, Variables};
     Variables::from([
         (0x12, Value::Entity(source)),
@@ -25,7 +36,6 @@ pub fn damage_taken_parameters(
             0x3d,
             Value::Array(tags.as_slice().iter().copied().map(Value::Asset).collect()),
         ),
-        (0x65, Value::Vector(direction)),
     ])
 }
 

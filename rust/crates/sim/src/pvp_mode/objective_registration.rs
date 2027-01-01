@@ -40,6 +40,7 @@ pub(super) use self::{
 use super::{
     MatchPhase, PvpObjectiveRuntime,
     cart_progress::{CartPublications, CartPublisher},
+    presentation::overtime::Bindings as OvertimeBindings,
 };
 use crate::{
     game_combat::{RoomScriptRequest, RoomSimulation},
@@ -130,6 +131,7 @@ impl ObjectiveInput {
 }
 
 pub(crate) struct TimedObjectives {
+    pub(super) overtime: Arc<OvertimeBindings>,
     pub(crate) goals: Vec<Value>,
     pub(crate) current: Value,
     pub(crate) section: Value,
@@ -160,6 +162,7 @@ impl TimedObjectives {
 }
 
 struct ObjectiveStates {
+    overtime: Arc<OvertimeBindings>,
     spawn_candidates: Option<RespawnCandidates>,
     body_phase: Option<BodyPhase>,
     selector: u16,
@@ -469,6 +472,7 @@ pub(crate) fn mount(
         body_phase.as_ref().map(BodyPhase::active_root),
     )?;
     let states = ObjectiveStates {
+        overtime: Arc::default(),
         spawn_candidates: RespawnCandidates::bind(graph, graphs, &mut nodes)?,
         body_phase,
         selector: state_number(selector)?,
@@ -861,6 +865,7 @@ impl ObjectiveStates {
             (input.score(), None)
         };
         Ok(TimedObjectives {
+            overtime: Arc::clone(&self.overtime),
             spawn_candidates: self
                 .spawn_candidates
                 .as_ref()

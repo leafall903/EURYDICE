@@ -44,6 +44,7 @@ pub(crate) fn is_known_value_call(lower: &str) -> bool {
             | "subtract"
             | "multiply"
             | "divide"
+            | "modulo"
             | "random real"
             | "random integer"
             | "random value in array"
@@ -53,8 +54,18 @@ pub(crate) fn is_known_value_call(lower: &str) -> bool {
             | "eye position"
             | "facing direction of"
             | "direction towards"
+            | "vector towards"
+            | "direction from angles"
+            | "horizontal angle from direction"
+            | "vertical angle from direction"
+            | "horizontal facing angle of"
+            | "vertical facing angle of"
+            | "horizontal angle towards"
+            | "vertical angle towards"
             | "velocity of"
             | "speed of"
+            | "speed of in direction"
+            | "horizontal speed of"
             | "vertical speed of"
             | "altitude of"
             | "health"
@@ -87,6 +98,8 @@ pub(crate) fn is_known_value_call(lower: &str) -> bool {
             | "farthest player from"
             | "player closest to reticle"
             | "distance between"
+            | "magnitude of"
+            | "angle between vectors"
             | "dot product"
             | "cross product"
             | "normalize"
@@ -95,6 +108,15 @@ pub(crate) fn is_known_value_call(lower: &str) -> bool {
             | "cosine from degrees"
             | "sine from radians"
             | "cosine from radians"
+            | "tangent from degrees"
+            | "tangent from radians"
+            | "arcsine in degrees"
+            | "arcsine in radians"
+            | "arccosine in degrees"
+            | "arccosine in radians"
+            | "arctangent in degrees"
+            | "arctangent in radians"
+            | "angle difference"
             | "absolute value"
             | "round to integer"
             | "x component of"
@@ -487,7 +509,17 @@ fn validate_action(action: &WorkshopAction, unknowns: &mut Vec<String>) {
             }
         }
         WorkshopAction::PresentationNoop { .. } => {}
-        WorkshopAction::WorkshopEntity { args, .. } => {
+        WorkshopAction::WorkshopEntity { name, args } => {
+            if name == "create icon" {
+                let icon = args
+                    .get(2)
+                    .map(crate::parser::expr_as_label)
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                if !icon_token(&icon) {
+                    unknowns.push(format!("icon: {icon}"));
+                }
+            }
             for arg in args {
                 if !matches!(arg, WorkshopExpr::Ident(_)) {
                     validate_expr(arg, unknowns);
@@ -592,4 +624,48 @@ fn scan_unknown_calls_only(expr: &WorkshopExpr, unknowns: &mut Vec<String>) {
         }
         _ => {}
     }
+}
+
+// Canonical syntax after ScriptNames translation. This parameter is an enum,
+// unlike the position and audience expressions on either side of it.
+fn icon_token(token: &str) -> bool {
+    matches!(
+        token,
+        "arrow: down"
+            | "arrow: left"
+            | "arrow: right"
+            | "arrow: up"
+            | "asterisk"
+            | "bolt"
+            | "checkmark"
+            | "circle"
+            | "club"
+            | "diamond"
+            | "dizzy"
+            | "exclamation mark"
+            | "eye"
+            | "fire"
+            | "flag"
+            | "halo"
+            | "happy"
+            | "heart"
+            | "moon"
+            | "no"
+            | "plus"
+            | "poison"
+            | "poison 2"
+            | "question mark"
+            | "radioactive"
+            | "recycle"
+            | "ring thick"
+            | "ring thin"
+            | "sad"
+            | "skull"
+            | "spade"
+            | "spiral"
+            | "stop"
+            | "trashcan"
+            | "warning"
+            | "x"
+    )
 }

@@ -330,12 +330,18 @@ impl RoomSimulation {
         if let Some(presentation) = launch.presentation.as_mut() {
             Arc::make_mut(presentation).script_actor = Some(wire);
         }
-        if launch
-            .impact_spawn
-            .is_some_and(|spawn| spawn.definition == definition)
-        {
-            // Keep the persistent entity identity instead of creating a second landed copy.
-            launch.impact_spawn = None;
+        if let Some(spawn) = launch.impact_spawn.filter(|s| s.definition == definition) {
+            // Most persistent actors keep their native identity. A dedicated
+            // proximity listener can transfer only after the flight retires.
+            if output.is_some()
+                || launch.mine.is_some()
+                || launch.expiry_volley.is_some()
+                || has_termination
+                || self.deployable(wire).is_some_and(|dep| dep.pull.is_some())
+                || !self.has_proximity_landing(spawn)
+            {
+                launch.impact_spawn = None;
+            }
         }
     }
 
@@ -481,10 +487,7 @@ impl RoomSimulation {
     }
 
     pub fn retire_projectile_controller(&mut self, wire: u32) {
-        if self.remove_deployable_entity(wire).is_some() {
-            Arc::make_mut(&mut self.actors_index_mut().retired_entity_ids).insert(wire);
-            self.events_mut().retired_enemies.push(wire);
-        }
+        self.retire_deployable(wire);
     }
 
     pub fn scripted_projectile_positions(

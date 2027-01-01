@@ -1,5 +1,284 @@
 use super::*;
 
+fn objective_health(room: &RoomSimulation) -> Option<GateHealth> {
+    use crate::game_combat::encounter::DestructibleObjectiveComponent;
+    let gate = room.actors_index().gate_handle?;
+    let projection = room
+        .world
+        .get::<DestructibleObjectiveComponent>(gate.entity)?;
+    assert_eq!(projection.entity_wire, gate.wire);
+    Some(projection.health)
+}
+
+#[test]
+fn winner_waits_for_the_authored_team_and_outcome_in_either_order_once_per_encounter() {
+    use crate::game_combat::encounter::EncounterComponent;
+    use crate::game_replication::tests::encounter_gate_loss::{
+        outcome_observer, verify_outcome_encoding_retry,
+    };
+
+    let contract: Json = serde_json::from_str(include_str!(
+        "../../../../../../../fixtures/behavior/encounter-winner-publication-v1.json"
+    ))
+    .unwrap();
+    let winner: u8 = serde_json::from_value(contract["expected"]["winner"].clone()).unwrap();
+    let extra: u32 = serde_json::from_value(contract["input"]["extra_frames"].clone()).unwrap();
+    let collision = super::super::fixture_ground();
+    let mover = MoverSettings::default();
+    let (mut room, graphs, codecs) = setup_registered_room();
+    let send = |room: &mut RoomSimulation, tick, message| {
+        room.queue_scene_message(SceneMessage {
+            target: GAME_MODE_ENTITY,
+            message,
+            parameters: Variables::new(),
+        });
+        room.step_encounter(&collision, &mover, tick, None).unwrap();
+    };
+    let mut observe = outcome_observer();
+    let replace_node = |room: &mut RoomSimulation, position: u16| {
+        let entity = room.actors_index().encounter_entity.unwrap();
+        let mut encounter = room.world.get_mut::<EncounterComponent>(entity).unwrap();
+        encounter
+            .result_action
+            .as_mut()
+            .unwrap()
+            .node
+            .replace(position)
+            .unwrap()
+    };
+    for before in contract["input"]["winner_before_outcome"]
+        .as_array()
+        .unwrap()
+    {
+        let [first, second] = if before.as_bool().unwrap() {
+            [BIND_WINNER_MSG, TRIGGER_END_MSG]
+        } else {
+            [TRIGGER_END_MSG, BIND_WINNER_MSG]
+        };
+        assert!(room.encounter_active());
+        send(&mut room, 1, first);
+        assert_eq!(room.encounter_ended(), first == TRIGGER_END_MSG);
+        assert_eq!(room.take_match_winner(), None);
+        assert!(room.encounter_match_result().is_none());
+        if room.encounter_ended() {
+            // Until the winner is bound even an unencodable site must remain
+            // untouched. On a complete outcome it must fail before enqueue.
+            let original = replace_node(&mut room, u16::MAX);
+            assert_eq!(
+                contract["expected"]["encode_action_without_winner"],
+                room.encounter_outcome_wire(1).unwrap().is_some()
+            );
+            observe(&room, None);
+            replace_node(&mut room, original);
+        }
+        send(&mut room, 2, second);
+        assert!(room.encounter_ended());
+        assert_eq!(room.take_match_winner(), Some(winner));
+        let original = replace_node(&mut room, u16::MAX);
+        verify_outcome_encoding_retry(
+            &mut room,
+            |room| {
+                replace_node(room, original);
+            },
+            contract["expected"]["reserve_mode_stamp_on_encoding_error"]
+                .as_bool()
+                .unwrap(),
+        );
+        observe(&room, Some(winner));
+        assert_eq!(
+            room.encounter_match_result().unwrap().fields[7],
+            Some(crate::world::ComponentValue::I32(i32::from(winner)))
+        );
+        for tick in 3..3 + extra {
+            send(&mut room, tick, BIND_WINNER_MSG);
+            assert_eq!(room.take_match_winner(), None);
+        }
+        send(&mut room, 3 + extra, TRIGGER_FAULT_MSG);
+        assert!(room.encounter_phase().is_none());
+        let registration = build_registration(&mut room, Arc::clone(&graphs), Arc::clone(&codecs));
+        room.register_junkenstein_encounter(registration).unwrap();
+        assert_eq!(room.take_match_winner(), None);
+        assert!(room.encounter_match_result().is_none());
+    }
+}
+
+#[test]
+fn invalid_encounter_winners_wait_for_a_team_and_late_viewers_keep_the_committed_result() {
+    use crate::{game_combat::encounter::EncounterComponent, world::ComponentValue};
+    let contract: Json = serde_json::from_str(include_str!(
+        "../../../../../../../fixtures/behavior/encounter-winner-publication-v1.json"
+    ))
+    .unwrap();
+    let input = &contract["input"];
+    let expected = &contract["expected"];
+    let winner: u8 = serde_json::from_value(input["corrected_team"].clone()).unwrap();
+    let collision = super::super::fixture_ground();
+    let mover = MoverSettings::default();
+    let (mut room, _, _) = setup_registered_room();
+    let bind = |room: &mut RoomSimulation, value: Value| {
+        let entity = room.actors_index().encounter_entity.unwrap();
+        room.world
+            .get_mut::<EncounterComponent>(entity)
+            .unwrap()
+            .script
+            .set_instance_variable(
+                ENCOUNTER_INSTANCE,
+                7525,
+                value,
+                &mut script_init::EmptyWorld,
+            )
+            .unwrap();
+    };
+    let mut observe = crate::game_replication::tests::encounter_gate_loss::outcome_observer();
+    room.queue_scene_message(SceneMessage {
+        target: GAME_MODE_ENTITY,
+        message: TRIGGER_END_MSG,
+        parameters: Variables::new(),
+    });
+    let mut tick = 1;
+    for invalid in input["invalid_bindings"].as_array().unwrap() {
+        let value = match invalid {
+            Json::Bool(flag) => Value::Bool(*flag),
+            Json::Number(number) if number.is_f64() => Value::Float(number.as_f64().unwrap()),
+            other => Value::Integer(other.as_i64().unwrap()),
+        };
+        bind(&mut room, value);
+        room.step_encounter(&collision, &mover, tick, None).unwrap();
+        tick += 1;
+        assert!(room.encounter_ended());
+        assert_eq!(room.take_match_winner(), None);
+        assert!(room.encounter_match_result().is_none());
+        assert_eq!(
+            expected["encode_action_without_winner"],
+            room.encounter_outcome_wire(1).unwrap().is_some()
+        );
+        observe(&room, None);
+    }
+    let invalid_count = room
+        .services()
+        .runtime_diagnostics
+        .iter()
+        .filter(|message| message.as_str() == "invalid encounter winning team binding")
+        .count();
+    assert_eq!(expected["invalid_binding_diagnostics"], invalid_count);
+
+    bind(&mut room, Value::Integer(i64::from(winner)));
+    room.step_encounter(&collision, &mover, tick, None).unwrap();
+    let committed = room.encounter_match_result().unwrap();
+    let elapsed = room.encounter_debug().unwrap().elapsed_ms;
+    assert_eq!(
+        committed.fields[7],
+        Some(ComponentValue::I32(i32::from(winner)))
+    );
+    assert_eq!(
+        committed.fields[9],
+        Some(ComponentValue::F32(elapsed as f32 / 1000.0))
+    );
+    assert_eq!(room.take_match_winner(), Some(winner));
+    observe(&room, Some(winner));
+
+    // Let the VM overwrite the live variable while a peer still awaits its ACK.
+    crate::game_replication::tests::encounter_gate_loss::verify_pending_outcome(
+        &mut room,
+        |room| {
+            room.queue_scene_message(SceneMessage {
+                target: GAME_MODE_ENTITY,
+                message: BIND_WINNER_MSG,
+                parameters: Variables::new(),
+            });
+            room.step_encounter(&collision, &mover, tick + 1, None)
+                .unwrap();
+        },
+    );
+    assert_eq!(
+        room.encounter_snapshot().unwrap().instances[&ENCOUNTER_INSTANCE].variables[&7525],
+        Value::Integer(0)
+    );
+    assert!(room.encounter_debug().unwrap().elapsed_ms > elapsed);
+    assert_eq!(room.take_match_winner(), None);
+    assert_eq!(
+        expected["stable_late_result"],
+        room.encounter_match_result().unwrap() == committed
+    );
+    let mut late = crate::game_replication::tests::encounter_gate_loss::outcome_observer();
+    late(&room, Some(winner));
+}
+
+#[test]
+fn halted_encounter_does_not_leave_an_unconsumed_winner_for_its_replacement() {
+    let (mut room, graphs, codecs) = setup_registered_room();
+    let collision = super::super::fixture_ground();
+    let mover = MoverSettings::default();
+    for (tick, message) in [
+        (1, BIND_WINNER_MSG),
+        (2, TRIGGER_END_MSG),
+        (3, TRIGGER_FAULT_MSG),
+    ] {
+        room.queue_scene_message(SceneMessage {
+            target: GAME_MODE_ENTITY,
+            message,
+            parameters: Variables::new(),
+        });
+        room.step_encounter(&collision, &mover, tick, None).unwrap();
+        if tick == 2 {
+            assert!(room.encounter_match_result().is_some());
+        }
+    }
+    assert!(room.encounter_phase().is_none());
+    let registration = build_registration(&mut room, graphs, codecs);
+    room.register_junkenstein_encounter(registration).unwrap();
+    assert_eq!(room.take_match_winner(), None);
+    assert!(room.encounter_match_result().is_none());
+}
+
+#[test]
+fn committed_gate_samples_replace_the_objective_and_halted_encounters_release_it() {
+    let contract: Json = serde_json::from_str(include_str!(
+        "../../../../../../../fixtures/behavior/encounter-objective-publication-v1.json"
+    ))
+    .unwrap();
+    let capacity = contract["input"]["capacity"].as_f64().unwrap();
+    let damage = contract["input"]["damage"].as_f64().unwrap();
+    let remaining = contract["expected"]["remaining_after_hit"]
+        .as_f64()
+        .unwrap();
+    let idle: u32 = serde_json::from_value(contract["expected"]["idle_ticks"].clone()).unwrap();
+    let (mut room, graphs, codecs) = setup_registered_room();
+    let original = objective_health(&room).unwrap();
+    let collision = super::super::fixture_ground();
+    let mover = MoverSettings::default();
+    room.set_gate_capacity(capacity).unwrap();
+    assert_eq!(objective_health(&room).unwrap().capacity, Some(capacity));
+    room.queue_scene_message(SceneMessage {
+        target: GATE_ENTITY,
+        message: GATE_DAMAGE_MSG,
+        parameters: Variables::from([(0x03ac, Value::Float(damage))]),
+    });
+    for tick in 1..=idle + 1 {
+        room.step_encounter(&collision, &mover, tick, None).unwrap();
+        let projected = objective_health(&room).unwrap();
+        assert_eq!(projected.consumed, damage);
+        assert_eq!(projected.remaining, remaining);
+        assert_eq!(Some(projected), room.gate_health());
+    }
+    room.queue_scene_message(SceneMessage {
+        target: GAME_MODE_ENTITY,
+        message: TRIGGER_FAULT_MSG,
+        parameters: Variables::new(),
+    });
+    room.step_encounter(&collision, &mover, idle + 2, None)
+        .unwrap();
+    assert!(room.junkenstein_gate().is_some());
+    assert_eq!(objective_health(&room), None);
+    room.step_encounter(&collision, &mover, idle + 3, None)
+        .unwrap();
+    assert_eq!(objective_health(&room), None);
+    let registration = build_registration(&mut room, graphs, codecs);
+    room.register_junkenstein_encounter(registration).unwrap();
+    assert_eq!(objective_health(&room), Some(original));
+    assert_eq!(room.encounter_phase(), Some(EncounterPhase::PendingStart));
+}
+
 #[test]
 fn gate_and_encounter_hosts_read_the_selected_mode_engine_table() {
     use crate::{script_expr::EngineSetting, script_init::Site};
@@ -107,6 +386,7 @@ fn gate_damage_stages_and_observer_projections_transition_in_ecs() {
         room.step_encounter(&collision, &mover, tick, None).unwrap();
 
         let health = room.gate_health().unwrap();
+        assert_eq!(objective_health(&room), Some(health));
         assert_eq!(health.remaining, expected_remaining);
         assert_eq!(health.consumed, expected_consumed);
         assert_eq!(health.capacity, Some(1000.0));
@@ -408,6 +688,7 @@ fn set_gate_capacity_rejects_invalid_values_without_mutating_ecs_state() {
             "capacity {invalid_capacity} must fail"
         );
         assert_eq!(room.gate_health().unwrap().capacity, Some(1000.0));
+        assert_eq!(objective_health(&room), room.gate_health());
         assert_eq!(
             room.gate_snapshot()
                 .unwrap()
@@ -533,6 +814,7 @@ fn set_gate_capacity_rolls_back_on_vm_init_fault_and_binding_failure() {
         "failed set_gate_capacity must roll back without leaving gate script halted"
     );
     assert_eq!(fault_room.gate_health(), Some(before_health));
+    assert_eq!(objective_health(&fault_room), Some(before_health));
     assert_eq!(
         fault_room.gate_resolved_variable(
             1,
@@ -586,6 +868,7 @@ fn set_gate_capacity_rolls_back_on_vm_init_fault_and_binding_failure() {
     );
     assert!(unbound_room.gate_snapshot().is_some());
     assert_eq!(unbound_room.gate_health(), Some(before_unbound_health));
+    assert_eq!(objective_health(&unbound_room), Some(before_unbound_health));
     assert_eq!(
         unbound_room.gate_resolved_variable(
             1,

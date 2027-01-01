@@ -812,10 +812,14 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 self.clear_target_aura(self.site(id, node), effect);
             }
             StateKind::WallClimb => {
-                if !(node.class == classes::STATE_CLASS_798B41F4
+                if node.class == classes::STATE_CLASS_798B41F4
                     && configured(node, fields::VM_FIELD_BA4F8248)
-                    && configured(node, fields::VM_FIELD_24680BA9))
+                    && configured(node, fields::VM_FIELD_24680BA9)
                 {
+                    // This shape retains the last wall observation for exit
+                    // handlers. Its controller no longer owns live contact.
+                    self.set_climb_membership(key, node, false)?;
+                } else {
                     self.clear_wall_climb(key, node)?;
                 }
             }

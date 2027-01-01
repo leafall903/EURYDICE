@@ -2,6 +2,9 @@
 
 use std::collections::BTreeMap;
 
+mod imported_settings;
+pub use imported_settings::ImportedSettings;
+
 use crate::{
     FREE_FOR_ALL_TEAM, SettingRow,
     jam_codec::{Fields, Value, id16},
@@ -180,7 +183,7 @@ impl RoomAction {
     }
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct RoomSettings {
     options: Fields,
     workshop: Fields,
@@ -357,6 +360,7 @@ fn roster_team(rules_team: u8) -> u8 {
 pub type Capacity = [u64; 4];
 pub type Position = (u8, u8);
 
+#[derive(Clone)]
 pub struct Member {
     pub card: Fields,
     pub party: [u64; 2],
@@ -377,6 +381,7 @@ pub struct CustomMapCandidate {
     pub mode_overrides: Vec<SettingRow>,
 }
 
+#[derive(Clone)]
 pub struct CustomRoom {
     pub id: [u64; 2],
     pub owner: u64,
@@ -878,11 +883,18 @@ fn hybrid_rules() -> Fields {
 }
 
 fn mode_rules(preset: u64, mode: u64, values: Vec<Value>) -> Fields {
-    let teams = [0, 1].map(|team| Struct(Fields::from([(0x60, U(team)), (0x61, U(TEAM_SIZE))])));
+    rules_with_teams(preset, mode, values, &[(0, TEAM_SIZE), (1, TEAM_SIZE)])
+}
+
+fn rules_with_teams(preset: u64, mode: u64, values: Vec<Value>, sizes: &[(u64, u64)]) -> Fields {
+    let teams = sizes
+        .iter()
+        .map(|&(team, size)| Struct(Fields::from([(0x60, U(team)), (0x61, U(size))])))
+        .collect();
     Fields::from([
         (0xa8, U(preset)),
         (0xb0, U(mode)),
-        (0xc0, Array(teams.into())),
+        (0xc0, Array(teams)),
         (0xd8, Array(values)),
         (0x108, U(1)),
     ])

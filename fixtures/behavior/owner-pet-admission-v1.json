@@ -1,0 +1,19 @@
+{
+  "target_build": 104319,
+  "source": "Typed entity creation, owner request queue and retirement before the first script tick.",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "Check creation, re-cast and withdrawal on owner and observer clients.",
+  "schema_version": 1,
+  "case_id": "owner-pet-admission-v1",
+  "input": {
+    "definition": "0x0400000000000004",
+    "invalid_definition": 4,
+    "point": [2.0, 3.0, 4.0]
+  },
+  "expected": {
+    "capacity": 128,
+    "startup_requests": 0,
+    "paired_requests": 2,
+    "retirements": 1
+  }
+}

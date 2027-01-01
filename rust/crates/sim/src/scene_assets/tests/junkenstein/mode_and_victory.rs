@@ -74,6 +74,76 @@ fn junkenstein_participant_queries_use_live_room_bodies_and_reject_unknown_filte
 }
 
 #[test]
+#[ignore = "tier:t3a-runtime: requires the 104319 encounter presets, scripts and collision data"]
+fn queued_challenge_uses_full_preset_and_rejects_another_selector() {
+    let runtime = crate::test_support::runtime::shared_runtime_104319();
+    let assets = runtime.scene_assets();
+    let card = JunkensteinCard::from_index(0x16f).unwrap();
+    let mut map = runtime
+        .maps()
+        .game_map(
+            crate::game_content::JUNKENSTEIN_MAP,
+            card.mode,
+            "⟦模式⟧",
+            false,
+            &[card.players, 0],
+        )
+        .unwrap();
+    let selected = 0x0fd0_0000_0000_011d;
+    map.preset_guid = selected;
+    let scene = assets.prepare_junkenstein(map.clone(), card, 0).unwrap();
+    assert_eq!(scene.map().preset_guid, selected);
+    let snapshot = scene.encounter_snapshot().unwrap();
+    assert_eq!(snapshot.variables.get(&0x7d62), Some(&Value::Bool(true)));
+    assert_eq!(snapshot.variables.get(&0x7e0f), Some(&Value::Float(1.0)));
+    assert_eq!(
+        snapshot.variables.get(&6751),
+        Some(&Value::Asset(card.difficulty))
+    );
+    let contract: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../../../fixtures/behavior/queue-encounter-preset-v1.json"
+    ))
+    .unwrap();
+    let input = &contract["input"]["equivalent_launch"];
+    let rules = crate::pvp_rules::CustomModeRules {
+        map_overrides: vec![orpheus_content::SettingRow {
+            id: 6751,
+            value_type: 3,
+            raw: serde_json::from_value(input["difficulty_override"].clone()).unwrap(),
+        }],
+        mode_overrides: vec![],
+    };
+    let custom = assets.prepare_custom_room(map.clone(), 0, &rules).unwrap();
+    let other = custom.encounter_snapshot().unwrap();
+    let shared: Vec<u32> = serde_json::from_value(input["shared_variables"].clone()).unwrap();
+    for id in shared {
+        assert_eq!(
+            snapshot.variables.get(&id),
+            Some(&other.variables[&id]),
+            "mode variable {id}"
+        );
+    }
+    for layout in input["invalid_seat_layouts"].as_array().unwrap() {
+        let mut wrong = map.clone();
+        wrong.team_sizes = serde_json::from_value(layout.clone()).unwrap();
+        assert!(assets.prepare_junkenstein(wrong, card, 0).is_err());
+    }
+    let mut ffa = map.clone();
+    ffa.free_for_all = true;
+    assert!(assets.prepare_junkenstein(ffa, card, 0).is_err());
+    map.preset_guid = 0x0fd0_0000_0000_011c;
+    let Err(error) = assets.prepare_junkenstein(map, card, 0) else {
+        panic!("a different challenge preset must be rejected");
+    };
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    assert!(
+        error
+            .to_string()
+            .contains("does not enable the requested challenge")
+    );
+}
+
+#[test]
 #[ignore = "tier:t3a-runtime: requires the separately prepared 104319 Junkenstein collision and graph data"]
 fn junkenstein_prepares_all_card_difficulties_and_challenges() {
     use crate::game_content::JUNKENSTEIN_MAP;

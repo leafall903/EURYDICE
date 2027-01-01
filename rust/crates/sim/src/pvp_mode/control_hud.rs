@@ -30,6 +30,7 @@ use super::{
         MODE_ROOT_INSTANCE, ObjectiveStack, active_stack, objective_stack, receiver_nodes,
         start_placement_vm,
     },
+    presentation::overtime::Bindings as OvertimeBindings,
 };
 use crate::{
     game_combat::RoomSimulation,
@@ -183,6 +184,7 @@ struct RoundNumberPublisher {
 }
 
 pub(crate) struct ControlHudView {
+    pub(super) overtime: Arc<OvertimeBindings>,
     pub(super) progress: Value,
     pub(super) goal: Value,
     pub(super) progress_stack: ObjectiveStack,
@@ -286,8 +288,15 @@ impl RoomSimulation {
             |ecs, mut hud: bevy_ecs::change_detection::Mut<'_, ControlHud>| {
                 let hud = &mut *hud;
                 input.assembly_seconds = hud.assembly_seconds;
+                // Clock advancement can change the VM without a new round input.
+                let phase_current = hud.phase.projection_is_current(
+                    &hud.mode,
+                    &hud.view.phase,
+                    hud.body_phase_publication.as_ref(),
+                )?;
                 let mut world = RoomScriptWorld::new(ecs, hud.subject).with_viewer_team(-1);
-                if hud.input == input
+                if phase_current
+                    && hud.input == input
                     && hud.view.phase.slowing == hud.slow_active()
                     && hud.mode.resolved_variable(MODE_ROOT_INSTANCE, ROUND_NUMBER)
                         == Some(hud.view.round_number.clone())
@@ -341,7 +350,7 @@ impl RoomSimulation {
                     &hud.score_publishers,
                     &hud.round_number,
                     &hud.owner,
-                    (phase_view, &hud.stage),
+                    (phase_view, &hud.stage, Arc::clone(&hud.view.overtime)),
                     &mut world,
                 )?;
                 if next_body_phase != hud.body_phase_publication {
@@ -464,7 +473,7 @@ pub(crate) fn mount(
     let mut defaults = Variables::new();
     let owner = OwnerPublisher::bind(graph, &mut nodes, &mut defaults)?;
     let overtime_gates = overtime_gates(graph, &mut nodes)?;
-    let (mut phase, phase_receiver) = PhaseHud::bind(graph, graphs, &mut nodes)?;
+    let (phase, phase_receiver) = PhaseHud::bind(graph, graphs, &mut nodes)?;
     // Both waits must start on the same continuing-round branch.
     let mut branches = graph.nodes.iter().filter(|parent| {
         parent.runs_on_server()
@@ -608,7 +617,7 @@ pub(crate) fn mount(
             &score_publishers,
             &round_number,
             &owner,
-            (phase_view, &stage),
+            (phase_view, &stage, Arc::default()),
             &mut world,
         )?;
         Ok(ControlHud {
@@ -1043,7 +1052,7 @@ fn view(
     score: &ScorePublishers,
     round_number: &RoundNumberPublisher,
     owner: &OwnerPublisher,
-    (phase, stage): (PhaseHudView, &StageHud),
+    (phase, stage, overtime): (PhaseHudView, &StageHud, Arc<OvertimeBindings>),
     world: &mut RoomScriptWorld<'_>,
 ) -> io::Result<ControlHudView> {
     let mut publication = |id| {
@@ -1097,6 +1106,7 @@ fn view(
             .ok_or_else(|| io::Error::other(format!("missing Control viewer score {variable:?}")))
     };
     Ok(ControlHudView {
+        overtime,
         progress,
         goal,
         progress_stack: active_stack(root, progress_stack)?,

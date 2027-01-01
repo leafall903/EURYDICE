@@ -11,10 +11,13 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         use crate::compile::{CompiledVelocityAxis, CompiledVelocityOpKind};
         let rows = array_field(&node.fields, crate::schema::fields::DEPLOYABLE_STEP_PARAM_B);
         let compiled_ops = &node.compiled().velocity_ops;
+        if rows.is_empty() || rows.len() != compiled_ops.len() {
+            return false;
+        }
         let mut ops = Vec::with_capacity(compiled_ops.len());
         for compiled in compiled_ops {
             let Some(row) = rows.get(compiled.row_index) else {
-                continue;
+                return false;
             };
             let axis = match compiled.axis {
                 CompiledVelocityAxis::All => VelocityAxis::All,
@@ -90,16 +93,22 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                     }
                 }
                 CompiledVelocityOpKind::ClampSpeed => {
-                    let low = self
-                        .evaluate(
-                            id,
-                            node,
-                            field(row, crate::schema::fields::SHAPE_FIELD_8AD739CE),
-                            caller,
-                        )
+                    let lower = field(row, crate::schema::fields::SHAPE_FIELD_8AD739CE);
+                    let low = if lower.is_null() {
+                        0.0
+                    } else if let Some(value) = self
+                        .evaluate(id, node, lower, caller)
                         .and_then(pool_number)
-                        .filter(|v| (*v as f32).is_finite() && *v >= 0.0)
-                        .unwrap_or(0.0);
+                        .filter(|v| {
+                            // Vertical clamps the signed Y component. The other
+                            // axes constrain a magnitude or upward motion only.
+                            (*v as f32).is_finite() && (axis == VelocityAxis::Vertical || *v >= 0.0)
+                        })
+                    {
+                        value
+                    } else {
+                        return false;
+                    };
                     if let Some(high) = self
                         .evaluate(
                             id,
@@ -117,7 +126,12 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                         });
                     }
                 }
-                CompiledVelocityOpKind::Unknown => {}
+                CompiledVelocityOpKind::Unknown => return false,
+            }
+            // An unevaluable operand must not turn a compound action into a
+            // different, shorter operation list followed by a success edge.
+            if ops.len() != compiled.row_index + 1 {
+                return false;
             }
         }
         {
@@ -217,8 +231,48 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                     return Ok(true);
                 }
                 crate::schema::classes::SNAPSHOT_PROJECTION_STATE => {
-                    // SendGameMessage: dispatch authored GameMessage + params.
+                    use crate::compile::MessageTopic;
                     let site = self.site(id, node);
+                    let remote = node.remote >= 0 && node.is_networked();
+                    let has_payload = !array_field(&node.fields, "m_params").is_empty();
+                    if remote
+                        && (!node.valid_message_parameters(usize::MAX)
+                            || !field(&node.fields, crate::schema::fields::GRAPH_FIELD_8B34E9C3)
+                                .is_null()
+                            || (has_payload
+                                && !node
+                                    .literal_game_message_id()
+                                    .is_some_and(MessageTopic::valid_asset)))
+                    {
+                        self.report(site, Issue::UnsupportedField("client message projection"));
+                        return Ok(false);
+                    }
+                    if remote && !has_payload {
+                        // The observer executes this action. A preceding server
+                        // dispatch may already have delivered the same topic.
+                        let synced = match node.compiled().message_topic {
+                            Some(MessageTopic::Instance(variable)) => node
+                                .frame_action_variables()
+                                .is_some_and(|vars| vars.contains(&variable)),
+                            Some(MessageTopic::Fixed(topic)) => {
+                                MessageTopic::valid_asset(topic)
+                                    && node.literal_game_message_id() == Some(topic)
+                                    && !self.graphs.is_projected_message_topic(topic)
+                            }
+                            _ => false,
+                        };
+                        if !synced
+                            || self.current_message_topic(id, node).is_none()
+                            || !self.capture_frame_action(id, node)
+                        {
+                            self.report(site, Issue::UnsupportedField("client message projection"));
+                            return Ok(false);
+                        }
+                        self.follow(id, node, "m_outPlug", caller, depth)?;
+                        return Ok(true);
+                    }
+                    // Payload-bearing literals and non-networked sends keep
+                    // their existing server route and parameter evaluation.
                     if let Some(msg) = node.game_message_id() {
                         if let Some(params) = self.game_message_parameters(id, node)? {
                             let routed = self

@@ -16,7 +16,7 @@ use crate::collision_grid::{ColumnGrid, ColumnRange};
 use crate::collision_scene::BreakableState;
 use crate::contact_gjk::PointSetSize;
 use crate::contact_gjk::sweep::{
-    CastFrame, CastOptions, CastShape, MeshProbe, ShapeHit, mesh_sweep_with_skin,
+    CastFrame, CastOptions, CastShape, MeshHit, MeshProbe, ShapeHit, mesh_sweep_with_skin,
     shape_cast_with_skin,
 };
 use crate::contact_math::{ContactFrame, Vec3, add, maxps, minps, mul, scale, sub};
@@ -496,7 +496,7 @@ impl ContactWorld {
         probe: MeshProbe<'_>,
         breakables: Option<&BreakableState>,
     ) -> Result<Option<WorldHit>, PointSetSize> {
-        self.sweep_with_skin(probe, SKIN, breakables, false, false)
+        self.sweep_with_skin(probe, SKIN, breakables, false, false, None)
     }
 
     /// Sweep only the current room layer. Map geometry is queried separately.
@@ -505,7 +505,40 @@ impl ContactWorld {
         probe: MeshProbe<'_>,
         breakables: Option<&BreakableState>,
     ) -> Result<Option<WorldHit>, PointSetSize> {
-        self.sweep_with_skin(probe, SKIN, breakables, true, false)
+        self.sweep_with_skin(probe, SKIN, breakables, true, false, None)
+    }
+
+    /// Sweep the current room layer, testing mesh faces in world space before
+    /// choosing the nearest contact. Hulls and round shapes remain eligible.
+    pub fn scene_layer_sweep_with_mesh_filter(
+        &self,
+        probe: MeshProbe<'_>,
+        breakables: Option<&BreakableState>,
+        accept_face: impl Fn([Vec3; 3]) -> bool,
+    ) -> Result<Option<WorldHit>, PointSetSize> {
+        self.scene_layer_sweep_filtered(probe, breakables, |hit| {
+            let Some(number) = hit.triangle else {
+                return true;
+            };
+            let shape = self.shape(hit.shape).expect("candidate in this world");
+            let StaticGeometry::Mesh(mesh) = shape.geometry() else {
+                return false;
+            };
+            let face = mesh.triangle(number).expect("candidate in this mesh");
+            let frame = shape.frame().unwrap_or(ContactFrame::IDENTITY);
+            accept_face(face.corners().map(|point| frame.place(point)))
+        })
+    }
+
+    /// Reject a layer contact before it can shorten the sweep for other
+    /// shapes or for later triangles of the same mesh.
+    pub fn scene_layer_sweep_filtered(
+        &self,
+        probe: MeshProbe<'_>,
+        breakables: Option<&BreakableState>,
+        accept: impl Fn(WorldHit) -> bool,
+    ) -> Result<Option<WorldHit>, PointSetSize> {
+        self.sweep_with_skin(probe, SKIN, breakables, true, false, Some(&accept))
     }
 
     /// Sweep weapon geometry using its authored radius in place of movement padding.
@@ -519,7 +552,7 @@ impl ContactWorld {
         probe: MeshProbe<'_>,
         breakables: Option<&BreakableState>,
     ) -> Result<Option<WorldHit>, PointSetSize> {
-        self.sweep_with_skin(probe, 0.0, breakables, false, false)
+        self.sweep_with_skin(probe, 0.0, breakables, false, false, None)
     }
 
     /// Sweep movement geometry, also reporting shapes that already touch or overlap `probe.start`.
@@ -527,7 +560,7 @@ impl ContactWorld {
         &self,
         probe: MeshProbe<'_>,
     ) -> Result<Option<WorldHit>, PointSetSize> {
-        self.sweep_with_skin(probe, SKIN, None, false, true)
+        self.sweep_with_skin(probe, SKIN, None, false, true, None)
     }
 
     fn sweep_with_skin(
@@ -537,6 +570,7 @@ impl ContactWorld {
         breakables: Option<&BreakableState>,
         layer_only: bool,
         hit_touching: bool,
+        accept_hit: Option<&dyn Fn(WorldHit) -> bool>,
     ) -> Result<Option<WorldHit>, PointSetSize> {
         if probe.points.is_empty() || probe.points.len() > usize::from(u8::MAX) {
             return Err(PointSetSize);
@@ -595,6 +629,15 @@ impl ContactWorld {
                     skin,
                 )
             };
+            let filter_mesh: &dyn Fn(MeshHit) -> bool = &|candidate| {
+                accept_hit.is_none_or(|accept| {
+                    accept(WorldHit {
+                        hit: candidate.hit,
+                        shape: id,
+                        triangle: Some(candidate.triangle),
+                    })
+                })
+            };
             let result = match &shape.geometry {
                 StaticGeometry::Mesh(mesh) => mesh_sweep_with_skin(
                     mesh,
@@ -602,6 +645,7 @@ impl ContactWorld {
                     probe,
                     max_fraction,
                     skin,
+                    accept_hit.map(|_| filter_mesh),
                 )?
                 .map(|hit| (hit.hit, Some(hit.triangle))),
                 StaticGeometry::Hull(hull) => cast(&hull.vertices, skin)?.map(|hit| (hit, None)),
@@ -615,12 +659,16 @@ impl ContactWorld {
                 } => cast(&[sphere.center], sphere.radius)?.map(|hit| (hit, None)),
             };
             if let Some((hit, triangle)) = result {
-                max_fraction = hit.fraction;
-                nearest = Some(WorldHit {
+                let candidate = WorldHit {
                     hit,
                     shape: id,
                     triangle,
-                });
+                };
+                if triangle.is_none() && accept_hit.is_some_and(|accept| !accept(candidate)) {
+                    continue;
+                }
+                max_fraction = hit.fraction;
+                nearest = Some(candidate);
             }
         }
         Ok(nearest)

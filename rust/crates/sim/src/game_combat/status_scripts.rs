@@ -1,7 +1,7 @@
 //! Lifetimes for recipient-side scripts attached by an admitted status effect.
 use bevy_ecs::component::Component as EcsComponent;
 
-use super::{Entity, RoomSimulation};
+use super::{Entity, RoomSimulation, deployables::startup::ActorScriptSnapshot};
 use crate::script_init::{Component, InitFault, World};
 use crate::script_wire::Variables;
 
@@ -190,17 +190,35 @@ impl RoomSimulation {
         })
     }
 
-    pub(super) fn status_script_keys_for_wire(&self, wire: u32) -> Vec<(u32, u32)> {
-        let mut keys: Vec<(u64, (u32, u32))> = self
-            .world
-            .iter_entities()
-            .filter_map(|e| {
-                let link = e.get::<ActiveStatusScriptComponent>()?;
-                (link.target_wire == wire).then_some((link.order, (link.target_wire, link.graph)))
-            })
-            .collect();
-        keys.sort_by_key(|(order, _)| *order);
-        keys.into_iter().map(|(_, k)| k).collect()
+    /// Dropping a recipient also drops its VM. A surviving recipient needs a
+    /// normal detach for a continuous aura and keeps a timed application until
+    /// its own deadline. Match the ECS generation even when a wire is reused.
+    pub(super) fn retire_body_status_scripts(&mut self, body: Entity) {
+        let mut rows = Vec::new();
+        let mut withdrawals = Vec::new();
+        for entity in self.world.iter_entities() {
+            if let Some(link) = entity.get::<ActiveAuraStatusComponent>() {
+                if link.target_body == body {
+                    rows.push((link.order, entity.id()));
+                } else if link.source_body == body && link.expires_at.is_none() {
+                    withdrawals.push((link.order, link.key));
+                }
+            } else if let Some(link) = entity.get::<ActiveStatusScriptComponent>() {
+                if link.body == body {
+                    rows.push((link.order, entity.id()));
+                }
+            }
+        }
+        rows.sort_by_key(|(order, _)| *order);
+        for (_, row) in rows {
+            self.world.despawn(row);
+        }
+        withdrawals.sort_by_key(|(order, _)| *order);
+        for (_, key) in withdrawals {
+            // A rejected withdrawal retains its instance and failure marker
+            // until the recipient retires, just like tick-driven expiry.
+            self.detach_aura_status_key(key);
+        }
     }
 
     #[cfg(test)]
@@ -248,6 +266,36 @@ impl RoomSimulation {
             }
             None => None,
         }
+    }
+
+    fn run_deployed_status_script(
+        &mut self,
+        entity: Entity,
+        component: &mut Component,
+        op: StatusScriptOp<'_>,
+        admission_frame: Option<std::sync::Arc<super::RoomSpatialFrame>>,
+        before: ActorScriptSnapshot,
+    ) -> Result<Option<u16>, String> {
+        use crate::room_script_world::{RoomScriptWorld, components::ScriptEnvResource};
+        let tick = self.spatial().spatial_frame.as_ref().map(|(f, _)| *f);
+        if let Some(mut env) = self.world.get_resource_mut::<ScriptEnvResource>() {
+            if let Some(frame) = admission_frame {
+                env.spatial_frame = Some(frame);
+            }
+            if let Some(frame) = tick {
+                env.frame = frame;
+            }
+        }
+        // The VM commits its candidate only after checking diagnostics.
+        // Host writes, including DeleteSelf, have the same commit point.
+        let result = op.run(
+            component,
+            &mut RoomScriptWorld::new(&mut self.world, entity),
+        );
+        if result.is_err() {
+            before.restore(&mut self.world);
+        }
+        result.map_err(|err| err.to_string())
     }
 
     fn try_status_script(
@@ -330,33 +378,24 @@ impl RoomSimulation {
                 .world
                 .get_mut::<super::deployables::RoomPet>(pet_entity)
                 .and_then(|mut pet| pet.component.take());
+            let first_play = component_opt.is_none();
+            if first_play && !matches!(op, StatusScriptOp::Play { .. }) {
+                return None;
+            }
+            // Opening an empty recipient and admitting its first script are
+            // one operation. An unsuccessful play cannot create a lasting VM.
+            let before = ActorScriptSnapshot::capture(&self.world, pet_entity);
             let mut component = match component_opt {
                 Some(component) => component,
-                // A pet spawned without authored body roots keeps no VM until a
-                // script is played on it; start one so the play still lands.
-                None if matches!(op, StatusScriptOp::Play { .. }) => {
-                    self.start_pet_vm_on_demand(wire)?
-                }
-                None => return None,
+                None => self.start_pet_vm_on_demand(wire)?,
             };
-            let outcome = {
-                let spatial_tick = self.spatial().spatial_frame.as_ref().map(|(f, _)| *f);
-                if let Some(mut env) = self
-                    .world
-                    .get_resource_mut::<crate::room_script_world::components::ScriptEnvResource>(
-                ) {
-                    if let Some(frame) = &admission_frame {
-                        env.spatial_frame = Some(std::sync::Arc::clone(frame));
-                    }
-                    if let Some(frame) = spatial_tick {
-                        env.frame = frame;
-                    }
-                }
-                let mut host =
-                    crate::room_script_world::RoomScriptWorld::new(&mut self.world, pet_entity);
-                op.run(&mut component, &mut host)
-                    .map_err(|err| err.to_string())
-            };
+            let outcome = self.run_deployed_status_script(
+                pet_entity,
+                &mut component,
+                op,
+                admission_frame,
+                before,
+            );
             #[cfg(feature = "inspector")]
             if crate::owner_trace::playtest_enabled() && matches!(op, StatusScriptOp::Play { .. }) {
                 let snapshot = component.snapshot();
@@ -378,7 +417,7 @@ impl RoomSimulation {
                 .world
                 .get_mut::<super::deployables::RoomPet>(pet_entity)
             {
-                pet.component = Some(component);
+                pet.component = (!first_play || outcome.is_ok()).then_some(component);
             }
             outcome
         } else if let Some(dep_entity) = self.actors_index().deployable_entities.get(&wire).copied()
@@ -388,24 +427,14 @@ impl RoomSimulation {
                 .get_mut::<super::deployables::RoomDeployable>(dep_entity)
                 .and_then(|mut dep| dep.component.take());
             let mut component = component_opt?;
-            let outcome = {
-                let spatial_tick = self.spatial().spatial_frame.as_ref().map(|(f, _)| *f);
-                if let Some(mut env) = self
-                    .world
-                    .get_resource_mut::<crate::room_script_world::components::ScriptEnvResource>(
-                ) {
-                    if let Some(frame) = &admission_frame {
-                        env.spatial_frame = Some(std::sync::Arc::clone(frame));
-                    }
-                    if let Some(frame) = spatial_tick {
-                        env.frame = frame;
-                    }
-                }
-                let mut host =
-                    crate::room_script_world::RoomScriptWorld::new(&mut self.world, dep_entity);
-                op.run(&mut component, &mut host)
-                    .map_err(|err| err.to_string())
-            };
+            let before = ActorScriptSnapshot::capture(&self.world, dep_entity);
+            let outcome = self.run_deployed_status_script(
+                dep_entity,
+                &mut component,
+                op,
+                admission_frame,
+                before,
+            );
             if let Some(mut dep) = self
                 .world
                 .get_mut::<super::deployables::RoomDeployable>(dep_entity)
@@ -757,7 +786,18 @@ impl RoomSimulation {
             retirement_failed: false,
             order,
         });
-        self.take_immediate_status_requests(target)
+        // Immediate effects settle under the aura's combat source. The VM
+        // sending a reply, however, belongs to the recipient. Preserve its
+        // sampled generation just as an ordinary outbox drain would.
+        let sender = super::SampledBody {
+            wire: target,
+            entity: target_body,
+        };
+        let mut requests = self.take_immediate_status_requests(target);
+        for request in &mut requests {
+            request.retain_authored_sender(sender);
+        }
+        requests
     }
 
     pub(super) fn detach_aura_status_script(
@@ -917,6 +957,12 @@ impl RoomSimulation {
         }
     }
 }
+
+#[cfg(test)]
+mod pet_tag_tests;
+
+#[cfg(test)]
+mod retirement_tests;
 
 #[cfg(test)]
 mod tests {

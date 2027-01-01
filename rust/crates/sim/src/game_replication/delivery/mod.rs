@@ -14,12 +14,15 @@ pub(in crate::game_replication) use readiness::{
 
 use super::{body::*, *};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub(in crate::game_replication) enum BodyTransition {
     Create,
     Respawn,
     SkinRefresh,
-    Transfer,
+    Transfer {
+        source: BodyId,
+        revert: Option<crate::game_combat::PendingDuplicateRevertComponent>,
+    },
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -68,6 +71,11 @@ pub(super) enum Delivery {
     TemporaryPossession {
         source: BodyId,
         target: u32,
+    },
+    DeathSpectate {
+        source: BodyId,
+        target: u32,
+        revision: u64,
     },
     TemporaryControlScript {
         source: BodyId,
@@ -218,6 +226,7 @@ impl WorldDelivery {
             body_script: None,
             temporary_control: None,
             death_view_target: None,
+            death_view_revision: 0,
             death_started_at: None,
             pending_swap_notices: std::collections::VecDeque::new(),
             swap_notice_active: false,
@@ -424,7 +433,13 @@ impl WorldDelivery {
             return;
         }
         self.viewer_team = team;
+        // These cues were selected for the old seat and may still be waiting
+        // for its mode frame. Keep the timeline so its edges cannot replay.
+        self.payload_cues.clear();
+        self.death_started_at = None;
+        self.death_view_target = None;
         self.picker = None;
+        self.practice_target_picker_open = false;
         self.select_open = team != crate::room_primitives::SPECTATOR_TEAM;
         self.assembly_selection_reset = false;
         self.controller_pending = None;
@@ -791,6 +806,21 @@ impl WorldDelivery {
                 self.bodies.get(&id.entity) == Some(&(id.generation, Lifetime::Retiring))
             }
             Delivery::Possession(id) => self.body.is_some_and(|body| body.id == id),
+            Delivery::DeathSpectate {
+                source,
+                target,
+                revision,
+            } => {
+                entity == self.owner
+                    && self.death_started_at.is_some()
+                    && self.death_view_revision == revision
+                    && self.active_body_id() == Some(source)
+                    && self.identity_ready(self.owner)
+                    && self.owner_body_ready(source)
+                    && self.temporary_control.is_none()
+                    && self.death_view_target.unwrap_or(source.entity) == target
+                    && (target == source.entity || self.spectate_target_ready(target))
+            }
             Delivery::TemporaryPossession { source, target } => {
                 self.temporary_control.as_ref().is_some_and(|control| {
                     control.source == source
@@ -1106,7 +1136,7 @@ impl WorldDelivery {
                             self.created.insert(record.update.entity);
                         }
                     }
-                    (true, Delivery::ScenePlacementPose) => {}
+                    (true, Delivery::ScenePlacementPose | Delivery::DeathSpectate { .. }) => {}
                     (true, Delivery::ParticipantDestroy) => {
                         self.created.remove(&record.update.entity);
                     }

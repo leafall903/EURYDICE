@@ -52,7 +52,7 @@ fn bob_is_not_classified_as_barrier_and_projectile_barrier_ray_uses_attacker_out
         "B.O.B. must not be misclassified as a barrier"
     );
 
-    // Attach +50% OUT_DMG modifier on attacker and verify intercept_barrier_ray scales damage.
+    // The attacker's +50% OUT_DMG modifier must apply exactly once at the barrier.
     let attacker_ent = room.world.spawn_empty().id();
     let mut tags = ScriptTagsAndModsComponent::default();
     tags.combat_mods.insert(
@@ -78,18 +78,20 @@ fn bob_is_not_classified_as_barrier_and_projectile_barrier_ray_uses_attacker_out
         .pet_entities
         .insert(attacker_wire, attacker_ent);
 
-    let hit = room.intercept_barrier_ray(
-        Some(1),
-        false,
-        [0.0, 0.0, 0.0],
-        [0.0, 0.0, 1.0],
-        10.0,
+    let (wire, is_pet, _, _) = room
+        .probe_barrier_ray(Some(1), false, [0.0; 3], [0.0, 0.0, 1.0], 10.0)
+        .unwrap();
+    assert_eq!(wire, barrier_wire);
+    assert!(is_pet);
+    room.settle_projectile_barrier(
+        wire,
+        is_pet,
         100.0,
+        &HitTags::EMPTY,
         attacker_wire,
         10,
         Duration::from_millis(160),
     );
-    assert!(hit.is_some());
     let remaining = room
         .pet(barrier_wire)
         .unwrap()

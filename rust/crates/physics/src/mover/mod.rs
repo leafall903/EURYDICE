@@ -851,13 +851,14 @@ impl Mover {
             scripted_motion_changed |= velocity_edited;
         }
         let knockback_scale = active.knockback_scale();
-        self.velocity_changes.retain(|&(frame, mut change)| {
+        self.velocity_changes.retain(|&(frame, change)| {
             if frame <= command.frame {
-                if let VelocityChange::Impulse(ref mut delta) = change {
-                    *delta = delta.map(|axis| axis * knockback_scale);
-                }
                 let before = self.pose.velocity;
-                launched |= change.apply_with_jump(&mut self.pose.velocity, settings.jump_speed);
+                launched |= change.apply_with_knockback_scale(
+                    &mut self.pose.velocity,
+                    settings.jump_speed,
+                    knockback_scale,
+                );
                 if self.pose.velocity[1] > 0.0 && before[1] <= 0.0 {
                     launched = true;
                 }
@@ -904,22 +905,7 @@ impl Mover {
             input.pitch = pitch;
             input.pitch_held = false;
         }
-        let probe = self.probe.probe_body(
-            rays,
-            &self.body,
-            &settings,
-            ProbePose {
-                feet: self.pose.position,
-                velocity: self.pose.velocity,
-                spring: self.posture.spring_offset(),
-                crouched: self.posture.crouched(),
-                airborne: self.posture.ground() != Ground::Standing,
-            },
-            dt,
-            self.category,
-            self.landing_recovery,
-            self.standing_on,
-        )?;
+        let probe = self.probe_support(rays, self.body.world(), &settings, dt)?;
         #[cfg(any(test, feature = "inspector"))]
         {
             let origin = self.pose.position;

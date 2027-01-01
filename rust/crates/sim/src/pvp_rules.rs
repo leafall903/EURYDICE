@@ -60,6 +60,8 @@ pub const CAPTURE_RATES: [f64; 3] = [1.0, 1.5, 2.0];
 pub struct OvertimeFuse {
     pub last_touch: Option<f64>,
     pub touching: bool,
+    /// First sample of the uninterrupted contact driving the held HUD chase.
+    pub touch_started: Option<f64>,
     pub started: Option<f64>,
     pub end: f64,
 }
@@ -84,6 +86,10 @@ impl OvertimeFuse {
         }
         if self.started.is_some() && touching && (continuous || now < self.end) {
             self.end = now + self.capacity(now);
+        }
+        if !continuous {
+            self.touch_started =
+                (touching && (self.started.is_none() || now < self.end)).then_some(now);
         }
         self.touching = touching;
         if touching {

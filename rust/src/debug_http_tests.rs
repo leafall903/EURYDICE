@@ -42,6 +42,60 @@ fn request(addr: SocketAddr, raw: &str) -> String {
 }
 
 #[test]
+fn workshop_views_require_an_unambiguous_room_and_owner() {
+    let case: Value = serde_json::from_str(include_str!(
+        "../../fixtures/behavior/workshop-inspector-view-v1.json"
+    ))
+    .unwrap();
+    let input = &case["input"];
+    let room = input["room"].as_str().unwrap();
+    let other = input["other_room"].as_str().unwrap();
+    let owner = input["owners"][0].as_u64().unwrap();
+    let mut http = DebugHttp::bind_with_options(
+        0,
+        fixture_geometry(),
+        || Ok(json!({})),
+        InspectorOptions {
+            workshop_hud: Some(Box::new(|| Ok(br#"{"local":true}"#.to_vec()))),
+            workshop_view: Some(Box::new(|viewer| {
+                if viewer.room != crate::game_service::tests::MATCH {
+                    return Err(io::ErrorKind::NotFound.into());
+                }
+                Ok(viewer.owner.to_string().into_bytes())
+            })),
+            ..InspectorOptions::default()
+        },
+    )
+    .unwrap();
+    let addr = http.addr();
+    let get = |suffix: &str| {
+        request(
+            addr,
+            &format!("GET /workshop/hud{suffix} HTTP/1.1\r\nHost: {addr}\r\n\r\n"),
+        )
+    };
+    assert!(get("").ends_with("\r\n\r\n{\"local\":true}"));
+    for query in [
+        format!("room={room}&owner={owner}"),
+        format!("owner={owner}&room={room}"),
+    ] {
+        let response = get(&format!("?{query}"));
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(response.ends_with(&format!("\r\n\r\n{owner}")));
+    }
+    let missing = get(&format!("?room={other}&owner={owner}"));
+    assert!(missing.starts_with(&format!("HTTP/1.1 {} ", case["expected"]["missing_view"])));
+    for query in input["invalid_queries"].as_array().unwrap() {
+        let response = get(&format!("?{}", query.as_str().unwrap()));
+        assert!(
+            response.starts_with(&format!("HTTP/1.1 {} ", case["expected"]["invalid_view"])),
+            "{query}"
+        );
+    }
+    http.stop().unwrap();
+}
+
+#[test]
 fn serves_loopback_assets_geometry_and_live_state() {
     let mut http = DebugHttp::bind(0, fixture_geometry(), || {
         Ok(Snapshot {
@@ -254,6 +308,7 @@ fn serves_physics_navigation_and_script_overlays_read_only() {
             tick: 99,
             rooms: vec![Room {
                 id: "00000000000000050000000000000008".into(),
+                timing: None,
                 map: "0800000000000688".into(),
                 name: "Practice Range".into(),
                 actors: vec![Actor {
@@ -445,6 +500,7 @@ fn serves_physics_navigation_and_script_overlays_read_only() {
     assert!(state_res.starts_with("HTTP/1.1 200 OK\r\n"));
     let (_, body) = state_res.split_once("\r\n\r\n").unwrap();
     let state_json: Value = serde_json::from_str(body).unwrap();
+    assert!(state_json["rooms"][0].get("timing").is_none());
     assert_eq!(state_json["rooms"][0]["physics"]["rays"][0]["hit"], "actor");
     assert!(
         state_json["rooms"][0]["physics"]["rays"][0]

@@ -554,7 +554,7 @@ impl RoomSimulation {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn spawn_player_body(&mut self, state: PlayerBodyState) -> io::Result<PlayerBodyHandle> {
-        self.spawn_player_body_inner(state, false, PlayerSpawnVoice::None)
+        self.spawn_player_body_with_voice(state, PlayerSpawnVoice::None)
     }
 
     pub fn spawn_player_body_with_voice(
@@ -562,19 +562,84 @@ impl RoomSimulation {
         state: PlayerBodyState,
         voice: PlayerSpawnVoice,
     ) -> io::Result<PlayerBodyHandle> {
-        self.spawn_player_body_inner(state, false, voice)
+        self.replace_player_body(state, voice, None, false)
     }
 
-    pub fn swap_player_body(&mut self, state: PlayerBodyState) -> io::Result<PlayerBodyHandle> {
-        self.spawn_player_body_inner(state, true, PlayerSpawnVoice::None)
-    }
-
-    fn spawn_player_body_inner(
+    /// Replacement can still fail after encoding, for example when another
+    /// body occupies the wire. Retire the old body's leases only on admission.
+    pub(crate) fn replace_player_body(
         &mut self,
         mut state: PlayerBodyState,
-        transfer_pets: bool,
-        spawn_voice: PlayerSpawnVoice,
+        voice: PlayerSpawnVoice,
+        release: Option<(BodyId, u32)>,
+        clear_duplicate: bool,
     ) -> io::Result<PlayerBodyHandle> {
+        self.prepare_player_body(&mut state)?;
+        if let Some((source, target)) = release {
+            self.stop_temporary_control(source, target);
+        }
+        if clear_duplicate {
+            self.clear_owner_duplicate_reverts(state.owner);
+        }
+        Ok(self.commit_player_body(state, false, voice))
+    }
+
+    pub fn swap_player_body(&mut self, mut state: PlayerBodyState) -> io::Result<PlayerBodyHandle> {
+        self.prepare_player_body(&mut state)?;
+        Ok(self.commit_player_body(state, true, PlayerSpawnVoice::None))
+    }
+
+    /// Keep the source generation intact through all fallible admission steps.
+    /// Only a live scripted possession leaves its old entity running as a pet.
+    pub(crate) fn transfer_player_body(
+        &mut self,
+        mut state: PlayerBodyState,
+        source: BodyId,
+        revert: Option<super::PendingDuplicateRevertComponent>,
+        tick: u32,
+    ) -> io::Result<()> {
+        self.prepare_player_body(&mut state)?;
+        let previous = self
+            .player_body_by_owner(state.owner)
+            .filter(|previous| previous.id == source)
+            .ok_or_else(|| invalid("body transfer source is stale"))?;
+        let template = previous.body_template;
+        let pose = previous.mover.pose();
+        let retain = revert.is_none()
+            && self
+                .config()
+                .script_graphs
+                .as_ref()
+                .is_some_and(|(graphs, _)| graphs.entity_body(template).is_some());
+        let detached = if retain {
+            self.player_body_mut(source)
+                .and_then(|previous| previous.runtime.take())
+                .and_then(|runtime| runtime.into_component())
+        } else {
+            None
+        };
+        self.retire_boarded_pet(source.entity, state.body_template);
+        if let Some(component) = detached {
+            self.retain_unpossessed_entity_pet(
+                source.entity,
+                state.hero,
+                state.team,
+                template,
+                pose.position,
+                pose.velocity,
+                pose.yaw,
+                component,
+                tick,
+            );
+        }
+        let handle = self.commit_player_body(state, true, PlayerSpawnVoice::None);
+        if let Some(pending) = revert {
+            self.apply_pending_duplicate_revert(handle.id, pending, tick);
+        }
+        Ok(())
+    }
+
+    fn prepare_player_body(&self, state: &mut PlayerBodyState) -> io::Result<()> {
         let id = state.id;
         let owner = state.owner;
         if id.generation == 0 {
@@ -624,6 +689,17 @@ impl RoomSimulation {
                     .map_err(io::Error::other)?;
             }
         }
+        Ok(())
+    }
+
+    fn commit_player_body(
+        &mut self,
+        mut state: PlayerBodyState,
+        transfer_pets: bool,
+        spawn_voice: PlayerSpawnVoice,
+    ) -> PlayerBodyHandle {
+        let id = state.id;
+        let owner = state.owner;
         if let Some(previous) = self
             .actors_index_mut()
             .players_by_owner
@@ -707,7 +783,7 @@ impl RoomSimulation {
         self.mod_on_player_spawn(id, spawn_frame);
         #[cfg(not(feature = "lua-mods"))]
         self.debug_assert_player_invariants();
-        Ok(handle)
+        handle
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -860,18 +936,14 @@ impl RoomSimulation {
                 .shift_remove(&owner);
         }
         self.remove_actor_status(id.entity);
-        for key in self.status_script_keys_for_wire(id.entity) {
-            if let Some(e) = self.find_status_script_entity(key.0, key.1) {
-                self.world.despawn(e);
-            }
-        }
+        self.retire_body_status_scripts(handle.entity);
         Arc::make_mut(&mut self.actors_index_mut().retired_entity_ids).insert(id.entity);
         if let Some(new_owner) = transfer_pets_to {
             super::mine_room::transfer_body_mines_ecs(&mut self.world, id.entity, new_owner);
             self.transfer_owner_pets_and_deployables(id.entity, new_owner);
         } else {
             // A replaced or removed body retires mines, projectile fields, in-flight
-            // projectiles, aura/staff links, soul anchors, and transitive pets/deployables.
+            // projectiles, staff links, soul anchors, and transitive pets/deployables.
             super::mine_room::retire_body_mines_ecs(&mut self.world, id.entity);
             self.retire_owner_projectile_fields(id.entity);
             self.retire_body_flights(id);
@@ -879,16 +951,13 @@ impl RoomSimulation {
                 .world
                 .iter_entities()
                 .filter_map(|e| {
-                    let aura = e
-                        .get::<super::status_scripts::ActiveAuraStatusComponent>()
-                        .is_some_and(|a| a.key.0 == id.entity || a.key.2 == id.entity);
                     let staff = e
                         .get::<super::WitchStaffLinkComponent>()
                         .is_some_and(|l| l.source_wire == id.entity || l.target_wire == id.entity);
                     let soul = e
                         .get::<super::SoulAnchorComponent>()
                         .is_some_and(|s| s.body == id);
-                    (aura || staff || soul).then_some(e.id())
+                    (staff || soul).then_some(e.id())
                 })
                 .collect();
             for stale in stale_entities {
@@ -971,7 +1040,11 @@ impl RoomSimulation {
             let tick = self.spatial().spatial_frame.as_ref().map_or(0, |(t, _)| *t);
             self.mod_on_player_leave(owner, handle.id, tick);
         }
-        self.despawn_player_handle(handle).then_some(handle.id)
+        if !self.despawn_player_handle(handle) {
+            return None;
+        }
+        self.note_workshop_departure(owner);
+        Some(handle.id)
     }
 
     pub fn clear_players(&mut self) {

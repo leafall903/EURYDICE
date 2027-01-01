@@ -448,8 +448,8 @@ impl TriangleIndex {
         let (Some(mut x), Some(mut z)) = (cell(ox), cell(oz)) else {
             return Ok(None);
         };
-        let (step_x, mut next_x, delta_x) = ray_axis(ox, dx, x);
-        let (step_z, mut next_z, delta_z) = ray_axis(oz, dz, z);
+        let (step_x, mut next_x) = ray_axis(ox, dx, x);
+        let (step_z, mut next_z) = ray_axis(oz, dz, z);
         let mut seen = HashSet::new();
         let mut best = f64::INFINITY;
         let mut hit = None;
@@ -483,17 +483,22 @@ impl TriangleIndex {
             if best <= end || next_x.min(next_z) > length {
                 break;
             }
-            // On an X/Z tie the reference visits the Z neighbor first.
-            if next_x < next_z {
+            // At a mixed-sign corner, floor assigns the point to the column
+            // across the positive step, before we take the negative step.
+            // Measure each boundary from the ray origin. Accumulating rounded
+            // column lengths can reverse that order even for an exact corner.
+            if next_x < next_z || (next_x == next_z && step_x > 0 && step_z < 0) {
                 let Some(next_cell) = x.checked_add(step_x) else {
                     break;
                 };
-                (start, next_x, x) = (next_x, next_x + delta_x, next_cell);
+                (start, x) = (next_x, next_cell);
+                next_x = ray_axis(ox, dx, x).1;
             } else {
                 let Some(next_cell) = z.checked_add(step_z) else {
                     break;
                 };
-                (start, next_z, z) = (next_z, next_z + delta_z, next_cell);
+                (start, z) = (next_z, next_cell);
+                next_z = ray_axis(oz, dz, z).1;
             }
             if visited == MAX_RAY_COLUMNS {
                 return Err(IndexError::RayTraversalLimit);
@@ -518,17 +523,14 @@ impl TriangleIndex {
     }
 }
 
-fn ray_axis(origin: f64, direction: f64, cell: i32) -> (i32, f64, f64) {
+fn ray_axis(origin: f64, direction: f64, cell: i32) -> (i32, f64) {
     let step = if direction > 0.0 { 1 } else { -1 };
-    if direction.abs() <= RAY_EPSILON {
-        return (step, f64::INFINITY, f64::INFINITY);
+    // Even a tiny component can cross a nearby column boundary.
+    if direction == 0.0 {
+        return (step, f64::INFINITY);
     }
     let boundary = (f64::from(cell) + f64::from(i32::from(direction > 0.0))) * CELL_WIDTH;
-    (
-        step,
-        (boundary - origin) / direction,
-        CELL_WIDTH / direction.abs(),
-    )
+    (step, (boundary - origin) / direction)
 }
 
 #[cfg(test)]

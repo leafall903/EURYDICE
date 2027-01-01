@@ -26,7 +26,7 @@ pub(super) struct Peer {
 #[derive(Default)]
 pub(super) struct CombatUi {
     notices: VecDeque<PendingCombatNotice>,
-    replacements: VecDeque<(Duration, BotReplacement)>,
+    replacements: VecDeque<PendingBotReplacement>,
     /// Recent `(shooter_body, target, shot_frame, critical, killed)` hit notices
     /// already admitted to the wire, preventing multi-pellet shotguns (Doomfist,
     /// Reaper) whose pellets land across adjacent ticks from replaying hit dings.
@@ -35,6 +35,22 @@ pub(super) struct CombatUi {
     /// throttled to ~100ms (6 ticks) so continuous beams emit crisp heal cues.
     recent_heal_notices: VecDeque<(BodyId, u32, u32)>,
     payload_voice: crate::room_primitives::RoomVoiceRouter,
+}
+
+struct PendingBotReplacement {
+    expires: Duration,
+    retired: u32,
+    // None means the unseen successor was itself removed. The predecessor
+    // still owes its normal terminal health and notice deliveries.
+    successor: Option<PendingBotCreate>,
+}
+
+struct PendingBotCreate {
+    created: EntityUpdate,
+    waits_for_presentation: bool,
+    // Another viewer may already be fighting this generation while its
+    // predecessor still waits for this viewer's terminal notice or health.
+    health: Option<EntityUpdate>,
 }
 
 impl CombatUi {
@@ -319,25 +335,97 @@ impl Peer {
         self.queue_notice(notice, CombatAudience::Shooter(body));
     }
 
-    pub(super) fn queue_bot_replacement(&mut self, replacement: BotReplacement, expires: Duration) {
-        if let Some((_, pending)) = self
-            .combat_ui
-            .replacements
-            .iter_mut()
-            .find(|(_, pending)| pending.created.entity == replacement.retired)
-        {
+    pub(super) fn queue_replacements_and_health(
+        &mut self,
+        replacements: &[BotReplacement],
+        health: &[EntityUpdate],
+        now: Duration,
+    ) {
+        if self.world.world_started() {
+            let expires = now.saturating_add(SILENCE_TIME);
+            for change in replacements {
+                self.queue_bot_replacement(change.clone(), expires);
+            }
+        }
+        for update in health {
+            if let Some(pending) = self
+                .combat_ui
+                .replacements
+                .iter_mut()
+                .filter_map(|pending| pending.successor.as_mut())
+                .find(|pending| pending.created.entity == update.entity)
+            {
+                // Bot vitals are cumulative, as in WorldDelivery::queue_health.
+                pending.health = Some(update.clone());
+            } else {
+                self.world.queue_health(update.clone());
+            }
+        }
+    }
+
+    fn replace_unseen_bot(&mut self, retired: u32, successor: Option<PendingBotCreate>) -> bool {
+        if let Some(pending) = self.combat_ui.replacements.iter_mut().find(|pending| {
+            pending
+                .successor
+                .as_ref()
+                .is_some_and(|next| next.created.entity == retired)
+        }) {
             // Intermediate generations held here were never published to this peer.
-            pending.created = replacement.created;
-            pending.waits_for_presentation = replacement.waits_for_presentation;
-        } else if self.world.tracks_current_bot(replacement.retired) {
+            pending.successor = successor;
+            self.combat_ui
+                .notices
+                .retain(|pending| pending.notice.required_identity() != Some(retired));
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn retire_enemy(&mut self, entity: u32) {
+        if !self.replace_unseen_bot(entity, None) {
+            self.world.retire_enemy(entity);
+        }
+    }
+
+    pub(super) fn queue_bot_replacement(&mut self, replacement: BotReplacement, expires: Duration) {
+        let BotReplacement {
+            retired,
+            created,
+            waits_for_presentation,
+        } = replacement;
+        let successor = Some(PendingBotCreate {
+            created,
+            waits_for_presentation,
+            health: None,
+        });
+        if self.world.tracks_current_bot(retired) {
             self.combat_ui
                 .replacements
-                .push_back((expires, replacement));
+                .push_back(PendingBotReplacement {
+                    expires,
+                    retired,
+                    successor,
+                });
+        } else {
+            self.replace_unseen_bot(retired, successor);
         }
     }
 
     pub(super) fn queue_combat_notice(&mut self, notice: CombatNotice) {
         self.queue_notice(notice, CombatAudience::Legacy);
+    }
+
+    pub(super) fn change_viewer_team(&mut self, team: u8, simulation: &mut RoomSimulation) {
+        self.world.change_viewer_team(team, simulation);
+        // A viewer may leave and return to the same team between polls. Stop
+        // the old sequence here, without disturbing already reliable messages.
+        let router = &mut self.combat_ui.payload_voice;
+        if router
+            .follow_up
+            .as_ref()
+            .is_some_and(|cue| cue.team != team)
+        {
+            router.clear();
+        }
     }
 
     pub(super) fn advance_payload_voice(
@@ -590,12 +678,12 @@ impl Peer {
             }
         }
         for _ in 0..self.combat_ui.replacements.len() {
-            let (expires, replacement) = self
+            let pending = self
                 .combat_ui
                 .replacements
                 .pop_front()
                 .ok_or(RoomError::Invariant("pending bot replacement disappeared"))?;
-            let entity = replacement.retired;
+            let entity = pending.retired;
             if !self.world.tracks_current_bot(entity) {
                 continue;
             }
@@ -608,17 +696,28 @@ impl Peer {
             // A live replacement can itself have a pending create behind the
             // earlier generation's destroy. Keep that ordering across respawns.
             if !self.world.identity_ready(entity)
-                || (now < expires
+                || (now < pending.expires
                     && (has_notice || waiting_for_reliable || self.world.health_pending(entity)))
             {
-                self.combat_ui
-                    .replacements
-                    .push_back((expires, replacement));
+                self.combat_ui.replacements.push_back(pending);
             } else {
                 self.combat_ui
                     .notices
                     .retain(|pending| pending.notice.required_identity() != Some(entity));
-                self.world.replace_bot(replacement);
+                let Some(next) = pending.successor else {
+                    self.world.retire_enemy(entity);
+                    continue;
+                };
+                self.world.replace_bot(BotReplacement {
+                    retired: entity,
+                    created: next.created,
+                    waits_for_presentation: next.waits_for_presentation,
+                });
+                if let Some(update) = next.health {
+                    // The regular delivery path waits for the create ACK and
+                    // retains the latest revision across transport loss.
+                    self.world.queue_health(update);
+                }
             }
         }
         Ok(())

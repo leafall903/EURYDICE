@@ -69,6 +69,10 @@ fn confirmed_elimination_reaches_complete_gameplay_listeners_with_sampled_dead_t
         };
         let mut server = entry(6, message, json!([parameter(0x15, base + 7)]), 7);
         server["server_only"] = json!(true);
+        let mut dynamic = entry(11, message, json!([parameter(0x15, base + 11)]), 9);
+        dynamic["fields"]["m_gameMessage"] = var(base + 10, false);
+        let mut client = entry(12, message, json!([parameter(0x15, base + 12)]), 9);
+        client["client_only"] = json!(true);
         let model = graph(
             index,
             vec![
@@ -116,9 +120,11 @@ fn confirmed_elimination_reaches_complete_gameplay_listeners_with_sampled_dead_t
                     None,
                     json!({"m_out_Var":var(base+6,false),"m_value":true}),
                 ),
+                dynamic,
+                client,
             ],
             json!([]),
-            json!([0, 3, 4, 5, 6]),
+            json!([0, 3, 4, 5, 6, 11, 12]),
         );
         models.push(model);
         let mut root = Root::new(id, index);
@@ -129,6 +135,7 @@ fn confirmed_elimination_reaches_complete_gameplay_listeners_with_sampled_dead_t
             (base + 6, Value::Bool(false)),
             (base + 8, Value::Bool(false)),
             (base + 9, Value::Bool(false)),
+            (base + 10, Value::Asset(message)),
         ]);
         roots.push(root);
     }
@@ -189,6 +196,14 @@ fn confirmed_elimination_reaches_complete_gameplay_listeners_with_sampled_dead_t
         assert_eq!(vars[&(base + 6)], Value::Bool(false));
         assert_eq!(vars[&(base + 8)], Value::Bool(true));
         assert_eq!(vars[&(base + 9)], Value::Bool(true));
+        assert!(
+            !vars.contains_key(&(base + 11)),
+            "a mutable topic cannot subscribe to authenticated eliminations"
+        );
+        assert!(
+            !vars.contains_key(&(base + 12)),
+            "the client-only listener must stay isolated"
+        );
     }
     assert_eq!(
         world.existence_reads.get(),
@@ -201,6 +216,22 @@ fn confirmed_elimination_reaches_complete_gameplay_listeners_with_sampled_dead_t
         assert_eq!(
             component
                 .queue_authored_elimination_event(Arc::new(invalid), true)
+                .unwrap(),
+            0
+        );
+    }
+    for status in [
+        None,
+        Some(RoomEntityStatus {
+            team: Some(1),
+            alive: true,
+        }),
+    ] {
+        let mut unconfirmed = (*facts).clone();
+        unconfirmed.room_status = status;
+        assert_eq!(
+            component
+                .queue_authored_elimination_event(Arc::new(unconfirmed), true)
                 .unwrap(),
             0
         );

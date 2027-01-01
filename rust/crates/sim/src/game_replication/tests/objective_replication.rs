@@ -1284,17 +1284,19 @@ fn present_bot_controllers_updates_hidden_practice_target_name_and_hero_on_swap(
             .simulation_mut()
             .set_practice_target_hero(hero_b, FIRST_TICK + 10)
     );
-    let retired = scene.simulation_mut().take_retired_enemies();
-    assert_eq!(retired, vec![BOT_ENTITY]);
-    let [created]: [EntityUpdate; 1] = scene
-        .simulation_mut()
-        .take_created()
-        .try_into()
-        .expect("swapped target create");
-    let new_body = created.entity;
-    world.retire_enemy(BOT_ENTITY);
-    world.create_bot(created);
+    let sim = scene.simulation_mut();
+    let [change] = sim.events().bot_replacements.as_slice() else {
+        panic!("expected exactly one target replacement");
+    };
+    assert_eq!(change.retired, BOT_ENTITY);
+    let new_body = change.created.entity;
+    world.replace_bot(change.clone());
+    assert!(sim.take_retired_enemies().is_empty());
+    assert!(sim.take_created().is_empty());
     let swap_records: Vec<_> = world.ready().iter().map(|ready| ready.tracked()).collect();
+    assert_eq!(swap_records.len(), 2);
+    assert_eq!(swap_records[0].update.entity, BOT_ENTITY);
+    assert_eq!(swap_records[1].update.entity, new_body);
     world.sent(&eligible(&world));
     for record in swap_records {
         world.acknowledge(outcome(record, true), Duration::ZERO);

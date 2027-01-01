@@ -1,0 +1,279 @@
+{
+  "schema_version": 1,
+  "case_id": "projectile.owner-fuse-contact.v1",
+  "target_build": 104319,
+  "scope": "Only a live authored receiver before the first obstruction admits owner damage. Keep the native lease until the script retires.",
+  "input": {
+    "near_x": -3,
+    "far_x": 4,
+    "landed_x": -5,
+    "foreign_x": -6,
+    "tag": "0x0D80000000000321"
+  },
+  "expected": {
+    "source_variable": 700,
+    "tags_variable": 701,
+    "retirement_ticks": 20
+  },
+  "bundle": {
+    "version": 1,
+    "missing": [],
+    "bodies": {},
+    "persistent_projectiles": {
+      "0x0400000000007130": {
+        "graphs": [
+          {
+            "graph": 1,
+            "m_75408640": 0
+          }
+        ],
+        "graph_refs": [
+          1
+        ],
+        "components": [
+          "STUStatescriptComponent",
+          "STUProjectileVisualComponent"
+        ]
+      },
+      "0x0400000000007131": {
+        "graphs": [],
+        "graph_refs": [],
+        "components": [
+          "STUModelComponent"
+        ]
+      }
+    },
+    "graphs": [
+      {
+        "index": 1,
+        "items": 7,
+        "states": [
+          3,
+          6
+        ],
+        "entries": [
+          0,
+          5
+        ],
+        "remote": [],
+        "sync_vars": [],
+        "containers": {},
+        "unknown_nodes": [],
+        "fields": {},
+        "header": {
+          "m_nodesBitCount": 3,
+          "m_statesBitCount": 1,
+          "m_remoteSyncNodesBitCount": 0,
+          "m_syncVarsBitCount": 0
+        },
+        "nodes": [
+          {
+            "pos": 0,
+            "class": "STUStatescriptEntryGameMessage",
+            "uid": 0,
+            "rid": 0,
+            "remote": -1,
+            "state": null,
+            "client_only": false,
+            "server_only": false,
+            "fields": {
+              "m_gameMessage": {
+                "$": "STUConfigVarGameMessage",
+                "m_gameMessage": "0x02400000000000C8"
+              },
+              "m_params": [
+                {
+                  "$": "STU_EF930FD7",
+                  "m_B5051BCE": "0x0A40000000000012",
+                  "m_out_Var": {
+                    "$": "STUConfigVarDynamic",
+                    "m_identifier": 600,
+                    "m_60DB8F99": 0
+                  }
+                },
+                {
+                  "$": "STU_EF930FD7",
+                  "m_B5051BCE": "0x0A4000000000003D",
+                  "m_out_Var": {
+                    "$": "STUConfigVarDynamic",
+                    "m_identifier": 601,
+                    "m_60DB8F99": 0
+                  }
+                }
+              ],
+              "m_outPlug": {
+                "$": "STUStatescriptOutputPlug",
+                "links": [
+                  [
+                    1,
+                    "m_inPlug"
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "pos": 1,
+            "class": "STUStatescriptActionSetVar",
+            "uid": 1,
+            "rid": 1,
+            "remote": -1,
+            "state": null,
+            "client_only": false,
+            "server_only": false,
+            "fields": {
+              "m_ADEB6E05": 1,
+              "m_2BBEEAB8": 0,
+              "m_out_Var": {
+                "$": "STUConfigVarDynamic",
+                "m_identifier": 700,
+                "m_60DB8F99": 0
+              },
+              "m_value": {
+                "$": "STUConfigVarDynamic",
+                "m_identifier": 600,
+                "m_60DB8F99": 0
+              },
+              "m_outPlug": {
+                "$": "STUStatescriptOutputPlug",
+                "links": [
+                  [
+                    2,
+                    "m_inPlug"
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "pos": 2,
+            "class": "STUStatescriptActionSetVar",
+            "uid": 2,
+            "rid": 2,
+            "remote": -1,
+            "state": null,
+            "client_only": false,
+            "server_only": false,
+            "fields": {
+              "m_ADEB6E05": 1,
+              "m_2BBEEAB8": 0,
+              "m_out_Var": {
+                "$": "STUConfigVarDynamic",
+                "m_identifier": 701,
+                "m_60DB8F99": 0
+              },
+              "m_value": {
+                "$": "STUConfigVarDynamic",
+                "m_identifier": 601,
+                "m_60DB8F99": 0
+              },
+              "m_outPlug": {
+                "$": "STUStatescriptOutputPlug",
+                "links": [
+                  [
+                    3,
+                    "m_beginPlug"
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "pos": 3,
+            "class": "STUStatescriptStateWait",
+            "uid": 3,
+            "rid": 3,
+            "remote": -1,
+            "state": 0,
+            "client_only": false,
+            "server_only": false,
+            "fields": {
+              "m_2BBEEAB8": 1,
+              "m_timeout": 0.128,
+              "m_onFinishedPlug": {
+                "$": "STUStatescriptOutputPlug",
+                "links": [
+                  [
+                    4,
+                    "m_inPlug"
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "pos": 4,
+            "class": "STU_523EE38D",
+            "uid": 4,
+            "rid": 4,
+            "remote": -1,
+            "state": null,
+            "client_only": false,
+            "server_only": false,
+            "fields": {
+              "m_entity": {
+                "$": "STU_B5A0CAF0"
+              },
+              "m_ADEB6E05": 1,
+              "m_2BBEEAB8": 0
+            }
+          },
+          {
+            "pos": 5,
+            "class": "STUStatescriptEntryGameMessage",
+            "uid": 5,
+            "rid": 5,
+            "remote": -1,
+            "state": null,
+            "client_only": false,
+            "server_only": false,
+            "fields": {
+              "m_gameMessage": {
+                "$": "STUConfigVarGameMessage",
+                "m_gameMessage": "0x02400000000005D4"
+              },
+              "m_outPlug": {
+                "$": "STUStatescriptOutputPlug",
+                "links": [
+                  [
+                    6,
+                    "m_beginPlug"
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "pos": 6,
+            "class": "STUStatescriptStateChaseVar",
+            "uid": 6,
+            "rid": 6,
+            "remote": -1,
+            "state": 1,
+            "client_only": false,
+            "server_only": false,
+            "fields": {
+              "m_2BBEEAB8": 1,
+              "m_out_Var": {
+                "$": "STUConfigVarDynamic",
+                "m_identifier": 702,
+                "m_60DB8F99": 0
+              },
+              "m_destination": 0,
+              "m_EB0FC261": 1,
+              "m_onFinishedPlug": {
+                "$": "STUStatescriptOutputPlug",
+                "links": [
+                  [
+                    3,
+                    "m_beginPlug"
+                  ]
+                ]
+              }
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -29,6 +29,7 @@ use crate::{
 };
 
 mod charge_compatibility;
+mod message_entries;
 mod raycast_receiver;
 mod store;
 mod validation;
@@ -804,6 +805,8 @@ pub struct Graph {
     #[serde(skip)]
     entry_handlers: BTreeMap<EntryTopic, Vec<usize>>,
     #[serde(skip)]
+    dynamic_message_entries: Vec<usize>,
+    #[serde(skip)]
     authored_logical_button_slots: Vec<u16>,
     #[serde(skip)]
     owner: WireSlots,
@@ -1223,17 +1226,10 @@ impl Graph {
                 )));
             }
             self.by_rid[usize::from(node.rid)] = Some(index);
-            let topic = node.host_event_kind().map(EntryTopic::Host).or_else(|| {
-                node.game_message_id()
-                    .filter(|_| {
-                        node.runs_on_server()
-                            && (node.is_message_entry()
-                                || (node.is_state() && node.state.is_some()))
-                    })
-                    .map(EntryTopic::Message)
-            });
-            if let Some(topic) = topic {
+            if let Some(topic) = node.indexed_entry_topic() {
                 self.entry_handlers.entry(topic).or_default().push(index);
+            } else if node.is_dynamic_message_entry() {
+                self.dynamic_message_entries.push(index);
             }
         }
         if !held_inputs.is_empty() {
@@ -1393,14 +1389,6 @@ impl Graph {
             .flatten()
             .filter_map(|value| u16::try_from(value.as_u64()?).ok())
             .chain(self.authored_logical_button_slots.iter().copied())
-    }
-
-    pub(crate) fn entry_handlers(&self, topic: EntryTopic) -> impl Iterator<Item = &Node> {
-        self.entry_handlers
-            .get(&topic)
-            .into_iter()
-            .flatten()
-            .map(|&index| &self.nodes[index])
     }
 
     pub fn node(&self, pos: u16) -> Option<&Node> {

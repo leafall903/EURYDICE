@@ -289,6 +289,10 @@ pub fn player_entity_variables(body: &Body, health: f64, maximum_health: f64) ->
 mod component_events;
 mod component_host;
 mod component_ops;
+#[cfg(feature = "node-observations")]
+mod execution_window;
+#[cfg(feature = "node-observations")]
+pub use execution_window::{ExecutionEvent, ExecutionSample, ExecutionWindow};
 mod physics_contact;
 mod workshop_ops;
 pub use physics_contact::PhysicsContact;
@@ -336,13 +340,16 @@ use shapes::source_key;
 use vm::Vm;
 use voice::InstanceContext;
 
+/// Instance and graph identity remain available after the primary retires.
+type StatusScriptKey = (u16, u32);
+
 /// A single body using the same authored graph engine as one-shot initialization.
 #[derive(Clone)]
 pub struct Component {
     graphs: Arc<GraphStore>,
     machine: Machine,
     halted: bool,
-    status_children: std::collections::BTreeMap<u16, Vec<(u16, u32)>>,
+    status_children: BTreeMap<StatusScriptKey, Vec<StatusScriptKey>>,
 }
 
 impl Component {
@@ -560,7 +567,7 @@ impl Component {
             graphs,
             machine,
             halted: false,
-            status_children: std::collections::BTreeMap::new(),
+            status_children: BTreeMap::new(),
         })
     }
 

@@ -1,5 +1,6 @@
 use super::*;
 use crate::{
+    game_bots::{BOT_ENTITY, Bot},
     game_heroes::{CASSIDY, HeroCatalog},
     script_player::fixture_body_factory,
     vitals::Death,
@@ -12,6 +13,13 @@ const ORIGINAL_SKIN: SkinTheme = SkinTheme {
 };
 
 fn respawn_scene(viewer: &PlayerAppearance<'_>) -> (PreparedScene, WorldDelivery, BodyId) {
+    respawn_scene_with_bots(viewer, Vec::new())
+}
+
+fn respawn_scene_with_bots(
+    viewer: &PlayerAppearance<'_>,
+    bots: Vec<Bot>,
+) -> (PreparedScene, WorldDelivery, BodyId) {
     let catalog = serde_json::json!({
         format!("0x{SOLDIER:016X}"): {
             "name": "First respawn fixture", "class": "Damage", "body": "0x0400000000000001"
@@ -20,8 +28,9 @@ fn respawn_scene(viewer: &PlayerAppearance<'_>) -> (PreparedScene, WorldDelivery
             "name": "Second respawn fixture", "class": "Damage", "body": "0x0400000000000001"
         }
     });
-    let mut scene = PreparedScene::fixture_for_owner_admission(
+    let mut scene = PreparedScene::fixture_for_owner_admission_with_bots(
         HeroCatalog::from_json(&catalog.to_string()).unwrap(),
+        bots,
     );
     let (factory, _) = fixture_body_factory();
     scene.owner_body_factory = Some(Arc::new(move |_, spawn, setup| {
@@ -62,6 +71,194 @@ fn respawn_scene(viewer: &PlayerAppearance<'_>) -> (PreparedScene, WorldDelivery
         .unwrap();
     assert!(damage.killed);
     (scene, world, id)
+}
+
+fn death_wait_contract() -> serde_json::Value {
+    serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/player-death-wait-v1.json"
+    ))
+    .unwrap()
+}
+
+fn camera_scene(
+    viewer: &PlayerAppearance<'_>,
+) -> (PreparedScene, WorldDelivery, BodyId, Duration, Duration) {
+    let contract = death_wait_contract();
+    let due = Duration::from_millis(contract["input"]["respawn_ms"].as_u64().unwrap());
+    let delay = Duration::from_millis(contract["expected"]["camera_delay_ms"].as_u64().unwrap());
+    // At equal distance the lower wire wins. The enemy has the lowest wire.
+    let bots = [1, 0, 0]
+        .into_iter()
+        .enumerate()
+        .map(|(index, team)| {
+            let mut bot = Bot::fixture_walker([1.0; 3]);
+            bot.entity = BOT_ENTITY + u32::try_from(index).unwrap();
+            Arc::make_mut(&mut bot.spawn).team = team;
+            bot
+        })
+        .collect();
+    let (mut scene, mut world, dead) = respawn_scene_with_bots(viewer, bots);
+    scene.simulation_mut().schedule_player_respawn(dead, due);
+    world.advance_player_death_wait(scene.simulation_mut(), Duration::ZERO);
+    for update in scene.simulation().initial_creates().unwrap() {
+        world.create_bot(update);
+    }
+    (scene, world, dead, delay, due)
+}
+
+fn assert_no_camera(world: &WorldDelivery) {
+    assert!(
+        !world
+            .queued
+            .iter()
+            .any(|record| matches!(record.delivery, Delivery::DeathSpectate { .. }))
+    );
+}
+
+fn send_camera(world: &mut WorldDelivery, dead: BodyId, target: u32) -> Arc<Record> {
+    use crate::world::ComponentValue::Entity;
+    let mut cameras = world.ready().into_iter().filter_map(|ready| {
+        let record = ready.tracked();
+        matches!(record.delivery, Delivery::DeathSpectate { .. }).then_some((ready.index, record))
+    });
+    let (index, record) = cameras.next().unwrap();
+    assert!(cameras.next().is_none());
+    assert_eq!(record.update.entity, OWNER);
+    let Some(Operation::Update(components)) = &record.update.operation else {
+        panic!("camera needs an owner component update");
+    };
+    assert_eq!(components.len(), 1);
+    assert_eq!(
+        u64::from(components[0].index),
+        death_wait_contract()["expected"]["camera_component"]
+            .as_u64()
+            .unwrap()
+    );
+    assert_eq!(
+        components[0].fields,
+        vec![
+            Some(Entity(dead.entity)),
+            Some(Entity(target)),
+            Some(Entity(dead.entity))
+        ]
+    );
+    world.sent(&[index]);
+    record
+}
+
+#[test]
+fn death_camera_waits_for_creates_retries_only_the_latest_view_and_expires_on_respawn() {
+    let viewer = PlayerAppearance {
+        entity: OWNER,
+        slot: 0,
+        team: 0,
+        card: &PlayerCard::default(),
+    };
+    let (mut scene, mut world, dead, delay, due) = camera_scene(&viewer);
+    let a = BOT_ENTITY + 2;
+    let b = BOT_ENTITY + 1;
+    let mut deferred = Vec::new();
+    let mut indices = Vec::new();
+    let mut admitted = Vec::new();
+    for ready in world.ready() {
+        let record = ready.tracked();
+        indices.push(ready.index);
+        if matches!(record.delivery, Delivery::BotCreate { .. })
+            && record.update.entity != BOT_ENTITY
+        {
+            deferred.push(record);
+        } else {
+            admitted.push(record);
+        }
+    }
+    world.sent(&indices);
+    for record in admitted {
+        world.acknowledge(outcome(record, true), Duration::ZERO);
+    }
+    assert!(world.owner_body_ready(dead));
+    assert!(world.identity_ready(BOT_ENTITY));
+    assert_eq!(deferred.len(), 2);
+    deferred.sort_by_key(|record| record.update.entity);
+    world.advance_player_death_wait(scene.simulation_mut(), delay);
+    assert_no_camera(&world);
+    world.acknowledge(outcome(deferred.pop().unwrap(), true), delay);
+    world.advance_player_death_wait(scene.simulation_mut(), delay);
+    let first = send_camera(&mut world, dead, a);
+    world.acknowledge(outcome(first, false), delay);
+    let retry = send_camera(&mut world, dead, a);
+    world.acknowledge(outcome(deferred.pop().unwrap(), true), delay);
+    world.advance_player_death_wait(scene.simulation_mut(), delay);
+    let second = send_camera(&mut world, dead, b);
+    scene
+        .simulation_mut()
+        .kill_bot_for_test(b, FIRST_TICK + 1, delay);
+    world.advance_player_death_wait(scene.simulation_mut(), delay);
+    world.acknowledge(outcome(retry, false), delay);
+    world.acknowledge(outcome(second, false), delay);
+    let current = send_camera(&mut world, dead, a);
+    world.acknowledge(outcome(current, true), delay);
+    world.advance_player_death_wait(scene.simulation_mut(), delay);
+    assert_no_camera(&world);
+    assert!(world.temporary_control.is_none());
+    world.retire_enemy(a);
+    world.advance_player_death_wait(scene.simulation_mut(), delay);
+    let returning = send_camera(&mut world, dead, dead.entity);
+    world
+        .advance_player_respawn(&mut scene, &viewer, FIRST_TICK + 2, RETAIL_QUANTA, due)
+        .unwrap();
+    assert!(world.active_body_id().unwrap().generation > dead.generation);
+    world.acknowledge(outcome(returning, false), due);
+    assert_no_camera(&world);
+}
+
+#[test]
+fn death_camera_waits_for_pet_return_and_drops_in_flight_views_on_team_change() {
+    let viewer = PlayerAppearance {
+        entity: OWNER,
+        slot: 0,
+        team: 0,
+        card: &PlayerCard::default(),
+    };
+    let (mut scene, mut world, dead, delay, _) = camera_scene(&viewer);
+    payload::flush(&mut world);
+    assert!(world.owner_body_ready(dead));
+    world.advance_player_death_wait(scene.simulation_mut(), delay - Duration::from_nanos(1));
+    assert_no_camera(&world);
+    let target = BOT_ENTITY + 1;
+    world.temporary_control = Some(TemporaryControlDelivery {
+        source: dead,
+        lease: TemporaryControl {
+            key: crate::script_init::MoveToKey {
+                instance: 1,
+                raw: 1,
+                activation: 1,
+                start_ms: 0,
+            },
+            target,
+        },
+        active: false,
+        possession_acked: false,
+        stream: BodyStream::new(target),
+    });
+    let returning = record(
+        OWNER,
+        Delivery::TemporaryPossession {
+            source: dead,
+            target: dead.entity,
+        },
+    );
+    world.acknowledge(outcome(Arc::new(returning), false), delay);
+    world.advance_player_death_wait(scene.simulation_mut(), delay);
+    assert_no_camera(&world);
+    assert!(world.temporary_control.is_some());
+    payload::flush(&mut world);
+    assert!(world.temporary_control.is_none());
+    world.advance_player_death_wait(scene.simulation_mut(), delay);
+    let camera = send_camera(&mut world, dead, target);
+    world.change_viewer_team(1, scene.simulation_mut());
+    world.acknowledge(outcome(camera, false), delay);
+    assert_no_camera(&world);
+    assert!(world.active_body_id().is_none());
 }
 
 #[test]

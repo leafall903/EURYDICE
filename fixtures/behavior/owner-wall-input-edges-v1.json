@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "case_id": "owner-wall-input-edges-v1",
+  "target_build": 104319,
+  "source": "The body movement sampler declares distinct outputs for airborne, mantle and wall drive. A separate input graph observes airborne before a timed jump listener. Ordinary collision contact alone does not admit a wall drive.",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "pending",
+  "input": {
+    "wall_distance": 0.45,
+    "wait_seconds": 0.1,
+    "jump_factor": 1.5,
+    "jump_speed": 5.0,
+    "airborne": 81,
+    "wall": 82,
+    "mantle": 83
+  },
+  "controller_exit": {
+    "both_live": 2,
+    "first_stopped": 1,
+    "released": 0
+  },
+  "steps": [
+    {"buttons": 0, "wall": false, "jump": false},
+    {"buttons": 1, "wall": false, "jump": false},
+    {"buttons": 64, "wall": true, "jump": false},
+    {"buttons": 64, "wall": true, "jump": false},
+    {"buttons": 64, "wall": true, "jump": false},
+    {"buttons": 64, "wall": true, "jump": false},
+    {"buttons": 64, "wall": true, "jump": false},
+    {"buttons": 128, "wall": false, "jump": false},
+    {"buttons": 64, "wall": true, "jump": true},
+    {"buttons": 64, "wall": true, "jump": false},
+    {"buttons": 0, "wall": false, "jump": false}
+  ]
+}

@@ -183,7 +183,7 @@ fn transfer(
         Err(tickets) => {
             let mut error = io::Error::other("a solo match requires exactly one UDP seat");
             for ticket in tickets {
-                error = release(game, ticket.conn, error);
+                error = release(game, &ticket, error);
             }
             return Err(error);
         }
@@ -219,7 +219,7 @@ fn transfer(
         Ok(())
     })();
     if let Err(error) = result {
-        return Err(release(game, handoff.conn, error));
+        return Err(release(game, &handoff, error));
     }
     Ok(LobbySeat {
         account_lo: login.account.account_lo,
@@ -364,7 +364,7 @@ pub fn transfer_prepared_solo(
         Ok(())
     })();
     if let Err(error) = result {
-        return Err(release(game, handoff.conn, error));
+        return Err(release(game, &handoff, error));
     }
     Ok(LobbySeat {
         account_lo: login.account.account_lo,
@@ -420,8 +420,8 @@ pub fn player_card(
     })
 }
 
-fn release(game: &GameService, connection: u32, error: io::Error) -> io::Error {
-    match game.cancel_handoff(connection) {
+fn release(game: &GameService, handoff: &Handoff, error: io::Error) -> io::Error {
+    match game.cancel_waiting_seat(handoff) {
         Ok(_) => error,
         Err(release) => io::Error::new(
             error.kind(),
@@ -638,6 +638,8 @@ mod tests {
         let response = cipher.open(&buffer[..count]).unwrap();
         assert_eq!((response.conn, response.flags), (connection, SYN | ACK));
         assert!(!game.handoff_pending(connection).unwrap());
+        assert!(!game.cancel_waiting_seat(&seat.handoff).unwrap());
+        assert!(game.seat_exists(&seat.handoff).unwrap());
 
         for (index, failed_id, kind) in [
             (0, 20402, io::ErrorKind::BrokenPipe),

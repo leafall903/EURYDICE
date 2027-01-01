@@ -23,15 +23,18 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+mod body_transfer;
 mod capture;
 mod capture_credit;
 mod control;
+pub(crate) mod encounter_gate_loss;
 mod health_pack_placements;
 mod hybrid_handoff_feedback;
 mod npc_chunk_delivery;
 mod overtime;
 pub(crate) mod owner_effects;
 mod owner_fault_shields;
+mod owner_input_boundary;
 mod owner_model;
 mod owner_reselection;
 mod owner_startup_health;
@@ -49,6 +52,7 @@ pub(crate) mod practice_observation;
 mod route_gate_doors;
 mod route_gate_effects;
 mod scene_placement_pose;
+mod snapshot_cost;
 mod spawn_rooms;
 mod timed_body_opening_voice;
 mod timed_body_phase;
@@ -569,6 +573,7 @@ fn eligible(world: &WorldDelivery) -> Vec<usize> {
 
 struct SyntheticOwner {
     component: Component,
+    pending_transfer: Arc<Mutex<Option<u64>>>,
     snapshot_override: Option<Snapshot>,
     graphs: Arc<GraphStore>,
     codecs: CodecTable,
@@ -590,6 +595,23 @@ struct SyntheticOwner {
 }
 
 impl OwnerBodyRuntime for SyntheticOwner {
+    fn set_entity_variable(
+        &mut self,
+        variable: u32,
+        value: crate::script_wire::Value,
+    ) -> Result<(), InitFault> {
+        self.component
+            .set_entity_variable(variable, value, &mut EmptyWorld)
+    }
+
+    fn take_body_swap(&mut self) -> Option<u64> {
+        self.pending_transfer.lock().unwrap().take()
+    }
+
+    fn into_component(self: Box<Self>) -> Option<Component> {
+        Some(self.component)
+    }
+
     fn begin_state(
         &mut self,
         _instance: u16,
@@ -815,6 +837,7 @@ fn synthetic_owner_with_vitals(
     .unwrap();
     SyntheticOwner {
         component,
+        pending_transfer: Arc::default(),
         snapshot_override: None,
         graphs,
         codecs: CodecTable::from_json(r#"{"classes":{}}"#).unwrap(),

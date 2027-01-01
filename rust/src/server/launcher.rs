@@ -64,16 +64,7 @@ pub(super) fn prepare_launch_scene(
             wall_time,
             events,
         } => {
-            if lobby.arcade.is_event_card(card)
-                && !lobby.arcade.is_offered_for_events(card, events, wall_time)
-            {
-                return Ok(None);
-            }
-            let active_celebrations = active_celebration_types(events);
-            let candidates = lobby
-                .queues
-                .candidates(card, &active_celebrations, rotation_seed);
-            for candidate in candidates {
+            for candidate in queue_candidates(lobby, card, wall_time, events, rotation_seed) {
                 if let Some(scene) = prepare_queue_candidate(lobby, &candidate)? {
                     return Ok(Some(PreparedLaunch {
                         scene,
@@ -86,6 +77,23 @@ pub(super) fn prepare_launch_scene(
             Ok(None)
         }
     }
+}
+
+pub(super) fn queue_candidates(
+    lobby: &Lobby,
+    card: u64,
+    wall_time: u64,
+    events: &[String],
+    rotation_seed: u64,
+) -> Vec<QueueMapCandidate> {
+    if lobby.arcade.is_event_card(card)
+        && !lobby.arcade.is_offered_for_events(card, events, wall_time)
+    {
+        return Vec::new();
+    }
+    lobby
+        .queues
+        .candidates(card, &active_celebration_types(events), rotation_seed)
 }
 
 /// Try to resolve and prepare a single `QueueMapCandidate` against `MapCatalog`
@@ -107,13 +115,7 @@ pub(crate) fn prepare_queue_candidate_parts(
     assets: &crate::scene_assets::SceneAssets,
     candidate: &QueueMapCandidate,
 ) -> io::Result<Option<PreparedScene>> {
-    let Some(map) = maps.game_map(
-        candidate.map_guid,
-        candidate.mode_guid,
-        &candidate.mode_name,
-        candidate.free_for_all,
-        &candidate.team_sizes,
-    ) else {
+    let Some(map) = resolve_queue_map(maps, assets.graphs(), candidate) else {
         return Ok(None);
     };
     let prepared = if let Some(jk) = candidate.junkenstein {
@@ -122,7 +124,12 @@ pub(crate) fn prepare_queue_candidate_parts(
         assets.prepare(map)
     };
     match prepared {
-        Ok(scene) if scene.movement_ready() => Ok(Some(scene)),
+        Ok(scene)
+            if scene.movement_ready()
+                && (!scene.map().pve_encounter || scene.encounter_snapshot().is_some()) =>
+        {
+            Ok(Some(scene))
+        }
         Ok(_) => Ok(None),
         Err(error)
             if matches!(
@@ -130,10 +137,48 @@ pub(crate) fn prepare_queue_candidate_parts(
                 io::ErrorKind::NotFound | io::ErrorKind::Unsupported | io::ErrorKind::InvalidData
             ) =>
         {
+            if error.kind() == io::ErrorKind::InvalidData {
+                orpheus_core::log_warn!(
+                    "lobby",
+                    "invalid queue scene for map {:#018X}, mode {:#018X}: {error}",
+                    candidate.map_guid,
+                    candidate.mode_guid
+                );
+            }
             Ok(None)
         }
         Err(error) => Err(error),
     }
+}
+
+fn resolve_queue_map(
+    maps: &crate::game_content::MapCatalog,
+    graphs: &crate::script_graph::GraphStore,
+    candidate: &QueueMapCandidate,
+) -> Option<crate::game_content::GameMap> {
+    let map_id = orpheus_core::MapGuid::new(candidate.map_guid);
+    let mode = orpheus_core::ModeGuid::new(candidate.mode_guid);
+    if !maps.queue_enabled(map_id, mode)
+        || candidate
+            .ruleset_guid
+            .is_some_and(|preset| graphs.preset_mode_variables(mode.raw(), preset).is_none())
+    {
+        return None;
+    }
+    let mut map = maps.game_map(
+        map_id.raw(),
+        mode.raw(),
+        &candidate.mode_name,
+        candidate.free_for_all,
+        &candidate.team_sizes,
+    )?;
+    if map.map_guid_typed() != map_id || map.mode_guid_typed() != mode {
+        return None;
+    }
+    if let Some(preset) = candidate.ruleset_guid {
+        map.preset_guid = preset;
+    }
+    Some(map)
 }
 
 /// Launch a solo/queued match via the unified pipeline and emit the retail
@@ -186,6 +231,47 @@ mod tests {
     };
 
     #[test]
+    fn queue_rotation_checks_each_rule_on_the_final_map_before_base_fallback() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/behavior/queue-ruleset-binding-v1.json"
+        ))
+        .unwrap();
+        let case = &fixture["input"]["alternates"];
+        let queues = QueueCatalog::from_reader(case["queues"].to_string().as_bytes()).unwrap();
+        let maps = MapCatalog::from_json(&case["maps"].to_string()).unwrap();
+        let graphs = crate::script_graph::GraphStore::from_json(
+            &serde_json::to_vec(&case["graphs"]).unwrap(),
+        )
+        .unwrap();
+        let events: Vec<String> =
+            serde_json::from_value(fixture["input"]["events"].clone()).unwrap();
+        let mut candidates = queues.candidates(1, &active_celebration_types(&events), 0);
+        let resolvable = |rows: &[QueueMapCandidate]| {
+            rows.iter()
+                .filter_map(|row| resolve_queue_map(&maps, &graphs, row))
+                .map(|map| {
+                    serde_json::json!([
+                        map.map_guid,
+                        map.mode_guid,
+                        map.preset_guid,
+                        map.free_for_all,
+                        map.team_sizes
+                    ])
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            serde_json::Value::Array(resolvable(&candidates)),
+            case["expected"]
+        );
+        let base = queues.candidates(1, &[], 0);
+        assert_eq!(resolvable(&base), vec![case["expected"][1].clone()]);
+        // A preset known only to the base mode cannot be used by the variant.
+        candidates[1].ruleset_guid = base[0].ruleset_guid;
+        assert_eq!(resolvable(&candidates), resolvable(&base));
+    }
+
+    #[test]
     #[ignore = "tier:t3a-runtime: requires the 104319 runtime in ORPHEUS_RUNTIME_DIR"]
     fn unified_queue_launcher_prepares_quickplay_ai_comp_arcade_and_junkenstein() {
         let runtime = PathBuf::from(std::env::var_os("ORPHEUS_RUNTIME_DIR").unwrap());
@@ -213,6 +299,28 @@ mod tests {
                     assert!(
                         scene.movement_ready(),
                         "{label} scene must be movement-ready"
+                    );
+                    assert_eq!(scene.map().map_guid, candidate.map_guid);
+                    assert_eq!(scene.map().mode_guid, candidate.mode_guid);
+                    assert_eq!(scene.map().preset_guid, candidate.ruleset_guid.unwrap());
+                    assert_eq!(scene.map().team_sizes, candidate.team_sizes);
+                    assert_eq!(scene.map().free_for_all, candidate.free_for_all);
+                    if candidate.junkenstein.is_some() {
+                        assert!(scene.encounter_snapshot().is_some());
+                        let mut missing = candidate.clone();
+                        missing.junkenstein = None;
+                        assert!(
+                            prepare_queue_candidate_parts(&maps, &assets, &missing)
+                                .unwrap()
+                                .is_none()
+                        );
+                    }
+                    let mut unbound = candidate.clone();
+                    unbound.ruleset_guid = Some(u64::MAX);
+                    assert!(
+                        prepare_queue_candidate_parts(&maps, &assets, &unbound)
+                            .unwrap()
+                            .is_none()
                     );
                     prepared_one = true;
                     break;

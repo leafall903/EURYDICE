@@ -109,6 +109,7 @@ fn names_no_script(config: &Json) -> bool {
 #[derive(Clone, Debug, Default)]
 pub struct ProjectileLeases {
     blocks: Vec<LeaseBlock>,
+    scripted_definitions: Vec<u64>,
 }
 
 impl ProjectileLeases {
@@ -150,7 +151,10 @@ impl ProjectileLeases {
                 });
             }
         }
-        Ok(Self { blocks })
+        Ok(Self {
+            blocks,
+            scripted_definitions: Vec::new(),
+        })
     }
 
     /// Inspect authored volley candidates in instance, state and field order.
@@ -207,7 +211,16 @@ impl ProjectileLeases {
             }
             collect_subgraph_indices(graph, &mut visited_graphs, &mut subgraph_queue);
         }
-        Self::new(slot, frame, definitions)
+        let mut leases = Self::new(slot, frame, definitions)?;
+        for block in leases.blocks.iter().step_by(LEASE_WINDOWS as usize) {
+            if graphs
+                .persistent_projectile(block.definition)
+                .is_some_and(|body| body.graphs.iter().any(|binding| binding.graph.is_some()))
+            {
+                leases.scripted_definitions.push(block.definition);
+            }
+        }
+        Ok(leases)
     }
 
     pub fn blocks(&self) -> &[LeaseBlock] {
@@ -467,6 +480,17 @@ impl OwnerProjectiles {
             return None; // the advertised lease has one projectile ID per definition and frame
         }
         self.next = self.next.checked_add(1)?;
+        // A report may already be awaiting its receipt when this shot is
+        // admitted. Keep its acknowledgement, but withdraw the alias claim.
+        for active in &mut self.pending {
+            if active.definition == definition {
+                for report in active.reports.values_mut() {
+                    if report.frame == shot.frame {
+                        report.introduces = false;
+                    }
+                }
+            }
+        }
         let token = ProjectileToken::Predicted(self.next);
         self.pending.push(PendingProjectile {
             token,
@@ -493,15 +517,33 @@ impl OwnerProjectiles {
         identity: impl Fn(u16, u16) -> Option<(u16, u64)>,
         introduces: impl Fn(u16, u16) -> bool,
     ) {
+        // A volley report can cover several ordinals. Its frame may be a
+        // later shot's primary lease, even before that create is acknowledged.
+        // Resolve this once so a late receipt cannot reclaim a retired ID.
+        let primaries: Vec<_> = self
+            .pending
+            .iter()
+            .filter(|active| active.shot.frame == frame)
+            .map(|active| active.definition)
+            .collect();
         for pending in &mut self.pending {
             let shot = &pending.shot;
             if (shot.frame..=shot.frame.saturating_add(REPORT_WINDOW)).contains(&frame)
                 && identity(shot.instance, shot.raw_state)
                     == Some((shot.activation, shot.activation_ms))
             {
+                // Every confirmed ID gets a native create and its own script stream.
+                // A later introduction acknowledges the original scripted actor,
+                // never a second instance of that actor at the report frame.
+                let scripted = self
+                    .leases
+                    .scripted_definitions
+                    .contains(&pending.definition);
                 pending.reports.entry(last).or_insert(OwnerReport {
                     frame,
-                    introduces: introduces(shot.instance, shot.raw_state),
+                    introduces: !scripted
+                        && !primaries.contains(&pending.definition)
+                        && introduces(shot.instance, shot.raw_state),
                     arrived: None,
                 });
             }
@@ -724,7 +766,11 @@ impl OwnerProjectiles {
                             entity,
                             explosion_frame: impact_frame,
                             impact_point: impact_frame.and(pending.release_point),
-                            authoritative_explosion: pending.authoritative_explosion,
+                            // Aliases have independent create receipts, but the
+                            // first delivered release owns the flight's only blast.
+                            authoritative_explosion: std::mem::take(
+                                &mut pending.authoritative_explosion,
+                            ),
                             impact_count: pending.impact_count,
                         });
                         *state = Confirmation::Released;
@@ -783,6 +829,7 @@ fn retire(
     impact_frame: Option<u32>,
     out: &mut Vec<ProjectileDelivery>,
 ) {
+    let mut blast = pending.authoritative_explosion;
     for (&entity, &state) in &pending.creates {
         occupied.remove(&entity);
         if state != Confirmation::Released {
@@ -792,7 +839,9 @@ fn retire(
                 entity,
                 explosion_frame: impact_frame.filter(|_| arrived),
                 impact_point: impact_frame.filter(|_| arrived).and(pending.release_point),
-                authoritative_explosion: pending.authoritative_explosion && arrived,
+                authoritative_explosion: arrived
+                    && impact_frame.is_some()
+                    && std::mem::take(&mut blast),
                 impact_count: pending.impact_count,
             });
         }

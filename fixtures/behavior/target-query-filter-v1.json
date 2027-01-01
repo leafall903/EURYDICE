@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "case_id": "target-query-filter-v1",
+  "target_build": 104319,
+  "source": "Synthetic actor classes and relationships from the native filter contract. The spatial host must retain either kind of any-match before applying all, exclusion, tags and the VM target limit.",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "pending",
+  "actors": [
+    [7100, 255, [0.0, 0.0, 1.5]],
+    [7201, 0, [0.0, 0.0, 2.0]],
+    [7202, 1, [0.0, 0.0, 3.0]],
+    [7203, 1, [0.0, 0.0, 4.0]]
+  ],
+  "unclassified_actor": "The leading target has no native team bit. It cannot consume a target slot or invalidate later eligible actors.",
+  "cases": [
+    {"name":"hostile-by-relation","masks":[262144,1,16],"relation":[2,0,4],"expected":[7202,7203]},
+    {"name":"friendly-by-relation","masks":[262144,1,16],"relation":[1,0,4],"expected":[7201]},
+    {"name":"class-admits-relationship-miss","masks":[1,0,16],"relation":[1,0,4],"expected":[7201,7202,7203]},
+    {"name":"class-all-still-required","masks":[1,262144,16],"relation":[2,0,4],"expected":[]},
+    {"name":"explicit-empty-any-with-relationship","masks":[0,1,16],"relation":[0,2,4],"expected":[]},
+    {"name":"hostile-tag-exclusion","masks":[0,1,20],"relation":[2,0,4],"excluded_tag":"0x0D60000000000071","expected":[7202,7203]},
+    {"name":"exclude-enemy-and-self","masks":[1,0,16],"relation":[0,0,6],"expected":[7201]}
+  ],
+  "view": {
+    "without_vitals": 7199,
+    "damageable": [7201,7202,7203],
+    "all_bodies": [7199,7201,7202,7203],
+    "after_death": [7201,7203]
+  },
+  "lock": {
+    "fields": {
+      "m_2BBEEAB8": 1,
+      "m_08285CD6": 1,
+      "m_05BE62DD": {"$":"STU_B5A0CAF0"},
+      "m_B3A77CD0": {"$":"STUConfigVarVec3","m_value":{"$":"teVec3","X":0,"Y":1,"Z":5}},
+      "m_radius": {"$":"STUConfigVarFloat","m_value":0.5},
+      "m_filter": {"$":"STUConfigVarFilter","m_84065FD1":262144,"m_1E14CCA8":1,"m_4EA686DB":16,"m_27CF71D5":2,"m_89831602":4},
+      "m_C39691D9": {"$":"STUConfigVarInt","m_value":1},
+      "m_8A2905A0": {"$":"STUConfigVarDynamic","m_identifier":712,"m_60DB8F99":false}
+    },
+    "expected": [[7202],[7203],[]]
+  }
+}

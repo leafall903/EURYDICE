@@ -21,6 +21,8 @@ use crate::{
 mod bindings;
 #[path = "presentation_control.rs"]
 pub(crate) mod control;
+#[path = "presentation_overtime.rs"]
+pub(super) mod overtime;
 #[path = "presentation_practice.rs"]
 mod practice;
 pub(crate) use practice::{
@@ -247,6 +249,30 @@ fn entities(ids: impl IntoIterator<Item = u32>) -> Value {
     Value::Array(ids.into_iter().map(Value::Entity).collect())
 }
 
+/// Rate-driven ChaseVar is seeded once per viewer and activation. The epoch
+/// distinguishes a restart even if that viewer missed the inactive snapshot.
+/// Only `cur` is read by the observer chase codec, the epoch stays local.
+fn rate_chase(
+    previous: Option<&ProjectedSnapshot>,
+    state: u16,
+    epoch: f64,
+    current: f64,
+) -> StatePayload {
+    let epoch = Value::Float(epoch);
+    if let Some(payload) = previous
+        .and_then(|view| {
+            view.state_payload(super::objective_registration::MODE_ROOT_INSTANCE, state)
+        })
+        .filter(|payload| payload.get("chase_epoch") == Some(&epoch))
+    {
+        return payload.clone();
+    }
+    StatePayload::from([
+        ("cur".into(), Value::Float(current)),
+        ("chase_epoch".into(), epoch),
+    ])
+}
+
 fn project_overtime(
     fuse: &OvertimeFuse,
     now: f64,
@@ -254,11 +280,17 @@ fn project_overtime(
     instance: &mut Variables,
     states: &mut Vec<(u16, StatePayload)>,
     active_states: &[u16],
-    countdown_state: u16,
+    (countdown, previous): (bindings::Countdown, Option<&ProjectedSnapshot>),
 ) {
     let active = fuse.started.is_some();
     let capacity = fuse.capacity(now);
-    let remaining = if active { fuse.remaining(now) } else { 0.0 };
+    let remaining = if !active {
+        0.0
+    } else if fuse.touch_started.is_some() {
+        capacity
+    } else {
+        fuse.remaining(now)
+    };
     entity.insert(OVERTIME_ACTIVE, Value::Bool(active));
     entity.insert(OVERTIME_REMAINING, Value::Float(remaining));
     instance.insert(OVERTIME_CAPACITY, Value::Float(capacity));
@@ -277,17 +309,22 @@ fn project_overtime(
     }
     if active {
         states.extend(active_states.iter().copied().map(plain));
-        if !fuse.touching {
-            states.push((
-                countdown_state,
+        // Control resumes scoring after the burn boundary. Its overtime
+        // stack can still be active on the tick the chase reaches zero.
+        // Do not seed a completed chase or replay an earlier viewer seed.
+        if !fuse.touching && remaining > 0.0 {
+            let payload = if countdown.by_rate {
+                rate_chase(previous, countdown.state, fuse.end, remaining)
+            } else {
                 StatePayload::from([
                     ("cur".into(), Value::Float(remaining)),
                     (
                         "remaining".into(),
                         Value::Integer((remaining * 1000.0).round() as i64),
                     ),
-                ]),
-            ));
+                ])
+            };
+            states.push((countdown.state, payload));
         }
     }
 }
@@ -366,7 +403,7 @@ pub(crate) fn mode(
     round: &EscortRound,
     phase: MatchPhase,
     clock: ObjectiveClock,
-    viewer_team: u8,
+    (viewer_team, previous): (u8, Option<&ProjectedSnapshot>),
     objectives: &super::objective_registration::TimedObjectives,
 ) -> io::Result<ProjectedSnapshot> {
     let root = mode_root(graphs, map.mode_guid)?;
@@ -492,15 +529,15 @@ pub(crate) fn mode(
             (0x3058, goals),
         ]);
     }
-    project_overtime(
+    overtime::project(
+        (root, previous),
         &round.fuse,
         now,
+        &objectives.overtime,
         &mut entity,
         &mut instance,
         &mut states,
-        &config.overtime,
-        config.overtime_countdown,
-    );
+    )?;
     let mut out = ProjectedSnapshot::scene(GAME_MODE_ENTITY, entity);
     out.mount(
         super::objective_registration::MODE_ROOT_INSTANCE,
@@ -835,7 +872,7 @@ pub(crate) fn capture_mode(
     round: &AssaultRound,
     phase: MatchPhase,
     clock: ObjectiveClock,
-    team: u8,
+    (team, previous): (u8, Option<&ProjectedSnapshot>),
     objectives: &super::objective_registration::TimedObjectives,
 ) -> io::Result<ProjectedSnapshot> {
     let ObjectiveClock {
@@ -940,15 +977,15 @@ pub(crate) fn capture_mode(
     if phase == MatchPhase::Waiting {
         entity.shift_remove(&0x0517);
     }
-    project_overtime(
+    overtime::project(
+        (root, previous),
         &round.fuse,
         now,
+        &objectives.overtime,
         &mut entity,
         &mut instance,
         &mut states,
-        &config.overtime,
-        config.overtime_countdown,
-    );
+    )?;
     let mut out = ProjectedSnapshot::scene(GAME_MODE_ENTITY, entity);
     out.mount(
         super::objective_registration::MODE_ROOT_INSTANCE,
@@ -1360,7 +1397,21 @@ fn held_overtime_projects_the_decaying_capacity_without_rounding() {
         let mut entity = Variables::new();
         let mut instance = Variables::new();
         let mut states = Vec::new();
-        project_overtime(&fuse, now, &mut entity, &mut instance, &mut states, &[], 0);
+        project_overtime(
+            &fuse,
+            now,
+            &mut entity,
+            &mut instance,
+            &mut states,
+            &[],
+            (
+                bindings::Countdown {
+                    state: 0,
+                    by_rate: true,
+                },
+                None,
+            ),
+        );
         let Value::Float(value) = instance[&OVERTIME_CAPACITY] else {
             panic!("missing capacity")
         };

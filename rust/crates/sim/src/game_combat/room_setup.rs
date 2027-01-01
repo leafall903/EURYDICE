@@ -349,34 +349,19 @@ impl RoomSimulation {
             return false;
         };
         let new_wire = self.actors_index().next_bot;
-        if !(BOT_ENTITY..0xd000_0000).contains(&new_wire)
-            || self.actors_index().by_wire.contains_key(&new_wire)
-        {
+        if let Err(error) = self.validate_bot_replacement_wire(new_wire) {
+            orpheus_core::log_warn!("game_combat", "target replacement rejected: {error}");
             return false;
         }
-        self.actors_index_mut().next_bot = new_wire.saturating_add(1);
-        if let Some(target) = self.services_mut().practice_target_bot.as_mut() {
-            target.index = next_index;
-            target.entity = new_wire;
-            target.cooldown_until_tick = tick.saturating_add(31);
+        let Some((slot, _, &previous)) = self.actors_index().by_wire.get_full(&old_wire) else {
+            return false;
+        };
+        let Some(old) = self.world.get::<BotState>(previous) else {
+            return false;
+        };
+        if old.bot.entity != old_wire {
+            return false;
         }
-
-        let preserved_slot = self
-            .actors_index_mut()
-            .by_wire
-            .shift_remove(&old_wire)
-            .and_then(|ecs_entity| {
-                let slot = self
-                    .world
-                    .get::<BotState>(ecs_entity)
-                    .and_then(|s| s.bot.slot);
-                self.world.despawn(ecs_entity);
-                self.remove_actor_status(old_wire);
-                self.actors_index_mut().entity_registry.remove(old_wire);
-                Arc::make_mut(&mut self.actors_index_mut().retired_entity_ids).insert(old_wire);
-                self.events_mut().retired_enemies.push(old_wire);
-                slot
-            });
         let walk = self
             .spatial()
             .spatial_queries
@@ -395,14 +380,25 @@ impl RoomSimulation {
             walk,
             tick,
         );
-        bot.slot = preserved_slot;
+        bot.slot = old.bot.slot;
         let vitals = pools.vitals();
-        if let Ok(update) = bot_create(&bot, Some(&vitals)) {
-            static EMPTY_TAGS: std::sync::LazyLock<std::collections::BTreeSet<u64>> =
-                std::sync::LazyLock::new(std::collections::BTreeSet::new);
-            let base_target_tags = self.config().script_graphs.as_ref().map_or_else(
-                Default::default,
-                |(graphs, _)| {
+        let update = match bot_create(&bot, Some(&vitals)) {
+            Ok(update) => update,
+            Err(error) => {
+                orpheus_core::log_warn!(
+                    "game_combat",
+                    "target replacement rejected old={old_wire:08X} new={new_wire:08X}: {error}"
+                );
+                return false;
+            }
+        };
+        static EMPTY_TAGS: std::sync::LazyLock<std::collections::BTreeSet<u64>> =
+            std::sync::LazyLock::new(std::collections::BTreeSet::new);
+        let base_target_tags =
+            self.config()
+                .script_graphs
+                .as_ref()
+                .map_or_else(Default::default, |(graphs, _)| {
                     let body_def = graphs
                         .bodies()
                         .get(&body)
@@ -412,37 +408,51 @@ impl RoomSimulation {
                             .and_then(|def| def.target_tags.as_ref())
                             .unwrap_or(&EMPTY_TAGS),
                     ))
-                },
+                });
+        let mut state = BotState::new(bot, None);
+        state.vitals = vitals;
+        state.base_target_tags = base_target_tags;
+        if let Some(catalog) = &self.config().stock_bots {
+            state.stock_script = stock_bot::StockBotScript::start(
+                catalog,
+                &state.bot,
+                tick,
+                stock_bot::BodyEntry::Initial,
             );
-            let mut state = BotState {
-                bot,
-                vitals,
-                history: crate::game_hitscan::TargetHistory::new(None),
-                respawn_at: None,
-                resurrect_pending: None,
-                enemy: None,
-                stock_script: None,
-                base_target_tags,
-            };
-            if let Some(catalog) = &self.config().stock_bots {
-                state.stock_script = stock_bot::StockBotScript::start(
-                    catalog,
-                    &state.bot,
-                    tick,
-                    stock_bot::BodyEntry::Initial,
-                );
-            }
-            let entity = self.world.spawn(state).id();
-            self.actors_index_mut().by_wire.insert(new_wire, entity);
-            self.actors_index_mut().entity_registry.register(
-                new_wire,
-                entity,
-                crate::sim_ecs::CombatActorKind::StockBot,
-            );
-            self.events_mut().created.push(update);
-            return true;
         }
-        false
+        let waits_for_presentation = state
+            .stock_script
+            .as_ref()
+            .and_then(stock_bot::StockBotScript::projection)
+            .is_some();
+        if !self.world.despawn(previous) {
+            return false;
+        }
+        let entity = self.world.spawn(state).id();
+        let index = self.actors_index_mut();
+        index.next_bot = new_wire + 1;
+        index.by_wire.shift_remove(&old_wire);
+        index.by_wire.shift_insert(slot, new_wire, entity);
+        index.entity_registry.remove(old_wire);
+        Arc::make_mut(&mut index.retired_entity_ids).insert(old_wire);
+        index
+            .entity_registry
+            .register(new_wire, entity, crate::sim_ecs::CombatActorKind::StockBot);
+        self.retire_bot_resurrection(old_wire);
+        self.retire_body_status_scripts(previous);
+        if let Some(target) = self.services_mut().practice_target_bot.as_mut() {
+            target.index = next_index;
+            target.entity = new_wire;
+            target.cooldown_until_tick = tick.saturating_add(31);
+        }
+        // The old body can still be waiting behind its predecessor's death
+        // notice. A separate retire/create would bypass that peer's queue.
+        self.events_mut().bot_replacements.push(BotReplacement {
+            retired: old_wire,
+            created: update,
+            waits_for_presentation,
+        });
+        true
     }
 
     pub fn script_graphs(&self) -> Option<&crate::script_graph::GraphStore> {
@@ -929,6 +939,15 @@ impl RoomSimulation {
             self.services_mut().payload_contacts = Some(contacts);
         }
         Ok(())
+    }
+
+    pub(crate) fn stable_contact_world(&self) -> Option<&Arc<crate::contact_world::ContactWorld>> {
+        let services = self.services();
+        services
+            .payload_contacts
+            .as_ref()
+            .map(|layers| layers.rider_world())
+            .or(services.base_contacts.as_ref())
     }
 
     #[cfg(test)]

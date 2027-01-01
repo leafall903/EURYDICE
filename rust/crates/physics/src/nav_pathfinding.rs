@@ -30,10 +30,19 @@ pub struct NavigationWorld {
     pub ai_cells: Option<AiCellsBlob>,
 }
 
+/// The anchor path and whether a mover may try a direct edge first.
+/// A shared volume alone never establishes ground support or clearance.
+pub struct TacticalRoute {
+    pub waypoints: Vec<[f64; 3]>,
+    pub same_volume: bool,
+}
+
 #[derive(Clone, Copy)]
 struct OpenEntry {
     index: usize,
     f_score: f64,
+    // Snapshot for detecting superseded entries, independent of heap ordering.
+    cost: f64,
 }
 
 impl PartialEq for OpenEntry {
@@ -153,11 +162,40 @@ impl NavigationWorld {
     /// Compute a deterministic A* path between two world positions over the `0x12`
     /// tactical volume connectivity graph.
     pub fn find_path(&self, start: [f64; 3], goal: [f64; 3]) -> Option<Vec<[f64; 3]>> {
+        self.tactical_route(start, goal)
+            .map(|route| route.waypoints)
+    }
+
+    /// Keep the volume lookup alongside the path so collision-aware callers
+    /// can distinguish a local route from a pair of neighbouring volumes.
+    pub fn tactical_route(&self, start: [f64; 3], goal: [f64; 3]) -> Option<TacticalRoute> {
         let (start_idx, _) = self.nearest_walkable(start)?;
         let (goal_idx, _) = self.nearest_walkable(goal)?;
-        if start_idx == goal_idx {
-            return Some(vec![self.nodes[start_idx].anchor, goal]);
-        }
+        let same_volume = start_idx == goal_idx;
+        let waypoints = if same_volume {
+            vec![self.nodes[start_idx].anchor, goal]
+        } else {
+            self.path_between_volumes(
+                start_idx,
+                goal_idx,
+                goal,
+                #[cfg(test)]
+                |_| {},
+            )?
+        };
+        Some(TacticalRoute {
+            waypoints,
+            same_volume,
+        })
+    }
+
+    fn path_between_volumes(
+        &self,
+        start_idx: usize,
+        goal_idx: usize,
+        goal: [f64; 3],
+        #[cfg(test)] mut on_expand: impl FnMut(usize),
+    ) -> Option<Vec<[f64; 3]>> {
         let goal_anchor = self.nodes[goal_idx].anchor;
 
         let mut open = BinaryHeap::new();
@@ -168,9 +206,15 @@ impl NavigationWorld {
         open.push(OpenEntry {
             index: start_idx,
             f_score: dist3(self.nodes[start_idx].anchor, goal_anchor),
+            cost: 0.0,
         });
 
         while let Some(current) = open.pop() {
+            // Both values were copied from the same relaxation. Comparing the
+            // original cost also catches improvements lost to rounding in f.
+            if g_score.get(&current.index).copied() != Some(current.cost) {
+                continue;
+            }
             if current.index == goal_idx {
                 let mut indices = vec![goal_idx];
                 let mut cursor = goal_idx;
@@ -189,17 +233,15 @@ impl NavigationWorld {
                 }
                 return Some(waypoints);
             }
-            let current_g = g_score
-                .get(&current.index)
-                .copied()
-                .unwrap_or(f64::INFINITY);
+            #[cfg(test)]
+            on_expand(current.index);
             let current_anchor = self.nodes[current.index].anchor;
             for &next in &self.nodes[current.index].neighbours {
                 if !self.nodes[next].walkable {
                     continue;
                 }
                 let step = dist3(current_anchor, self.nodes[next].anchor).max(0.01);
-                let tentative_g = current_g + step;
+                let tentative_g = current.cost + step;
                 if tentative_g < g_score.get(&next).copied().unwrap_or(f64::INFINITY) {
                     came_from.insert(next, current.index);
                     g_score.insert(next, tentative_g);
@@ -207,6 +249,7 @@ impl NavigationWorld {
                     open.push(OpenEntry {
                         index: next,
                         f_score: f,
+                        cost: tentative_g,
                     });
                 }
             }
@@ -230,6 +273,84 @@ mod tests {
             bounds: None,
             flags: 0,
         }
+    }
+
+    #[derive(serde::Deserialize)]
+    struct FrontierCase {
+        anchors_xz: Vec<[f64; 2]>,
+        edges: Vec<[usize; 2]>,
+        expected_path: Option<Vec<usize>>,
+        expected_expansions: Vec<usize>,
+    }
+
+    impl FrontierCase {
+        fn room(&self) -> NavigationWorld {
+            let mut volumes: Vec<_> = self
+                .anchors_xz
+                .iter()
+                .map(|&[x, z]| vol(x, z, &[]))
+                .collect();
+            for &[from, to] in &self.edges {
+                volumes[from].neighbours.push(u32::try_from(to).unwrap());
+            }
+            NavigationWorld::from_map_navigation(
+                MapNavigation {
+                    map: "synthetic".into(),
+                    chunk: "synthetic".into(),
+                    volumes,
+                },
+                None,
+            )
+        }
+
+        fn check(&self, room: &NavigationWorld) {
+            let anchor = |index: usize| {
+                let [x, z] = self.anchors_xz[index];
+                [x, 0.0, z]
+            };
+            let last = self.anchors_xz.len() - 1;
+            let expected = self
+                .expected_path
+                .as_ref()
+                .map(|indices| indices.iter().copied().map(anchor).collect::<Vec<_>>());
+            assert_eq!(room.find_path(anchor(0), anchor(last)), expected);
+            let mut expanded = Vec::new();
+            let traced = room.path_between_volumes(0, last, anchor(last), |i| expanded.push(i));
+            assert_eq!(traced, expected);
+            assert_eq!(expanded, self.expected_expansions);
+        }
+    }
+
+    #[derive(serde::Deserialize)]
+    struct FrontierFixture {
+        improved: FrontierCase,
+        unreachable: FrontierCase,
+        tied: FrontierCase,
+    }
+
+    fn frontier_fixture() -> FrontierFixture {
+        serde_json::from_str(include_str!(
+            "../../../../fixtures/behavior/tactical-path-frontier-v1.json"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn astar_skips_superseded_entries_and_isolates_disconnected_rooms() {
+        // Node 3 improves from 4 to 1 + sqrt(5). Its old entry still ranks
+        // ahead of node 4, so a path-only assertion would miss a second scan.
+        let cases = frontier_fixture();
+        let connected = cases.improved.room();
+        let disconnected = cases.unreachable.room();
+        cases.improved.check(&connected);
+        cases.unreachable.check(&disconnected);
+        cases.improved.check(&connected);
+    }
+
+    #[test]
+    fn astar_retains_lower_index_on_equal_cost_routes() {
+        let case = frontier_fixture().tied;
+        case.check(&case.room());
     }
 
     #[test]

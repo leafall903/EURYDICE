@@ -554,4 +554,3 @@ fn chase_resolves_a_bone_relative_target_before_interpolating() {
         Some(Value::Vector([42., 7., 25.]))
     );
 }
-

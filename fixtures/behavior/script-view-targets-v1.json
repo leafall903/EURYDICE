@@ -71,6 +71,21 @@
     },
     "unblocked_order": [30, 20],
     "blocked_order": [20],
+    "breakable_sight": {
+      "eye": [0, 1, 0],
+      "target": [0, 0, 8],
+      "second_panel": [5, 0, 2],
+      "samples": [0.5],
+      "visible": {
+        "intact": false,
+        "other_mask": true,
+        "same_frame_after_break": false,
+        "next_frame_after_break": true,
+        "same_frame_after_reset": true,
+        "next_frame_after_reset": false,
+        "without_fracture_zone": false
+      }
+    },
     "explicit_eye_heading": 180,
     "pitch_above_targets": -75,
     "explicit_eye_order": [41]

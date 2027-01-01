@@ -186,6 +186,14 @@ pub(super) fn placement_script_bindings(
     entity: &EntityPlaceable,
     def_cache: &DefCache,
 ) -> BTreeMap<u32, BTreeMap<u32, Json>> {
+    merge_placement_scripts(entity, def_cache, |_| {})
+}
+
+pub(super) fn merge_placement_scripts(
+    entity: &EntityPlaceable,
+    def_cache: &DefCache,
+    mut on_new_graph: impl FnMut(u32),
+) -> BTreeMap<u32, BTreeMap<u32, Json>> {
     let mut bindings = def_cache
         .script_bindings
         .get(&(entity.definition as u32))
@@ -199,7 +207,13 @@ pub(super) fn placement_script_bindings(
             if let Some(Value::Array(graphs)) = root.get("m_6D10093E") {
                 for graph in graphs {
                     if let Some((index, variables)) = extract_room_binding(component, graph) {
-                        bindings.entry(index).or_default().extend(variables);
+                        bindings
+                            .entry(index)
+                            .or_insert_with(|| {
+                                on_new_graph(index);
+                                BTreeMap::new()
+                            })
+                            .extend(variables);
                     }
                 }
             }

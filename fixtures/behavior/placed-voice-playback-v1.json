@@ -8,6 +8,7 @@
   "input": {
     "outside_offset": 40.0,
     "step_ms": 16,
+    "withdrawal_ms": 30000,
     "submit_window_ms": 30000
   },
   "expected": {

@@ -71,7 +71,12 @@ fn retail_104319_practice_range_barriers_health_packs_target_and_breakables() {
     sim.try_cycle_practice_target_bot(target_pos, 100);
     let next_entity = sim.services().practice_target_bot.as_ref().unwrap().entity;
     assert_ne!(initial_entity, next_entity);
-    assert!(!sim.take_created().is_empty());
+    let changes = sim.respawn_due(100, Duration::ZERO).unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].retired, initial_entity);
+    assert_eq!(changes[0].created.entity, next_entity);
+    assert!(!sim.take_created().iter().any(|u| u.entity == next_entity));
+    assert!(!sim.take_retired_enemies().contains(&initial_entity));
 }
 
 #[cfg(feature = "lua-mods")]
@@ -1026,7 +1031,13 @@ fn selectable_target_respawn_preserves_pools_seat_and_single_identity_on_reselec
     let state = sim.state_mut(old).unwrap().unwrap();
     state.bot.dead = true;
     state.respawn_at = Some(Duration::ZERO);
-    let replacement = sim.respawn_due(100, Duration::ZERO).unwrap().remove(0);
+    let changes = sim.respawn_due(100, Duration::ZERO).unwrap();
+    let [selection, replacement] = changes.as_slice() else {
+        panic!("expected selection before the same-tick respawn");
+    };
+    assert_eq!(selection.retired, BOT_ENTITY);
+    assert_eq!(selection.created.entity, old);
+    assert_eq!(replacement.retired, old);
     let fresh = replacement.created.entity;
     assert_eq!(
         sim.services().practice_target_bot.as_ref().unwrap().entity,
@@ -1042,13 +1053,172 @@ fn selectable_target_respawn_preserves_pools_seat_and_single_identity_on_reselec
     );
     assert!(sim.set_practice_target_hero(1, 200));
     assert!(!sim.tracks_scene_entity(fresh));
+    let changes = sim.respawn_due(200, Duration::ZERO).unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].retired, fresh);
+    assert!(sim.respawn_due(201, Duration::ZERO).unwrap().is_empty());
     let bots: Vec<_> = sim.bodies().unwrap().collect();
     assert_eq!(
         bots.len(),
         case["expected"]["active_targets"].as_u64().unwrap() as usize
     );
     assert_eq!(bots[0].slot, Some(slot));
+    assert_eq!(bots[0].entity, changes[0].created.entity);
     assert_eq!(bots[0].spawn.hero, 1);
+    let current = bots[0].entity;
+    let next = sim.actors_index().next_bot;
+    assert!(sim.invalidate_bot_component());
+    assert!(!sim.set_practice_target_hero(3, 300));
+    assert_eq!(sim.practice_target_hero(), Some(1));
+    assert!(sim.tracks_scene_entity(current));
+    assert_eq!(sim.actors_index().next_bot, next);
+    assert!(sim.events().bot_replacements.is_empty());
+    assert!(sim.take_created().is_empty());
+    assert!(sim.take_retired_enemies().is_empty());
+}
+
+#[test]
+fn target_reselection_retires_only_resurrection_state_for_the_old_body() {
+    use crate::game_combat::health::HealthEffect;
+
+    let case: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/selectable-target-respawn-v1.json"
+    ))
+    .unwrap();
+    let input = &case["input"];
+    let range = input["resurrect_range"].as_f64().unwrap();
+    let pools = crate::game_pools::HealthPools {
+        health: input["health"].as_f64().unwrap(),
+        armour: input["armour"].as_f64().unwrap(),
+        shields: input["shields"].as_f64().unwrap(),
+    };
+    let pos = [1.0, 0.0, 0.0];
+    let mut bots = fixture_bots_at([(1, pos), (1, [2.0, 0.0, 0.0]), (1, [0.0; 3])]);
+    let (old, other, healer) = (bots[0].entity, bots[1].entity, bots[2].entity);
+    bots[0] = Bot::practice_target(
+        old,
+        1,
+        2,
+        "First".into(),
+        pools.total(),
+        pos,
+        0.0,
+        Default::default(),
+        0,
+    );
+    let seat = case["expected"]["slot"].as_u64().unwrap() as u8;
+    bots[0].slot = Some(seat);
+    let mut sim = RoomSimulation::new(bots).unwrap();
+    sim.set_practice_target_bot(
+        old,
+        pos,
+        0.0,
+        vec![
+            (1, 2, "First".into(), pools),
+            (3, 4, "Second".into(), pools),
+        ],
+    );
+    let context = FIXTURE_CONTEXT;
+    let tick = context.tick;
+    for wire in [old, other] {
+        assert!(
+            sim.settle_health(
+                wire,
+                HealthEffect::Damage(input["fatal_damage"].as_f64().unwrap()),
+                Death {
+                    frame: tick,
+                    time: context.now.as_secs_f64(),
+                    killer: 7
+                },
+                context.now,
+            )
+            .unwrap()
+        );
+        assert!(state(&sim, wire).unwrap().bot.dead);
+    }
+    let anchors = |room: &RoomSimulation| {
+        room.world
+            .iter_entities()
+            .filter(|e| e.get::<SoulAnchorComponent>().is_some())
+            .count()
+    };
+    let channel = |room: &RoomSimulation| {
+        room.world.iter_entities().find_map(|e| {
+            e.get::<ResurrectChannelComponent>()
+                .and_then(|ch| ch.anchor.bot)
+        })
+    };
+    assert!(sim.begin_resurrect_channel(healer, 1, pos, tick, 109, range, 7.0));
+    let before = sim.actors_index().by_wire.clone();
+    let next = sim.actors_index().next_bot;
+    let last = u32::try_from(input["last_bot_wire"].as_u64().unwrap()).unwrap();
+    assert_eq!(last + 1, deployables::FIRST_PET_WIRE);
+    // Both bots are due, but the second ID would alias the pet allocator.
+    // Preparing the first replacement must not commit it or cancel the revive.
+    sim.actors_index_mut().next_bot = last;
+    assert!(matches!(
+        sim.respawn_due(tick + 188, context.now + BOT_RESPAWN_TIME),
+        Err(CombatError::BotIdsExhausted)
+    ));
+    assert_eq!(sim.actors_index().by_wire, before);
+    assert_eq!(sim.actors_index().next_bot, last);
+    assert_eq!(anchors(&sim), 2);
+    assert_eq!(channel(&sim), Some(old));
+    sim.actors_index_mut().next_bot = last + 1;
+    assert!(!sim.cycle_practice_target_hero(tick + 1));
+    assert_eq!(sim.actors_index().next_bot, last + 1);
+    assert_eq!(sim.actors_index().by_wire, before);
+    assert_eq!(state(&sim, old).unwrap().bot.slot, Some(seat));
+    assert!(sim.events().bot_replacements.is_empty());
+    sim.actors_index_mut().next_bot = other;
+    assert!(!sim.cycle_practice_target_hero(tick + 1));
+    assert_eq!(sim.actors_index().by_wire, before);
+    assert_eq!(sim.actors_index().next_bot, other);
+    assert_eq!(sim.practice_target_hero(), Some(1));
+    assert_eq!(
+        sim.services()
+            .practice_target_bot
+            .as_ref()
+            .unwrap()
+            .cooldown_until_tick,
+        0
+    );
+    assert!(sim.events().bot_replacements.is_empty());
+    assert_eq!(anchors(&sim), 2);
+    assert_eq!(channel(&sim), Some(old));
+
+    sim.actors_index_mut().next_bot = next;
+    assert!(sim.cycle_practice_target_hero(tick + 1));
+    assert_eq!(sim.actors_index().by_wire.get_index_of(&next), Some(0));
+    assert_eq!(sim.actors_index().by_wire.get_index_of(&other), Some(1));
+    assert_eq!(state(&sim, next).unwrap().bot.slot, Some(seat));
+    assert_eq!(
+        anchors(&sim),
+        case["expected"]["remaining_anchors_after_reselect"]
+            .as_u64()
+            .unwrap() as usize
+    );
+    assert_eq!(channel(&sim), None);
+    assert!(sim.begin_resurrect_channel(healer, 1, pos, tick + 180, 109, range, 7.0));
+    assert_eq!(channel(&sim), Some(other));
+    // Reusing the retired target would let an old ACK refer to a new body.
+    sim.actors_index_mut().next_bot = old;
+    assert!(!sim.set_practice_target_hero(1, tick + 181));
+    assert_eq!(sim.practice_target_hero(), Some(3));
+    assert_eq!(sim.events().bot_replacements.len(), 1);
+    assert_eq!(sim.actors_index().next_bot, old);
+    sim.actors_index_mut().next_bot = last;
+    let changes = sim
+        .respawn_due(tick + 188, context.now + BOT_RESPAWN_TIME)
+        .unwrap();
+    assert_eq!(changes.len(), 2);
+    assert_eq!(changes[0].retired, old);
+    assert_eq!(changes[0].created.entity, next);
+    assert_eq!(changes[1].retired, other);
+    assert_eq!(changes[1].created.entity, last);
+    assert_eq!(sim.actors_index().next_bot, last + 1);
+    assert_eq!(anchors(&sim), 0);
+    assert_eq!(channel(&sim), None);
 }
 
 #[test]

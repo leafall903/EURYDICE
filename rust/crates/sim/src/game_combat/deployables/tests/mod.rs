@@ -319,7 +319,11 @@ fn synthetic_barrier_receiver() -> Arc<receivers::ReceiverShape> {
     Arc::new(receivers::ReceiverShape::new(policy).unwrap())
 }
 
+mod barrier_damage;
+mod barrier_recast;
 mod barriers_and_walls;
 mod lamps_and_amps;
 mod mines_and_traps;
+mod target_sweeps;
+mod transfer_clock;
 mod turrets_and_bob;

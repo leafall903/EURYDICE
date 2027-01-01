@@ -1,6 +1,115 @@
 use super::*;
 
 #[test]
+fn recipient_status_resolves_the_sender_creator_independently_of_pet_ownership() {
+    use crate::game_combat::{
+        deployables::next_pet_wire_id,
+        status_scripts::StatusScriptOp,
+        tests::{fixture_bots, fixture_ground},
+    };
+    use crate::script_graph::RoomSpatialNeeds;
+    let fixture: Json = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../fixtures/behavior/script-recipient-creator-v1.json"
+    )))
+    .unwrap();
+    let input = &fixture["input"];
+    let definition = input["pet_definition"].as_str().unwrap();
+    let creator = input["creator"].as_u64().unwrap() as u32;
+    let authored = input["authored_owner"].as_u64().unwrap() as u32;
+    let replacement = input["replacement"].as_u64().unwrap() as u32;
+    let unknown = input["unknown"].as_u64().unwrap() as u32;
+    let bundle = json!({
+        "version":1,"bodies":{},"missing":[],
+        "entities":{
+            "0x02":{"name":"Recipient","weapons":[],"graphs":[]},
+            (definition):{"name":"Sender","weapons":[],"graphs":[],"components":["STUPetComponent"]}
+        },
+        "graphs":[{"index":73,"items":2,"entries":[0],"states":[],"remote":[],"sync_vars":[],
+            "containers":{},"fields":{},"unknown_nodes":[],
+            "header":{"m_nodesBitCount":2,"m_statesBitCount":2,"m_remoteSyncNodesBitCount":2,"m_syncVarsBitCount":2},
+            "nodes":[
+                {"pos":0,"uid":0,"rid":0,"remote":-1,"state":null,"client_only":false,"server_only":false,
+                    "class":"STUStatescriptEntryGameMessage","fields":{
+                        "m_gameMessage":{"$":"STUConfigVarGameMessage","m_gameMessage":"0x024000000000000F"},
+                        "m_B60ABDA4":{"$":"STUConfigVarDynamic","m_identifier":402,"m_60DB8F99":false},
+                        "m_outPlug":{"$":"STUStatescriptOutputPlug","links":[[1,"m_inPlug"]]}}},
+                {"pos":1,"uid":1,"rid":1,"remote":-1,"state":null,"client_only":false,"server_only":false,
+                    "class":"STUStatescriptActionSetVar","fields":{
+                        "m_ADEB6E05":1,"m_value":input["relation"],
+                        "m_out_Var":{"$":"STUConfigVarDynamic","m_identifier":403,"m_60DB8F99":false}}}
+            ]
+        }]
+    });
+    let graphs = GraphStore::from_json(&serde_json::to_vec(&bundle).unwrap()).unwrap();
+    let bots = fixture_bots();
+    let target = bots[0].entity;
+    let mut room = RoomSimulation::new(bots).unwrap();
+    room.enable_stock_bot_scripts(
+        Arc::new(graphs),
+        Arc::new(CodecTable::from_json(r#"{"classes":{}}"#).unwrap()),
+        0,
+    );
+    room.enable_spatial_queries(
+        false,
+        Arc::new(fixture_ground()),
+        RoomSpatialNeeds::EntityFacts,
+    );
+    let sender = next_pet_wire_id();
+    room.spawn_room_pet_with_owner(
+        creator,
+        1,
+        sender,
+        orpheus_core::parse_guid(definition).unwrap(),
+        None,
+        [0.0; 3],
+        0,
+        None,
+        None,
+        10,
+        Some(authored),
+    );
+    assert!(room.pet(sender).is_some(), "sender creation failed");
+    let attach = |room: &mut RoomSimulation, source| {
+        room.run_status_script(
+            target,
+            StatusScriptOp::Attach {
+                graph: 73,
+                source,
+                parameters: None,
+            },
+        )
+    };
+    for (tick, expected) in [(10, "initial_creator"), (11, "transferred_creator")] {
+        if tick == 11 {
+            room.transfer_owner_pets_and_deployables(creator, replacement);
+        }
+        room.prepare_spatial_frame(tick).unwrap();
+        assert_eq!(
+            room.spatial_frame().unwrap().actor_owner(sender),
+            Some(authored)
+        );
+        let id = attach(&mut room, sender).unwrap();
+        assert!(attach(&mut room, unknown).is_none());
+        let state = room.state_mut(target).unwrap().unwrap();
+        let snapshot = state
+            .stock_script
+            .as_ref()
+            .unwrap()
+            .component
+            .snapshot()
+            .unwrap();
+        let instance = &snapshot.instances[&id];
+        assert_eq!(instance.variables[&402], Value::Entity(sender));
+        assert_eq!(
+            instance.variables[&403],
+            Value::Entity(fixture["expected"][expected].as_u64().unwrap() as u32)
+        );
+        assert!(snapshot.diagnostics.is_empty());
+    }
+}
+
+#[test]
 fn recipient_scripts_resolve_foreign_instigators_from_the_frozen_controller_map() {
     use crate::{
         contact_world::ContactWorld,

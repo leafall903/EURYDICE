@@ -719,13 +719,7 @@ impl CollisionScene {
         )?;
         let mut best = hit.map_or(length, |hit| hit.distance);
         if !self.round_props.is_empty() {
-            let inv_dir = std::array::from_fn(|a| {
-                if direction[a].abs() > 1e-12 {
-                    1.0 / direction[a]
-                } else {
-                    f64::INFINITY
-                }
-            });
+            let inv_dir = direction.map(f64::recip);
             for (index, ((prop, _, _), &(bmin, bmax))) in self
                 .round_props
                 .iter()
@@ -938,11 +932,12 @@ fn ray_intersects_aabb(
     let mut tmin = 0.0_f64;
     let mut tmax = max_t;
     for axis in 0..3 {
-        if direction[axis].abs() <= 1e-12 {
+        if direction[axis] == 0.0 {
             if origin[axis] < min[axis] || origin[axis] > max[axis] {
                 return false;
             }
-        } else {
+        } else if inv_dir[axis].is_finite() {
+            // A reciprocal overflow leaves this slab to the exact shape test.
             let t1 = (min[axis] - origin[axis]) * inv_dir[axis];
             let t2 = (max[axis] - origin[axis]) * inv_dir[axis];
             tmin = tmin.max(t1.min(t2));

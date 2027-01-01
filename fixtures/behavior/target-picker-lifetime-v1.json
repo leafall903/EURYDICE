@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "case_id": "target-picker-lifetime.synthetic.v1",
+  "target_build": 104319,
+  "evidence": "synthetic-rust",
+  "source": {
+    "basis": "The placed interaction tracks a nearby participant and binds its picker to that body. A confirmation may be delivered after interaction ends."
+  },
+  "input": {
+    "departure_offset": 8.0,
+    "opener": [1, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+  },
+  "expected": {
+    "closed_replacements": 0,
+    "departed_replacements": 0,
+    "picker_body_after_departure": 0
+  }
+}

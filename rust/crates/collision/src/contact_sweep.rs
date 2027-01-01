@@ -283,7 +283,7 @@ pub fn mesh_sweep(
     probe: MeshProbe<'_>,
     max_fraction: f32,
 ) -> Result<Option<MeshHit>, PointSetSize> {
-    mesh_sweep_with_skin(mesh, frame, probe, max_fraction, SKIN)
+    mesh_sweep_with_skin(mesh, frame, probe, max_fraction, SKIN, None)
 }
 
 pub(crate) fn mesh_sweep_with_skin(
@@ -292,6 +292,7 @@ pub(crate) fn mesh_sweep_with_skin(
     probe: MeshProbe<'_>,
     mut max_fraction: f32,
     skin: f32,
+    accept_hit: Option<&dyn Fn(MeshHit) -> bool>,
 ) -> Result<Option<MeshHit>, PointSetSize> {
     if probe.points.is_empty() || probe.points.len() > usize::from(ABSENT) {
         return Err(PointSetSize);
@@ -350,6 +351,14 @@ pub(crate) fn mesh_sweep_with_skin(
             .into(),
         ),
     };
+    let world_hit = |MeshHit { hit, triangle }| MeshHit {
+        hit: ShapeHit {
+            point: frame.place(mul(hit.point, mesh_scale)),
+            normal: rotate(frame.rotation, hit.normal),
+            ..hit
+        },
+        triangle,
+    };
     let mut nearest = None;
     for triangle in mesh.query_precise(box_low, box_high, probe.category) {
         let points = mesh
@@ -367,18 +376,17 @@ pub(crate) fn mesh_sweep_with_skin(
             shrink: false,
         };
         if let Some(hit) = shape_cast_with_skin(a, b, options, skin)? {
+            // A rejected padded hit must not shorten the cast for later
+            // triangles, including other triangles of this same mesh.
+            let candidate = MeshHit { hit, triangle };
+            if accept_hit.is_some_and(|accept| !accept(world_hit(candidate))) {
+                continue;
+            }
             max_fraction = hit.fraction;
-            nearest = Some(MeshHit { hit, triangle });
+            nearest = Some(candidate);
         }
     }
-    Ok(nearest.map(|MeshHit { hit, triangle }| MeshHit {
-        hit: ShapeHit {
-            point: frame.place(mul(hit.point, mesh_scale)),
-            normal: rotate(frame.rotation, hit.normal),
-            ..hit
-        },
-        triangle,
-    }))
+    Ok(nearest.map(world_hit))
 }
 
 #[cfg(test)]

@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "target_build": 104319,
+  "case_id": "custom-package-roundtrip-v1",
+  "evidence": "synthetic-reference",
+  "source": "Custom room Import Code, lobby map and mode rows, custom-mode-referral-v1 launch scenarios",
+  "client_acceptance": "pending",
+  "packages": [
+    {
+      "schema_version": 1,
+      "target_build": 104319,
+      "map": { "guid": "0800000000000165", "overrides": [] },
+      "mode": {
+        "guid": "0230000000000014",
+        "preset": "0FD000000000002A",
+        "overrides": [{ "id": 9672, "value_type": 3, "raw": 9673 }]
+      },
+      "slots": { "team_sizes": [1, 1], "free_for_all": false, "spectators": 2 },
+      "script": "rule(\"Imported\") { event { Ongoing - Global; } actions { Global.Marker = 17; } }"
+    },
+    {
+      "schema_version": 1,
+      "target_build": 104319,
+      "map": {
+        "guid": "08000000000004B7",
+        "overrides": [{ "id": 9672, "value_type": 3, "raw": 9675 }]
+      },
+      "mode": {
+        "guid": "0230000000000017",
+        "preset": "0FD0000000000030",
+        "overrides": [{ "id": 9672, "value_type": 3, "raw": 9673 }]
+      },
+      "slots": { "team_sizes": [1, 1], "free_for_all": false, "spectators": 2 },
+      "script": "rule(\"Imported\") { event { Ongoing - Global; } actions { Global.Marker = 29; } }"
+    }
+  ],
+  "ffa": {
+    "map": { "guid": "08000000000000D4", "overrides": [] },
+    "mode": { "guid": "023000000000001E", "preset": "0FD000000000006F", "overrides": [] },
+    "slots": { "team_sizes": [8, 0], "free_for_all": true, "spectators": 2 }
+  },
+  "expected": {
+    "start": [9673, 9675],
+    "marker": [17, 29],
+    "messages": [53000, 23304, 23305, 53001, 53002],
+    "seats": [[0, 0], [1, 0], [3, 0]],
+    "ffa": { "rules_team": 4, "roster_seat": [2, 0], "match_team": 0, "spectator_seat": [3, 1] }
+  }
+}

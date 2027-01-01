@@ -106,6 +106,7 @@ pub enum WorkshopBinOp {
     Ge,
     And,
     Or,
+    Pow,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -125,6 +126,8 @@ pub enum WorkshopModifyOp {
     AppendToArray,
     RemoveFromArrayByValue,
     RemoveFromArrayByIndex,
+    Modulo,
+    RaiseToPower,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

@@ -22,6 +22,9 @@ pub struct CtfRound {
     pub scores: [u8; 2],
     pub base_positions: [[f64; 3]; 2],
     pub flags: [FlagState; 2],
+    // The public flag state carries a wire. Room possession also pins the
+    // actual ECS generation that picked it up, including a dropped pickup.
+    carrier_bodies: [Option<bevy_ecs::entity::Entity>; 2],
     pub pickup_radius: f64,
     pub pickup_ready_at: [f64; 2],
     pub winner: Option<u8>,
@@ -42,6 +45,7 @@ impl CtfRound {
             scores: [0, 0],
             base_positions,
             flags: [FlagState::AtBase, FlagState::AtBase],
+            carrier_bodies: [None; 2],
             pickup_radius: 2.5,
             pickup_ready_at: [0.0, 0.0],
             winner: None,
@@ -54,6 +58,8 @@ impl CtfRound {
         self.phase = MatchPhase::Setup;
         self.deadline = now + SETUP_SECONDS.min(15.0);
         self.flags = [FlagState::AtBase, FlagState::AtBase];
+        self.carrier_bodies = [None; 2];
+        self.pickup_ready_at = [0.0; 2];
         super::transition_spawn_doors(&mut self.barriers, (before, 0), (self.phase, 0), now);
     }
 
@@ -73,6 +79,7 @@ impl CtfRound {
                     return_at: now + CTF_RETURN_SECONDS,
                 };
                 self.pickup_ready_at[idx] = now + CTF_PICKUP_DELAY_SECONDS;
+                self.carrier_bodies[idx] = None;
                 return true;
             }
         }
@@ -80,6 +87,15 @@ impl CtfRound {
     }
 
     pub fn advance(&mut self, now: f64, actors: &[ActorSample]) {
+        self.advance_with_carriers(now, actors, |_| None);
+    }
+
+    pub(super) fn advance_with_carriers(
+        &mut self,
+        now: f64,
+        actors: &[ActorSample],
+        body: impl Fn(u32) -> Option<bevy_ecs::entity::Entity>,
+    ) {
         match self.phase {
             MatchPhase::Waiting | MatchPhase::Complete | MatchPhase::RoundEnd => return,
             MatchPhase::Assemble | MatchPhase::Setup => {
@@ -107,6 +123,7 @@ impl CtfRound {
                         self.flags[flag_team] = FlagState::Carried {
                             carrier: carrier.entity,
                         };
+                        self.carrier_bodies[flag_team] = body(carrier.entity);
                     }
                 }
                 FlagState::Dropped { pos, return_at } => {
@@ -127,20 +144,22 @@ impl CtfRound {
                             self.flags[flag_team] = FlagState::Carried {
                                 carrier: carrier.entity,
                             };
+                            self.carrier_bodies[flag_team] = body(carrier.entity);
                         }
                     }
                 }
                 FlagState::Carried { carrier } => {
-                    let Some(actor) = actors.iter().find(|a| a.entity == carrier) else {
+                    let Some(actor) = actors.iter().find(|a| {
+                        a.entity == carrier
+                            && a.team == enemy_team as u8
+                            && body(carrier) == self.carrier_bodies[flag_team]
+                    }) else {
                         self.flags[flag_team] = FlagState::AtBase;
+                        self.carrier_bodies[flag_team] = None;
                         continue;
                     };
                     if !actor.alive {
-                        self.flags[flag_team] = FlagState::Dropped {
-                            pos: actor.position,
-                            return_at: now + CTF_RETURN_SECONDS,
-                        };
-                        self.pickup_ready_at[flag_team] = now + CTF_PICKUP_DELAY_SECONDS;
+                        self.drop_flag_for_carrier(carrier, actor.position, now);
                         continue;
                     }
                     let own_base = self.base_positions[enemy_team];
@@ -149,6 +168,7 @@ impl CtfRound {
                     {
                         self.scores[enemy_team] = self.scores[enemy_team].saturating_add(1);
                         self.flags[flag_team] = FlagState::AtBase;
+                        self.carrier_bodies[flag_team] = None;
                         if self.scores[enemy_team] >= self.captures_to_win
                             || self.phase == MatchPhase::Unlock
                         {

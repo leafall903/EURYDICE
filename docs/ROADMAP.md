@@ -1,5 +1,32 @@
 # Restoration Roadmap (`rust`)
 
+- Follow a placement from its authored component through scene preparation,
+  startup messages, the first update and teardown. Check creation-instance
+  and mission-local references separately from static ENTITY bindings.
+- Compare narrow rail openings against the movement surface and the weapon
+  collision layer using the same origin. Record the selected category before
+  changing the default. Measure body-local sweep endpoints and resistance
+  at the pose that consumes each impulse. Check [grid boundary contacts](BEHAVIOR_CONTRACTS.md#installation-and-static-ray-boundaries)
+  from both sides of the same seam.
+
+- Compare the launch frame with late owner reports, actor creation and
+  retirement on two clients. Count separate server entities and repeated
+  local effects independently. Check non-predicted placements on landing.
+- Track the first command accepted by a replacement, spawn-room prompts,
+  active voice lines and the final scoreboard against client observations.
+- Compare wall contact and jump edges with the predicted pose. Record the
+  selected landing point and capsule clearance. Check first contact before
+  a shield or absorption volume, and the projectile lease after an owner shot.
+- Compare the overtime display across contested, cleared and reoccupied
+  objectives with an observer joining after each transition.
+
+- Recheck [#249](https://github.com/leafall903/ORPHEUS/issues/249) with a shooter,
+  a second observer and a late join. Compare weapon settlement, death notice,
+  replacement acknowledgements and the next accepted input. Record the first
+  divergent frame before attributing a stall to a script rollback.
+- Verify compound status source semantics, owner prediction across mesh edges,
+  and encounter name and effect delivery through natural completion.
+
 - Verify authored overtime chase lifetimes across re-entry and late joins before retiring the compatibility clock.
 
 - Verify the native random index and sampling algorithm before switching live stage rotation. Verify tag selection and sphere creation from a running mode graph, then check body scripts, field contact and goal delivery.
@@ -11,7 +38,7 @@
 Target build: **Overwatch 1 retail 1.74.0.0.104319**.
 - For Rust verification & Python parity status, see [STATE.md](STATE.md).
 - For workspace architecture, crate boundaries, and `#60`–`#65` tracking, see [NATIVE_SERVER_ARCHITECTURE.md](NATIVE_SERVER_ARCHITECTURE.md).
-- For active tasks, see [GitHub Issues](https://github.com/leafall903/ORPHEUS/issues).
+- For active tasks, see [Eurydice Issues](https://github.com/leafall903/Eurydice/issues).
 
 - Check later Control rounds and default rotation against authored room events before retiring the remaining stage inputs. Verify definition allocation, model attachments, and dynamic contacts together before accepting natural goal scoring.
 
@@ -108,6 +135,12 @@ Target build: **Overwatch 1 retail 1.74.0.0.104319**.
 ---
 
 ## System Checklist
+
+- [ ] **Workshop follow-up after the shared runtime work.** Compare the
+  [aim rule](BEHAVIOR_CONTRACTS.md#workshop-angles-and-arithmetic) with a
+  104319 editor export and verify pitch, half turns, zero-length directions
+  and variable updates in a running room. Track localized text import
+  separately from native editor data.
 
 - [x] **StateScript actor startup (32/32 retail heroes)**. All 32/32 retail heroes compile, start, and step through primary/secondary/ability1/ability2/ult/melee/reload cleanly in `prepared_all_32_heroes_compile_start_and_step_cleanly` with zero hero/graph hardcoding (`StateKind::GroundRay`, `ground_wave.rs`, generic `body_ruleset.rs` and `eye_height`). Original-client ability acceptance across all 32 heroes remains open.
 - [x] **Track B primitives, PvP mode contracts & PvE consolidation.** Five zero-hardcoding room primitives (`rust/crates/sim/src/room_primitives.rs`), four PvP mode contracts (`rust/crates/sim/src/pvp_mode/`), breakable prop geometry (`STU_E62A2EFC`), and consolidated `rust/crates/sim/src/pve_encounter/` module are in place and verified.

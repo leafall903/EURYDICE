@@ -137,6 +137,16 @@ impl RoomScriptWorld<'_> {
                 });
             return true;
         }
+        if let Some(accepted) = crate::game_combat::placed_messages::direct::send(
+            self.world,
+            self.subject,
+            source,
+            target,
+            message,
+            parameters,
+        ) {
+            return accepted;
+        }
         self.queue_message_from_site(
             source,
             target,
@@ -244,7 +254,13 @@ impl RoomScriptWorld<'_> {
         }
         if site.entity == GAME_MODE_ENTITY
             && self.placement_dispatches.is_none()
-            && crate::game_combat::placed_messages::broadcast(self.world, site, message, parameters)
+            && crate::game_combat::placed_messages::broadcast(
+                self.world,
+                self.subject,
+                site,
+                message,
+                parameters,
+            )
         {
             return true;
         }
@@ -658,11 +674,15 @@ impl RoomScriptWorld<'_> {
         let Some(generation) = frame.actor_identity(speaker) else {
             return;
         };
-        let tick = self
-            .pose()
-            .and_then(|p| p.movement.frame)
-            .filter(|&f| f > 0)
-            .unwrap_or_else(|| self.env().frame);
+        // Unposed timer steps advance the script but retain the last movement.
+        // The spawn pose is the clock only before the first script frame.
+        let tick = match self.env().frame {
+            0 => self
+                .pose()
+                .and_then(|pose| pose.movement.frame)
+                .unwrap_or(0),
+            frame => frame,
+        };
         let cooldown_key = (criterion, generation);
         let global_key = (0, generation);
         if tick > 0
@@ -850,13 +870,18 @@ impl RoomScriptWorld<'_> {
         }) else {
             return Ok(Some(0));
         };
-        Ok(Some(u32::from(
-            self.ecs_queue_room_cue(site, &listeners, cue),
-        )))
+        if !self.ecs_queue_room_cue(site, &listeners, cue) {
+            return Ok(Some(0));
+        }
+        self.requests_mut()
+            .ok_or("actor voice outbox removed during submission")?
+            .submitted_actor_voice
+            .insert(site, cue);
+        Ok(Some(1))
     }
 
     pub(super) fn ecs_voice_duration(
-        &self,
+        &mut self,
         site: Site,
         handle: u32,
         guid: u64,
@@ -868,14 +893,18 @@ impl RoomScriptWorld<'_> {
         if self.npc_pair().is_some() {
             return self.npc_voice_duration(site, handle, guid, mode);
         }
-        if !self.ecs_actor_voice_available(site) || handle == 0 {
+        if handle != 1 || !self.ecs_actor_voice_available(site) {
             return None;
         }
-        Some(
-            self.spatial_frame()
-                .and_then(|frame| frame.voice_line_duration(guid))
-                .unwrap_or(1.0),
-        )
+        // The VM passes the stimulus, but the catalog times individual lines.
+        // A second selection could pick a different variant from the one queued.
+        let cue = *self.requests_mut()?.submitted_actor_voice.get(&site)?;
+        if cue.stimulus != guid {
+            return None;
+        }
+        let duration = self.spatial_frame()?.voice_line_duration(cue.line)?;
+        self.requests_mut()?.submitted_actor_voice.remove(&site);
+        Some(duration)
     }
 
     pub(super) fn ecs_voice_part(&self, site: Site, _number: u16) -> Option<f64> {

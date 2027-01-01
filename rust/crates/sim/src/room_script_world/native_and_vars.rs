@@ -556,7 +556,8 @@ impl RoomScriptWorld<'_> {
                 {
                     Some(0)
                 }
-                EntityRelation::OwningController | EntityRelation::CurrentPossessor => {
+                EntityRelation::CurrentPossessor => self.spatial_frame()?.current_possessor(entity),
+                EntityRelation::OwningController => {
                     let frame = self.spatial_frame()?;
                     if !crate::script_expr::valid_entity(entity)
                         || frame.is_retired(entity)
@@ -572,12 +573,9 @@ impl RoomScriptWorld<'_> {
             };
         }
         match relation {
-            // An owned subject answers its creator relation from the owner
-            // the room mounted at startup; that fact is independent of the
-            // controller, which resolves through the arms below.
-            EntityRelation::CreatorBody if entity == sub.entity && sub.owner != 0 => {
-                Some(sub.owner)
-            }
+            // Owned subjects resolve their mounted creator above. Ordinary
+            // recipients query the applying entity in the same frame as players.
+            EntityRelation::CreatorBody => self.spatial_frame()?.actor_creator(entity),
             EntityRelation::Participant => {
                 if !crate::script_expr::valid_entity(entity) {
                     Some(0)
@@ -604,7 +602,8 @@ impl RoomScriptWorld<'_> {
             }
             // A damage receiver or status script can query an attacker's owning
             // controller / current possessor, not only its own body.
-            EntityRelation::OwningController | EntityRelation::CurrentPossessor => {
+            EntityRelation::CurrentPossessor => self.spatial_frame()?.current_possessor(entity),
+            EntityRelation::OwningController => {
                 let frame = self.spatial_frame()?;
                 if !crate::script_expr::valid_entity(entity)
                     || frame.is_retired(entity)

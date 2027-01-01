@@ -1,8 +1,9 @@
 //! `WorldMovement` implementation for `RoomScriptWorld`.
 
-use serde_json::Value as Json;
-
-use super::super::{RoomScriptWorld, components::RoomRailDrive};
+use super::super::{
+    RoomScriptWorld,
+    components::{RoomRailDrive, ScriptMotionOutboxComponent},
+};
 use crate::{
     game_combat::dynamic_definitions,
     script_expr::{AngleQuery, VelocityQuery},
@@ -60,7 +61,29 @@ impl WorldMovement for RoomScriptWorld<'_> {
     }
 
     fn apply_velocity_ops(&mut self, site: Site, frame: u32, ops: &[VelocityOp]) -> bool {
-        self.ecs_apply_velocity_ops(site, frame, ops)
+        let accepted = self.ecs_apply_velocity_ops(site, frame, ops);
+        if !accepted {
+            // The VM reports UnsupportedAction for a host refusal as well as a
+            // malformed operation. Keep the admission facts before rollback.
+            let queued = match self.npc_pair() {
+                Some(npc) => Some(npc.control_records.velocity_changes.len()),
+                None => self
+                    .world
+                    .get::<ScriptMotionOutboxComponent>(self.subject)
+                    .map(|motion| motion.velocity_changes.len()),
+            };
+            orpheus_core::log_debug!(
+                "status_scripts",
+                "velocity refused site={site:?} frame={frame} rows={} queued={queued:?} npc={} owner={} subject={:?} dead={:?} lethal={:?}",
+                ops.len(),
+                self.npc_pair().is_some(),
+                self.owner_input().is_some(),
+                self.subject_comp().map(|sub| sub.entity),
+                self.subject_comp().map(|sub| sub.dead),
+                self.vitals_comp().map(|v| v.vitals.death().is_some())
+            );
+        }
+        accepted
     }
 
     fn queue_blink(&mut self, site: Site, frame: u32, distance: f64, dur: f64) -> bool {
@@ -197,32 +220,11 @@ impl WorldMovement for RoomScriptWorld<'_> {
 
     fn set_wall_contact_state(&mut self, site: Site, contact: bool) -> Option<WallContactState> {
         let active = self.ecs_set_wall_contact_state(site, contact)?;
-        let contact_var = self.graphs().graph(site.graph).and_then(|graph| {
-            graph.nodes.iter().find_map(|node| {
-                if node.class != crate::schema::classes::CONDITION_PREDICATE_WRAPPER
-                    && node.class != "STUStatescriptStateBooleanSwitch"
-                {
-                    return None;
-                }
-                let cond = node.fields.get("m_condition")?;
-                if cond.get("$").and_then(Json::as_str) != Some("STUConfigVarDynamic") {
-                    return None;
-                }
-                if cond
-                    .get(crate::schema::fields::MODIFIER_VALUE_EXPR)
-                    .and_then(Json::as_u64)
-                    != Some(1)
-                {
-                    return None;
-                }
-                cond.get("m_identifier")
-                    .and_then(Json::as_u64)
-                    .map(|id| id as u32)
-            })
-        });
+        // The VM owns the active movement samplers and their output scopes.
+        // A switch reading a variable does not bind it to a wall controller.
         Some(WallContactState {
             active,
-            contact_var,
+            contact_var: None,
         })
     }
 

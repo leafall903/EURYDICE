@@ -15,6 +15,7 @@ pub(super) struct CustomMode {
 }
 
 pub struct PreparedScene {
+    pub(super) return_budget: queries::ReturnBudget,
     pub(super) junkenstein_validation:
         Option<crate::pve_encounter::validation::JunkensteinValidation>,
     pub(super) map: GameMap,
@@ -207,6 +208,7 @@ impl PreparedScene {
             ));
         }
         Self {
+            return_budget: Default::default(),
             junkenstein_validation: None,
             map: GameMap::practice_range(),
             custom_slot: None,
@@ -944,17 +946,25 @@ impl PreparedScene {
         self.simulation.clear_projectiles();
     }
 
+    /// Most recent room allocation, retained without a growing history.
+    pub fn return_grid_work(&self) -> Option<ReturnFrame> {
+        self.return_budget.frame()
+    }
+
     pub fn step_bots(&mut self, tick: u32, patrol: &PatrolScript) -> Result<(), CombatError> {
         self.simulation.prepare_npc_movement_frame(tick)?;
         let contacts = self.simulation.movement_contact_frame();
         let floor = self.ground.triangles();
         let map = &self.map;
         let movers = &self.movers;
-        let world = self.contacts.as_ref();
+        let live_world = self.simulation.active_contact_world();
+        let world = live_world.as_ref().or(self.contacts.as_ref());
         let queries = BotQueries::new(map.free_for_all, movers, &self.ground, world)
             .with_navigation(self.navigation.as_deref())
             .with_breakables(&self.breakables);
-        let mut rejoin_budget = 1usize;
+        let fresh_tick =
+            self.return_budget
+                .allocate(tick, &self.simulation, &self.ground, world)?;
         self.simulation.for_each_body_mut(|bot| {
             let combat_motion = bot.has_combat_motion();
             if let Some(contacts) = contacts.as_ref().filter(|_| {
@@ -967,11 +977,24 @@ impl PreparedScene {
             }
             let category = mover_category(map, bot.spawn.team);
             let mut ground = ground_height(floor, category);
-            if let Some(world) = world.filter(|_| !bot.has_collision()) {
-                if let Some(settings) = movers.for_body(bot.spawn.body) {
-                    bot.attach_collision(settings, Arc::clone(world), category, &mut ground);
-                    bot.set_breakables(Arc::clone(&self.breakables));
+            let returning = bot.returning_to_route();
+            let movement_world = if returning {
+                world
+            } else {
+                self.contacts.as_ref()
+            };
+            if let Some(world) = movement_world {
+                if !bot.has_collision() {
+                    if let Some(settings) = movers.for_body(bot.spawn.body) {
+                        bot.attach_collision(settings, Arc::clone(world), category, &mut ground);
+                        bot.set_breakables(Arc::clone(&self.breakables));
+                    }
+                } else if returning {
+                    bot.set_contact_layer(Arc::clone(world));
                 }
+            }
+            if fresh_tick {
+                self.return_budget.invalidate_stale(bot, tick);
             }
             if combat_motion {
                 if let Some(settings) = movers.for_body(bot.spawn.body) {
@@ -984,8 +1007,8 @@ impl PreparedScene {
                     }
                 }
             }
-            if rejoin_budget > 0 && queries.rejoin_patrol(bot, tick, category) {
-                rejoin_budget -= 1;
+            if fresh_tick && self.return_budget.claim(bot, tick) {
+                queries.advance_rejoin(bot, tick, category, &mut self.return_budget);
             }
             if let Err(_error) = bot.step(tick, patrol, ground) {
                 bot.stop_objective(tick);

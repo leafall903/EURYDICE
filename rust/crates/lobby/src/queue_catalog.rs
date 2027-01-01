@@ -11,6 +11,7 @@ use std::{
     path::Path,
 };
 
+use orpheus_core::ModeGuid;
 use serde::Deserialize;
 
 use crate::{accounts::parse_guid, game_content::JunkensteinCard, lobby_ranked::CARD_BASE};
@@ -122,6 +123,8 @@ pub struct QueueMapCandidate {
     pub card_guid: u64,
     pub card_name: String,
     pub map_guid: u64,
+    /// Omitted for catalog entries using the mode defaults.
+    pub ruleset_guid: Option<u64>,
     pub mode_guid: u64,
     pub mode_name: String,
     pub free_for_all: bool,
@@ -139,8 +142,15 @@ pub struct QueueCatalog {
 
 impl QueueCatalog {
     pub fn load(path: impl AsRef<Path>) -> io::Result<Self> {
-        let raw: RawQueueCatalog =
-            serde_json::from_reader(BufReader::new(File::open(path)?)).map_err(invalid)?;
+        Self::from_reader(BufReader::new(File::open(path)?))
+    }
+
+    pub fn from_reader(reader: impl io::Read) -> io::Result<Self> {
+        let raw: RawQueueCatalog = serde_json::from_reader(reader).map_err(invalid)?;
+        Ok(Self::from_catalog(raw))
+    }
+
+    fn from_catalog(raw: RawQueueCatalog) -> Self {
         let mut cards = BTreeMap::new();
         for (card_key, card) in raw.cards {
             let Some(card_guid) = parse_guid(&card_key) else {
@@ -168,7 +178,11 @@ impl QueueCatalog {
                 .into_iter()
                 .filter_map(|rs| {
                     let mode_guid = parse_guid(&rs.mode)?;
-                    let ruleset_guid = rs.ruleset.as_deref().and_then(parse_guid);
+                    // A broken reference must not turn into a default ruleset.
+                    let ruleset_guid = match rs.ruleset.as_deref() {
+                        Some(id) => Some(parse_guid(id).filter(|guid| *guid != 0)?),
+                        None => None,
+                    };
                     let team_sizes =
                         resolve_team_sizes(rs.free_for_all, rs.players, &rs.team_sizes);
                     let mode_name = rs.mode_name.unwrap_or_default();
@@ -221,7 +235,7 @@ impl QueueCatalog {
             }
         }
 
-        Ok(Self { cards, variants })
+        Self { cards, variants }
     }
 
     pub fn card(&self, card_guid: u64) -> Option<&QueueCard> {
@@ -281,48 +295,36 @@ impl QueueCatalog {
         let mut out = Vec::with_capacity(count * 2);
         for offset in 0..count {
             let entry = &card.maps[(start + offset) % count];
-            let ruleset = card
-                .rulesets
-                .iter()
-                .find(|rs| entry.modes.contains(&rs.mode_guid))
-                .or_else(|| card.rulesets.first());
-            let Some(ruleset) = ruleset else {
-                continue;
-            };
-            let mode_name = if ruleset.mode_name.is_empty() {
-                card.name.clone()
-            } else {
-                ruleset.mode_name.clone()
-            };
-            let team_sizes = if let Some(jk) = junkenstein {
-                [jk.players, 0]
-            } else {
-                ruleset.team_sizes
-            };
-            if let Some(variant) = self.variant_map(entry.map_guid, active_celebrations) {
-                out.push(QueueMapCandidate {
-                    card_guid,
-                    card_name: card.name.clone(),
-                    map_guid: variant,
-                    mode_guid: ruleset.mode_guid,
-                    mode_name: mode_name.clone(),
-                    free_for_all: ruleset.free_for_all,
-                    team_sizes,
-                    competitive: card.competitive,
-                    junkenstein,
-                });
-            }
-            out.push(QueueMapCandidate {
-                card_guid,
-                card_name: card.name.clone(),
-                map_guid: entry.map_guid,
-                mode_guid: ruleset.mode_guid,
-                mode_name,
-                free_for_all: ruleset.free_for_all,
-                team_sizes,
-                competitive: card.competitive,
-                junkenstein,
+            // A variant can support only a later mode in the authored list.
+            // Keep each eligible rule until the final map is checked by the
+            // launcher. Its own capacity must survive the handoff.
+            let rulesets = card.rulesets.iter().filter(|rs| {
+                let mode = ModeGuid::new(rs.mode_guid);
+                !mode.is_zero() && entry.modes.contains(&mode.raw())
             });
+            let variant = self
+                .variant_map(entry.map_guid, active_celebrations)
+                .filter(|&map| map != entry.map_guid);
+            for map_guid in variant.into_iter().chain([entry.map_guid]) {
+                for ruleset in rulesets.clone() {
+                    out.push(QueueMapCandidate {
+                        card_guid,
+                        card_name: card.name.clone(),
+                        map_guid,
+                        ruleset_guid: ruleset.ruleset_guid,
+                        mode_guid: ruleset.mode_guid,
+                        mode_name: if ruleset.mode_name.is_empty() {
+                            card.name.clone()
+                        } else {
+                            ruleset.mode_name.clone()
+                        },
+                        free_for_all: ruleset.free_for_all,
+                        team_sizes: ruleset.team_sizes,
+                        competitive: card.competitive,
+                        junkenstein,
+                    });
+                }
+            }
         }
         out
     }
@@ -375,6 +377,37 @@ mod tests {
 
     use super::*;
     use crate::lobby_celebrations::active_celebration_types;
+
+    #[test]
+    fn redirected_candidates_keep_the_matching_ruleset_and_team_sizes() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../fixtures/behavior/queue-ruleset-binding-v1.json"
+        ))
+        .unwrap();
+        let input = &fixture["input"];
+        let events: Vec<String> = serde_json::from_value(input["events"].clone()).unwrap();
+        let types = active_celebration_types(&events);
+        for label in ["规则", "⟦Pšéûdø⟧"] {
+            let mut raw = input["queues"].clone();
+            raw["cards"]["1"]["rulesets"][1]["mode_name"] = label.into();
+            let catalog = QueueCatalog::from_catalog(serde_json::from_value(raw).unwrap());
+            let rows = catalog.candidates(1, &types, 0);
+            let summary = rows
+                .iter()
+                .map(|row| {
+                    serde_json::json!([
+                        row.map_guid,
+                        row.mode_guid,
+                        row.ruleset_guid,
+                        row.team_sizes
+                    ])
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(serde_json::Value::Array(summary), fixture["expected"]);
+            assert_eq!(rows[0].mode_name, label);
+            assert_eq!(catalog.candidates(1, &[], 0), rows[1..]);
+        }
+    }
 
     #[test]
     fn holiday_variant_resolution_prefers_active_celebration_then_falls_back() {

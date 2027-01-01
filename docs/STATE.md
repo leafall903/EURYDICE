@@ -1,5 +1,55 @@
 # Verification & Parity State (`rust`)
 
+### Command windows
+
+The [record and wheel cases](BEHAVIOR_CONTRACTS.md#command-records-and-wheel-frames)
+use synthetic packets at the room ingress. Client prediction, visual
+alignment and network loss on a live connection remain unverified.
+
+### Installation and static geometry
+
+[Synthetic cases](BEHAVIOR_CONTRACTS.md#installation-and-static-ray-boundaries)
+cover selection of the active retail installation and contact at grid
+boundaries. Original-client sight lines across map seams remain unverified.
+
+### Workshop math
+
+The text VM accepts the [aim contract](BEHAVIOR_CONTRACTS.md#workshop-angles-and-arithmetic)
+calls, including signed turns and directional speed. The room path uses the
+current pose snapshot for all expressions in one tick. A facing action becomes
+visible to expressions on the following tick. Client editor round trips,
+native rule encoding and live views of these turns remain unverified.
+
+### Issue #249 verification scope
+
+The [scene and combat cases](BEHAVIOR_CONTRACTS.md#scene-and-combat-lifetimes)
+cover static ENTITY attachments, placement messages, recipient identity and
+the terminal impact of an owner flight. Maps now carry explicit per-mode
+attachment lists. Rebuild the runtime when crossing this catalog change.
+Creation-instance references, mission-local bindings and the client view
+of these attachments still require separate verification.
+
+The elimination probe follows a confirmed kill through the server script
+event and checks its cooldown and effect outputs. Historical attribution
+after a wire ID is reused, deflected attacks and the client's display of
+the result still need independent evidence.
+
+The [identity and delivery cases](BEHAVIOR_CONTRACTS.md#identity-contact-and-room-delivery)
+separate server admission, per-peer replication and client presentation.
+The encounter breach case covers the defeat path. Enemy names, effects and a
+complete defensive victory still require separate evidence.
+
+The [contact and timing cases](BEHAVIOR_CONTRACTS.md#contact-and-timing)
+cover selection, landing, receiver messages and delivery under loss.
+They leave client animations, sound, predicted motion and the visible lifetime
+of each native projectile open for a controlled client run.
+
+The [room, queue and status contracts](BEHAVIOR_CONTRACTS.md#room-queue-and-status-regressions)
+cover synthetic inputs and selected prepared rooms. The reported kill stalls,
+client prediction, duplicate visuals and encounter presentation still need
+live evidence on the updated server. The historical T4 results below belong
+to the builds named in each entry.
+
 ### Latest T4 Live Acceptance & Pre-Merge State (`feat/conformance-summons-forms-amps`, 2026-12-29)
 
 Verified locally on build `104319` (`runtime-104319-fresh`, `Overwatch.exe` `TimeDateStamp=0x63090299`, `SizeOfImage=0x03799000`):

@@ -27,6 +27,8 @@ pub(super) struct WorkshopEventLog {
     /// Who damaged a living player, for `Player Earned Elimination`.
     contributors: HashMap<u32, Vec<u32>>,
     known: HashSet<u32>,
+    /// Actual departures even if that owner number rejoins before the next snapshot.
+    departed: HashSet<u32>,
 }
 
 impl WorkshopEventLog {
@@ -57,6 +59,15 @@ impl RoomSimulation {
         }
     }
 
+    pub(super) fn note_workshop_departure(&mut self, owner: u32) {
+        let state = &mut self.services_mut().workshop_state;
+        if state.events.known.contains(&owner) && state.events.departed.insert(owner) {
+            if let Some(vm) = &mut state.vm {
+                vm.withdraw_player_view(owner);
+            }
+        }
+    }
+
     /// Events since the last tick, oldest first. Only players the program can see take part.
     pub(super) fn take_workshop_events(
         &mut self,
@@ -83,7 +94,13 @@ impl RoomSimulation {
             critical: false,
         };
         let present: HashSet<u32> = world.players.iter().map(|player| player.entity).collect();
+        // A reoccupied seat must finish its old leave rules before the new join.
         for player in &world.players {
+            if log.departed.remove(&player.entity) {
+                log.known.remove(&player.entity);
+                log.contributors.remove(&player.entity);
+                events.push(plain(WorkshopEventKind::PlayerLeftMatch, player.entity));
+            }
             if !log.known.contains(&player.entity) {
                 events.push(plain(WorkshopEventKind::PlayerJoinedMatch, player.entity));
             }
@@ -94,6 +111,7 @@ impl RoomSimulation {
             log.contributors.remove(&entity);
             events.push(plain(WorkshopEventKind::PlayerLeftMatch, entity));
         }
+        log.departed.clear();
         for change in changes {
             let Some(target) = world.player(change.target) else {
                 continue;

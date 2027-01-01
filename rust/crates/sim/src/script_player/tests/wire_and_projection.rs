@@ -545,6 +545,14 @@ fn voice_stimulus_state_and_array_criteria_emit_room_cues() {
     use serde_json::json;
     use std::collections::BTreeSet;
 
+    let timing: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/actor-voice-line-timing-v1.json"
+    ))
+    .unwrap();
+    assert_eq!(timing["case_id"], "actor-voice-line-timing");
+    assert_eq!(timing["target_build"], 104319);
+    let timer_seconds = timing["expected"]["timer_seconds"].as_f64().unwrap();
+    let next_seconds = timing["expected"]["next_seconds"].as_f64().unwrap();
     let graphs = Arc::new(
             GraphStore::from_json(
                 json!({
@@ -606,6 +614,9 @@ fn voice_stimulus_state_and_array_criteria_emit_room_cues() {
                                         "$": "STUConfigVarVoiceStimulus",
                                         "m_voiceStimulus": "0x0EE0000000000042"
                                     },
+                                    "m_FC2F7AAA": {
+                                        "$": "STUConfigVarDynamic", "m_identifier": 79, "m_60DB8F99": 0
+                                    },
                                     "m_targets": { "$": "STU_B5A0CAF0" }
                                 }
                             }
@@ -630,7 +641,7 @@ fn voice_stimulus_state_and_array_criteria_emit_room_cues() {
             "sets": {
                 "0x05F0000000000001": {
                     "0x0EE0000000000040": ["0x0760000000001001"],
-                    "0x0EE0000000000042": ["0x0760000000001002"]
+                    "0x0EE0000000000042": timing["input"]["lines"]
                 },
                 "0x05F0000000000002": {
                     "0x0EE0000000000040": [{
@@ -639,6 +650,7 @@ fn voice_stimulus_state_and_array_criteria_emit_room_cues() {
                     }]
                 }
             },
+            "durations": timing["input"]["durations"],
             "equipped": {}
         }))
         .unwrap(),
@@ -736,6 +748,15 @@ fn voice_stimulus_state_and_array_criteria_emit_room_cues() {
             &mut ecs, subject,
         ))
         .unwrap();
+    component
+        .run_now(&mut crate::room_script_world::RoomScriptWorld::new(
+            &mut ecs, subject,
+        ))
+        .unwrap();
+    assert_eq!(
+        component.snapshot().unwrap().instances[&1].variables[&79],
+        Value::Float(timer_seconds)
+    );
     let take_requests = |ecs: &mut bevy_ecs::world::World| {
         ecs.get_mut::<crate::room_script_world::components::ScriptRequestsOutboxComponent>(subject)
             .unwrap()
@@ -764,6 +785,7 @@ fn voice_stimulus_state_and_array_criteria_emit_room_cues() {
         ],
         "diagnostics: {diag:?}"
     );
+    let direct_stimulus = cues[1].0;
     // The control graph can name a different speaker and a separate subject.
     // A target-specific line is only eligible for that speaker's own VoiceSet.
     let site = crate::script_init::Site {
@@ -832,6 +854,68 @@ fn voice_stimulus_state_and_array_criteria_emit_room_cues() {
     room.settle_test_script_requests(owner.entity, delayed, FIRST_TICK + 3)
         .unwrap();
     assert!(room.take_player_cues().is_empty());
+
+    // At spawn only the pose has a timestamp. Once the script clock starts,
+    // timer-only steps must both start and expire the existing cooldown.
+    use crate::room_script_world::components::{ScriptEnvResource, ScriptPoseComponent};
+    let samples: Vec<[u32; 2]> =
+        serde_json::from_value(timing["input"]["criterion_script_and_pose_ticks"].clone()).unwrap();
+    let mut admitted = Vec::new();
+    for [script, pose] in samples {
+        ecs.resource_mut::<ScriptEnvResource>().frame = script;
+        ecs.get_mut::<ScriptPoseComponent>(subject)
+            .unwrap()
+            .movement
+            .frame = Some(pose);
+        crate::room_script_world::RoomScriptWorld::new(&mut ecs, subject)
+            .queue_actor_voice_with_audience(
+                site,
+                criterion,
+                owner.entity,
+                None,
+                Some(&[owner.entity]),
+                &mut |_| 0,
+            );
+        admitted.push(take_requests(&mut ecs).len());
+    }
+    assert_eq!(json!(admitted), timing["expected"]["criterion_requests"]);
+
+    // Two instances can submit the same stimulus but select different lines.
+    // Neither a rejected target nor querying the wrong stimulus consumes a line.
+    let first = Site {
+        node: Some(2),
+        ..site
+    };
+    let second = Site {
+        instance: 2,
+        ..first
+    };
+    let mut host = crate::room_script_world::RoomScriptWorld::new(&mut ecs, subject);
+    let stimulus = host
+        .voice_stimulus(first, direct_stimulus)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        host.voice_submit(first, stimulus, &[other.entity], None),
+        Ok(Some(0))
+    );
+    assert_eq!(host.voice_duration(first, 1, stimulus.guid, false), None);
+    for at in [first, second] {
+        assert_eq!(
+            host.voice_submit(at, stimulus, &[owner.entity], None),
+            Ok(Some(1))
+        );
+    }
+    assert_eq!(host.voice_duration(first, 1, 0, false), None);
+    assert_eq!(
+        host.voice_duration(first, 1, stimulus.guid, false),
+        Some(next_seconds)
+    );
+    assert_eq!(
+        host.voice_duration(second, 1, stimulus.guid, false),
+        Some(timer_seconds)
+    );
+    assert_eq!(host.voice_duration(second, 1, stimulus.guid, false), None);
 }
 
 #[test]

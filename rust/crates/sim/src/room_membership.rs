@@ -17,7 +17,7 @@ use crate::{
     },
     script_expr::{self, Scope, Variable},
     script_graph::{Graph, GraphStore, Node},
-    script_init::{Component, InitFault, MAX_INIT_WORK, RoomPublication, Root},
+    script_init::{Component, InitFault, MAX_INIT_WORK, RoomPublication, Root, StateKind},
     script_wire::{Value, Variables},
     world::GAME_MODE_ENTITY,
 };
@@ -76,12 +76,17 @@ impl PublicationComponent {
         frame: u32,
         incoming: &[RoomPublication],
         topic: u64,
+        spatial_changed: bool,
     ) -> Result<Vec<RoomPublication>, InitFault> {
         let mut host = RoomScriptWorld::new(ecs, self.subject);
         self.vm.reconcile_room_publications(incoming, &mut host)?;
         if self.frame.is_none_or(|previous| frame > previous) {
             self.vm.advance_frame(frame, &mut host)?;
             self.frame = Some(frame);
+        } else if spatial_changed && self.frame == Some(frame) {
+            // A same-frame spawn replaces the spatial snapshot, but run_now
+            // skips trackers that have already polled at this instant.
+            self.vm.resample_tracked_targets(&mut host)?;
         } else {
             self.vm.run_now(&mut host)?;
         }
@@ -250,6 +255,7 @@ impl RoomMembership {
         ecs: &mut EcsWorld,
         frame: u32,
         facts: ModeFacts,
+        spatial_changed: bool,
     ) -> Result<Vec<RoomPublication>, InitFault> {
         if let Some(instance) = self.mode.instance() {
             let mut host = RoomScriptWorld::new(ecs, self.mode.subject);
@@ -272,12 +278,23 @@ impl RoomMembership {
                 }
             }
         }
-        let mode = self.mode.sample(ecs, frame, &[], self.mode_topic)?;
+        let mode = self.mode.sample(ecs, frame, &[], self.mode_topic, false)?;
         let mut publications = Vec::new();
         for placement in &mut self.placements {
-            publications.extend(placement.sample(ecs, frame, &mode, self.body_topic)?);
+            publications.extend(placement.sample(
+                ecs,
+                frame,
+                &mode,
+                self.body_topic,
+                spatial_changed,
+            )?);
         }
         Ok(publications)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn placement_clocks(&self) -> Vec<u64> {
+        self.placements.iter().map(|p| p.vm.now_ms()).collect()
     }
 }
 
@@ -291,7 +308,7 @@ pub(crate) struct BodyMembership {
     vm: Component,
     frame: u32,
     qualification: Variable,
-    prompt: Option<(u32, u16)>,
+    prompt: Option<PromptBinding>,
 }
 
 impl BodyMembership {
@@ -314,7 +331,6 @@ impl BodyMembership {
         let Some(binding) = BodyBinding::find(graph) else {
             return Ok(None);
         };
-        let prompt = binding.prompt_state.map(|state| (graph.index, state));
         let mut vm = Component::start_with_public_schema(
             Arc::clone(graphs),
             entity,
@@ -334,7 +350,7 @@ impl BodyMembership {
             vm,
             frame,
             qualification: binding.qualification,
-            prompt,
+            prompt: binding.prompt,
         }))
     }
 
@@ -346,10 +362,14 @@ impl BodyMembership {
             == Some(Value::Bool(true))
     }
 
-    /// Networked `(graph, state)` of the spawn-room hero-change prompt host
-    /// (`STU_BD02E168`) while this body is qualified inside a friendly spawn room.
+    /// The prompt has its own mode and publication switches. Neither the stack
+    /// contribution nor the health effect tells us whether that branch is live.
     pub(crate) fn spawn_room_prompt(&self) -> Option<(u32, u16)> {
-        self.qualified().then_some(self.prompt).flatten()
+        let prompt = self.prompt.as_ref()?;
+        let root = self.vm.snapshot()?.instances.values().next()?;
+        let gate = root.states.get(&prompt.gate)?;
+        (gate.active && gate.kind == StateKind::BooleanSwitch(true))
+            .then_some((root.graph, prompt.overlay))
     }
 
     pub(crate) fn advance(
@@ -572,36 +592,75 @@ struct BodyBinding {
     topic: u64,
     nodes: Nodes,
     qualification: Variable,
-    prompt_state: Option<u16>,
+    prompt: Option<PromptBinding>,
 }
 
-impl BodyBinding {
-    fn find(graph: &Graph) -> Option<Self> {
+struct PromptBinding {
+    gate: u16,
+    overlay: u16,
+}
+
+impl PromptBinding {
+    fn find(graph: &Graph, receiver: &Node, nodes: &mut Nodes) -> Option<Self> {
+        // The private VM drives only the authored gates. The owner projection
+        // already mounts the remote controller, so do not send its ancestor's
+        // game message a second time from this isolated VM.
         let remote = graph.remote_positions();
-        let prompt_state = (0..graph.states.len()).find_map(|raw| {
-            let node = graph.state(raw)?;
-            if node.class != crate::schema::classes::OBJECTIVE_OVERLAY_STATE
-                || !remote.contains(&node.pos)
-            {
-                return None;
+        let is_switch =
+            |node: &Node| node.server_only && node.class == "STUStatescriptStateBooleanSwitch";
+        for gate in graph.nodes.iter().filter(|node| is_switch(node)) {
+            let Some(overlay) = children(graph, gate, "m_trueSubgraphPlug")
+                .filter(|node| {
+                    node.runs_on_server()
+                        && node.class == crate::schema::classes::PRESENTER_BINDING_STATE
+                })
+                .flat_map(|publisher| children(graph, publisher, "m_subgraphPlug"))
+                .filter(|node| remote.contains(&node.pos) && Self::sends_prompt(graph, node))
+                .find_map(|node| node.state)
+            else {
+                continue;
+            };
+            if let Some(branch) = path(
+                graph,
+                receiver.pos,
+                gate.pos,
+                &[
+                    crate::schema::fields::PRESENTER_BINDING_OUTPUT,
+                    "m_trueSubgraphPlug",
+                ],
+                is_switch,
+            ) {
+                let gate = gate.state?;
+                nodes.extend(branch);
+                return Some(Self { gate, overlay });
             }
-            let sends_prompt = crate::schema::node_field_chain(
+        }
+        None
+    }
+
+    fn sends_prompt(graph: &Graph, node: &Node) -> bool {
+        node.class == crate::schema::classes::OBJECTIVE_OVERLAY_STATE
+            && crate::schema::node_field_chain(
                 node,
                 &[
                     crate::schema::fields::SUBGRAPH_PLUG_WRAPPER,
                     crate::schema::fields::SUBGRAPH_PLUG_GRAPH,
                 ],
             )
-            .and_then(serde_json::Value::as_array)?
-            .iter()
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
             .filter_map(serde_json::Value::as_u64)
             .filter_map(|child| graph.state(child as usize))
             .any(|child| {
                 child.class == crate::schema::classes::PRESENTER_BINDING_STATE
                     && child.literal_game_message_id() == Some(SPAWN_ROOM_PROMPT_MSG)
-            });
-            sends_prompt.then(|| u16::try_from(raw).ok()).flatten()
-        });
+            })
+    }
+}
+
+impl BodyBinding {
+    fn find(graph: &Graph) -> Option<Self> {
         graph
             .nodes
             .iter()
@@ -640,11 +699,12 @@ impl BodyBinding {
                     .find_map(|node| path(graph, receiver.pos, node.pos, child_plugs, allow))?;
                 nodes.extend(stack_path);
                 nodes.extend(health_path);
+                let prompt = PromptBinding::find(graph, receiver, &mut nodes);
                 Some(Self {
                     topic,
                     nodes,
                     qualification,
-                    prompt_state,
+                    prompt,
                 })
             })
     }

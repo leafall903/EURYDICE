@@ -45,9 +45,12 @@ use crate::{
     world::{MAX_PAYLOAD, frame},
 };
 
+#[cfg(test)]
+mod tests;
+
 pub(super) struct UdpRouter {
     tables: SharedRouterTables,
-    exited_rx: mpsc::Receiver<MatchId>,
+    exited_rx: mpsc::Receiver<(MatchId, std::thread::ThreadId)>,
     residents: HashMap<MatchId, ResidentRoomHandle>,
     next_connection: u32,
     preloaded_patrol: Option<PatrolScript>,
@@ -63,6 +66,16 @@ pub(super) struct UdpRouter {
 }
 
 impl UdpRouter {
+    #[cfg(test)]
+    pub(super) fn attach_test_room(
+        &mut self,
+        id: MatchId,
+        handle: ResidentRoomHandle,
+    ) -> SharedRouterTables {
+        assert!(self.residents.insert(id, handle).is_none());
+        self.tables.clone()
+    }
+
     pub(super) fn new(
         schemas: Arc<Schemas>,
         patrol: PatrolScript,
@@ -104,14 +117,24 @@ impl UdpRouter {
     }
 
     pub(super) fn reap_exited_rooms(&mut self) {
-        while let Ok(id) = self.exited_rx.try_recv() {
+        while let Ok((id, worker)) = self.exited_rx.try_recv() {
+            // A late exit for a reused match ID must never join its live successor.
+            if self
+                .residents
+                .get(&id)
+                .and_then(ResidentRoomHandle::worker_id)
+                != Some(worker)
+            {
+                continue;
+            }
             if let Some(mut handle) = self.residents.remove(&id) {
-                handle.shutdown_and_join();
+                handle.join_exited();
             }
         }
     }
 
     pub(super) fn shutdown(&mut self) {
+        self.reap_exited_rooms();
         for (_, mut handle) in self.residents.drain() {
             handle.shutdown_and_join();
         }
@@ -128,7 +151,7 @@ impl UdpRouter {
             .links
             .lock()
             .map_err(|_| WorkerError::Routing("link table lock poisoned"))?
-            .receive(bytes, address, now)
+            .receive_for_room(bytes, address, now)
         else {
             return Ok(());
         };
@@ -176,6 +199,7 @@ impl UdpRouter {
                 .send(RoomCommand::Receive {
                     received: forward,
                     now,
+                    queued_at: self.tables.timing.as_ref().map(|_| Instant::now()),
                 })
                 .is_err()
             { /* receiver disconnected */ }
@@ -190,7 +214,7 @@ impl UdpRouter {
             .links
             .lock()
             .map_err(|_| WorkerError::Routing("link table lock poisoned"))?
-            .expire(now, false);
+            .expire_for_rooms(now);
         for item in expired {
             let id = self
                 .tables
@@ -222,6 +246,7 @@ impl UdpRouter {
         players: Vec<MatchPlayer>,
         world: Option<WorldStart>,
         now: Duration,
+        spawn: impl FnOnce(MatchId, Room, SharedRouterTables) -> io::Result<ResidentRoomHandle>,
     ) -> io::Result<Vec<Handoff>> {
         self.reap_exited_rooms();
         if self.residents.contains_key(&id) {
@@ -364,6 +389,13 @@ impl UdpRouter {
             }
         }
         {
+            // Acquire both guards before reserving anything. Do not hold either
+            // across OS thread creation: other rooms must remain able to send.
+            let mut routes = self
+                .tables
+                .routes
+                .write()
+                .map_err(|_| io::Error::other("route table lock poisoned"))?;
             let mut links = self
                 .tables
                 .links
@@ -379,21 +411,31 @@ impl UdpRouter {
                     )));
                 }
             }
-        }
-        {
-            let mut routes = self
-                .tables
-                .routes
-                .write()
-                .map_err(|_| io::Error::other("route table lock poisoned"))?;
             for (slot, ticket) in tickets.iter().enumerate() {
                 room.members
                     .insert(ticket.conn, RoomMember { slot, peer: None });
                 routes.insert(ticket.conn, id);
             }
         }
+        let resident = match spawn(id, room, self.tables.clone()) {
+            Ok(resident) => resident,
+            Err(error) => {
+                // There is no resident to retire these seats. Only this router
+                // admits connections, and no handoff has been published yet.
+                let mut routes = self.tables.routes.write().map_err(|_| {
+                    io::Error::other(WorkerError::Routing("route table lock poisoned"))
+                })?;
+                let mut links = self.tables.links.lock().map_err(|_| {
+                    io::Error::other(WorkerError::Routing("link table lock poisoned"))
+                })?;
+                for ticket in &tickets {
+                    routes.remove(&ticket.conn);
+                    links.revoke(ticket.conn);
+                }
+                return Err(error);
+            }
+        };
         self.next_connection = next;
-        let resident = ResidentRoomHandle::spawn(id, room, self.tables.clone())?;
         self.residents.insert(id, resident);
         Ok(tickets)
     }
@@ -413,7 +455,8 @@ impl UdpRouter {
                     world,
                     reply,
                 } = *request;
-                let result = self.open_match(id, map, players, world, now);
+                let result =
+                    self.open_match(id, map, players, world, now, ResidentRoomHandle::spawn);
                 let fatal = result.as_ref().err().is_some_and(|error| {
                     error
                         .get_ref()
@@ -439,13 +482,24 @@ impl UdpRouter {
                     .handoff_pending(connection, now);
                 if reply.send(pending).is_err() { /* receiver disconnected */ }
             }
-            Request::Cancel { connection, reply } => {
-                let cancelled = self
+            Request::Cancel {
+                connection,
+                id,
+                reply,
+            } => {
+                let routes = self
                     .tables
-                    .links
-                    .lock()
-                    .map_err(|_| WorkerError::Routing("link table lock poisoned"))?
-                    .cancel_handoff(connection);
+                    .routes
+                    .read()
+                    .map_err(|_| WorkerError::Routing("route table lock poisoned"))?;
+                let cancelled = id.is_none_or(|owner| routes.get(&connection) == Some(&owner))
+                    && self
+                        .tables
+                        .links
+                        .lock()
+                        .map_err(|_| WorkerError::Routing("link table lock poisoned"))?
+                        .cancel_handoff(connection);
+                drop(routes);
                 if reply.send(cancelled).is_err() { /* receiver disconnected */ }
             }
             Request::Seat {
@@ -782,15 +836,22 @@ impl UdpRouter {
                 if reply.send(replies).is_err() { /* receiver disconnected */ }
             }
             #[cfg(feature = "inspector")]
-            Request::WorkshopHud { reply } => {
-                // The first room to answer wins. Waiting here would stop every room's traffic.
-                for resident in self.residents.values() {
-                    let reply = reply.clone();
-                    if resident
-                        .tx
-                        .send(RoomCommand::WorkshopHud { reply })
-                        .is_err()
-                    { /* room stopped */ }
+            Request::WorkshopHud { viewer, reply } => {
+                // Never wait on a resident here. An explicit request cannot fall back
+                // to another room, even if the same owner id is present there.
+                let send = |resident: &ResidentRoomHandle| {
+                    let command = RoomCommand::WorkshopHud {
+                        owner: viewer.map(|v| v.owner),
+                        reply: reply.clone(),
+                    };
+                    if resident.tx.send(command).is_err() { /* room stopped */ }
+                };
+                if let Some(selected) = viewer {
+                    if let Some(resident) = self.residents.get(&selected.room) {
+                        send(resident);
+                    }
+                } else {
+                    self.residents.values().for_each(send);
                 }
             }
             #[cfg(any(test, feature = "inspector"))]

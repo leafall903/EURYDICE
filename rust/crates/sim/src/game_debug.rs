@@ -109,6 +109,8 @@ pub struct RoomFault {
 #[derive(Serialize)]
 pub struct Room {
     pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timing: Option<Box<crate::game_timing::RoomTiming>>,
     pub map: String,
     pub name: String,
     pub actors: Vec<Actor>,

@@ -61,6 +61,12 @@ pub(super) struct SoundBindings {
     pub(super) effects: [u64; 2],
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Countdown {
+    pub(super) state: u16,
+    pub(super) by_rate: bool,
+}
+
 pub(super) struct ModeBindings {
     pub(super) receiver_attachment: u16,
     pub(super) hud_values_attachment: u16,
@@ -70,8 +76,6 @@ pub(super) struct ModeBindings {
     pub(super) phases: BTreeMap<String, PhaseBindings>,
     pub(super) waiting_hud_attachment: u16,
     pub(super) waiting_hud_states: Vec<u16>,
-    pub(super) overtime: Vec<u16>,
-    pub(super) overtime_countdown: u16,
     pub(super) progress_bindings: Vec<u16>,
     pub(super) cart_changed_action: u16,
 }
@@ -110,8 +114,6 @@ pub(super) struct ControlBindings {
     pub(super) round_result: ControlPhase,
     pub(super) match_result: ControlPhase,
     pub(super) summary_attachment: u16,
-    pub(super) overtime: Vec<u16>,
-    pub(super) overtime_countdown: u16,
     pub(super) result_intro_state: u16,
     pub(super) assembly_music: u16,
     pub(super) setup_countdown: [u16; 5],
@@ -165,7 +167,7 @@ fn collect_guids_with_prefix(value: &Json, prefix: u64, out: &mut BTreeSet<u64>)
     }
 }
 
-fn collect_dynamic_ids(value: &Json, out: &mut BTreeSet<u32>) {
+pub(super) fn collect_dynamic_ids(value: &Json, out: &mut BTreeSet<u32>) {
     match value {
         Json::Object(map) => {
             if map.get("$").and_then(Json::as_str) == Some("STUConfigVarDynamic") {
@@ -642,7 +644,7 @@ fn collect_active_headings(root: &Graph) -> [u64; 2] {
     [first, second]
 }
 
-fn collect_overtime_states(root: &Graph) -> io::Result<(Vec<u16>, u16)> {
+pub(super) fn collect_overtime_states(root: &Graph) -> io::Result<(Vec<u16>, Countdown)> {
     let remote = root.remote_positions();
     let mut overtime: Vec<u16> = root
         .nodes
@@ -697,26 +699,7 @@ fn collect_overtime_states(root: &Graph) -> io::Result<(Vec<u16>, u16)> {
     }
     overtime.sort_unstable();
     overtime.dedup();
-    let is_overtime_chase = |n: &&Node| {
-        n.state.is_some()
-            && remote.contains(&n.pos)
-            && n.class == "STUStatescriptStateChaseVar"
-            && (node_refs_var(n, OVERTIME_REMAINING_VAR) || node_refs_var(n, OVERTIME_ACTIVE_VAR))
-    };
-    let overtime_countdown = root
-        .nodes
-        .iter()
-        .find(|n| {
-            is_overtime_chase(n)
-                && n.field("m_destination.m_value")
-                    .and_then(Json::as_f64)
-                    .is_some_and(|v| v == 0.0)
-        })
-        .or_else(|| root.nodes.iter().find(is_overtime_chase))
-        .and_then(state_pos)
-        .or_else(|| overtime.last().copied())
-        .ok_or_else(|| invalid("mode graph missing overtime countdown state"))?;
-    Ok((overtime, overtime_countdown))
+    Ok((overtime, super::overtime::countdown(root)?))
 }
 
 fn find_receiver_attachment<'a>(
@@ -1020,7 +1003,6 @@ fn mode_bindings_inner(
     } else {
         find_waiting_hud_attachment(graphs, root).unwrap_or((0, Vec::new()))
     };
-    let (overtime, overtime_countdown) = collect_overtime_states(root)?;
     let progress_bindings = collect_progress_binding_states(root);
 
     let cart_changed_action = root
@@ -1089,8 +1071,6 @@ fn mode_bindings_inner(
         phases,
         waiting_hud_attachment,
         waiting_hud_states,
-        overtime,
-        overtime_countdown,
         progress_bindings,
         cart_changed_action,
     })
@@ -1099,7 +1079,6 @@ fn mode_bindings_inner(
 pub(super) fn control_bindings(graphs: &GraphStore, mode_guid: u64) -> io::Result<ControlBindings> {
     let root = mode_root(graphs, mode_guid)?;
     let receiver = find_receiver_attachment(graphs, root).ok().map(|(_, g)| g);
-    let (overtime, overtime_countdown) = collect_overtime_states(root)?;
     let summary_attachment = root
         .nodes
         .iter()
@@ -1304,8 +1283,6 @@ pub(super) fn control_bindings(graphs: &GraphStore, mode_guid: u64) -> io::Resul
         round_result,
         match_result,
         summary_attachment,
-        overtime,
-        overtime_countdown,
         result_intro_state,
         assembly_music: sound_gate_actions[0],
         setup_countdown: [

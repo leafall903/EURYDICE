@@ -683,6 +683,8 @@ pub struct RandomCheckpoint {
 pub struct NodeObservations {
     sites: BTreeMap<(u32, u16), bool>,
     truncated: bool,
+    #[cfg(feature = "node-observations")]
+    pub(super) window: Option<Box<super::ExecutionWindow>>,
 }
 
 impl NodeObservations {

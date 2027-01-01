@@ -4,6 +4,151 @@ This log records tested changes and their acceptance status. Entries are grouped
 
 ## Unreleased
 
+### EURYDICE licensing and repository links
+
+- Aligned the workspace license and Cargo manifests with
+  [EURYDICE](https://github.com/leafall903/EURYDICE) under the
+  [OpenWatch Snapshot License 1.0](LICENSE) (`LicenseRef-OpenWatch-Snapshot-1.0`).
+  See [NOTICE](NOTICE) and [CREDITS.md](CREDITS.md) for attribution.
+- Updated build, release and contribution links. Historical references still
+  point to the original commits and issue threads.
+
+### Room diagnostics, navigation and Workshop (verification pending)
+
+- Record the first failed placement receiver, its generation and frame, and
+  any shared changes observed before failure. Keep the existing room fault
+  policy when a recipient's effects cannot be undone.
+- Resume interrupted grid searches across training bot return ticks. Share
+  the search budget across bots and discard stale routes after a new hit.
+- Attribute room input backlog and recovery to the affected worker. Add a
+  serial snapshot benchmark covering late spectators and lost acknowledgments.
+- Scope the last created entity and text ID to the Workshop rule's player
+  or global context. Inspect beams, icons and both kinds of progress bar
+  through a [per-player room view](docs/WORKSHOP.md#inspecting-one-player).
+- Restore a [local custom settings package](docs/WORKSHOP.md#local-custom-settings)
+  only after checking the scene, seats, rules and lobby messages together.
+
+### Rooms, matchmaking and scripted actors (verification pending)
+
+- Release pending and active queue seats when a room fails. Bind a party
+  transfer to the login that requested it and limit group departures to
+  current teammates in the same match.
+- Keep each seasonal variant's eligible rules and capacity. Skip a scene
+  with invalid placement bindings and preserve diagnostics for that scene.
+- Skip malformed installation rows when selecting the active retail build.
+  Reject ambiguous ranked templates, damaged rotation data and duplicate
+  placement keys.
+- Keep distant grid crossings aligned with the ray origin and retain valid
+  ground under a rejected contact. Check the return floor before a bot stops.
+- Respect a second wall near a blast origin. Keep a stuck projectile's fuse
+  separate from interception and retain the original controller after impact.
+- Drop stale target health when an unseen replacement retires. Preserve the
+  first wheel selection across conflicting retries and frame wrap.
+- Keep Workshop turns consistent when a finite direction is rescaled. End
+  the overtime countdown when its remaining value reaches zero.
+- Ignore a manual start already buffered when the owner receives a new
+  custom match handoff. Preserve unrelated input in the same read.
+- Apply the expression depth limit to both conditional branches and require
+  three arguments for If-Then-Else. Recognize localized variable operations
+  even when a variable uses the same name.
+- Check a direct walk within one tactical volume before taking a detour
+  through the anchor. Skip obsolete search entries after a cheaper route
+  reaches the same volume.
+- Roll back seat reservations when a room thread fails to start. Ignore stale
+  link cleanup and exit notifications after a connection or match ID is reused.
+- Track the original party ticket while opening a match. Validate seats against
+  the prepared map and carry assigned roles into player creation.
+- Reject overlapping damage-area records and mismatched ranked rotation rows.
+  Preserve literal and explicitly empty message overrides on placed entities.
+- Resolve directed startup messages after all placement recipients exist.
+  Read message maps and target-tag parameters from the active script instance.
+- Bind a landed actor's controller before startup. Restore actor state after
+  failed script startup or body transfer and withdraw effects on retirement.
+- Replan a training bot's return after another hit and retire resurrection
+  state when a target is replaced.
+- Keep the same encounter winner and elapsed time for late viewers. Wait for
+  both parts of the result before encoding the outcome for each connection.
+  Require an unambiguous remote countdown binding for overtime.
+
+### Installation and scene queries
+
+- Check the complete retail version and active product before reusing a
+  runtime. The doctor command now uses the same installation check.
+- Keep visibility and weapon rays from missing walls at grid corners or
+  overlooking nearby surfaces when travelling almost parallel to an axis.
+- Let scripted view queries see through broken panels on the next captured
+  room frame. Resetting the panels restores occlusion on the next frame.
+- Bound command decoding to the declared record size. Keep the last valid
+  command frame for wheel actions across wraparound and late deliveries.
+
+### Workshop expressions
+
+- Add signed angle differences, direction conversions, vector lengths and
+  displacements, facing and speed queries, tangent and inverse trigonometry.
+- Support `Modulo`, `^`, `%=` and `^=` in text rules, including indexed variable
+  updates. A negative base yields zero for `Raise To Power`. Modifying a
+  variable at zero by a power keeps it at zero.
+
+### Scene scripts, combat and ownership
+
+- Start server-side scripts on eligible map entities in authored order. Keep
+  their overrides local to the placement and reject incomplete map catalogs.
+  Regenerate the runtime with the matching server before loading a scene.
+- Preserve the script clock when control transfers away from a body. Keep
+  a settled death from being replaced by an earlier transfer request.
+- Credit kills and flag possession to the participating bodies. Check the
+  live publisher when sampling control-point phase changes.
+- Rotate both ends of local target sweeps. Apply knockback resistance once
+  when the target moves. Retain the source and hit tags of sustained damage.
+- Release each predicted projectile identity independently while reporting
+  a single server-directed explosion for the flight.
+- Hand a settled projectile to its proximity trigger once. Keep the original
+  script active when it owns the remote or termination event.
+- Preserve the source of scripted self-healing. Dispatch a confirmed final
+  blow to the killer's ability and presentation listeners in one event.
+- Accept signed vertical velocity bounds when a movement ability ends.
+  Keep rejecting reversed bounds and invalid compound motion requests.
+
+### Input, projectiles and room state
+
+- Keep commands that are already in flight with the original body. Refresh
+  spawn-room membership after replacement without ticking treatment twice.
+- Keep each scripted projectile on one prediction identity under late reports.
+  Break a panel only on the chosen impact. Resolve separated hit regions in
+  contact order and retry interrupted training routes.
+- Check summon and message admission before reporting success. Resolve message
+  topics in the current script instance and preserve replacement attachments
+  when a stale withdrawal arrives.
+- Keep voice playback tied to the active speaker and the script clock.
+  Publish gate health and send an encounter result with its authored winner.
+- Cancel unissued team cues when a viewer changes sides. Hold a replacement's
+  health until its identity reaches the viewer. Restart the overtime display
+  on renewed contact, including for viewers who missed the intervening frame.
+- Deliver a settled barrier hit once. Respect absorption and earlier contacts
+  within a single projectile step. Send owner shots to the nearest visible
+  fuse with the original source and damage tags.
+- Preserve the ground under a landing capsule. Follow delayed surface bounds
+  and clear accepted climbing contact when the owning controller ends.
+  Use the live possessor, viewing angle and eligibility for target selection.
+
+The client still needs checks for repeated casts, sound, prompt visibility,
+projectile recognition and encounter presentation.
+
+### Room, matchmaking and scripted movement
+
+- Keep other players connected when a queued disconnect crosses room output.
+  Update the death countdown and spectator view while respawn waits for admission.
+- Preserve the selected queue preset and roster through map redirection.
+  Discard superseded party tickets and reject stale start and target selections.
+- Apply periodic healing to the recipient with the original source. Resolve
+  target tags against live entities and preserve the endpoint of targeted sweeps.
+- Apply compound velocity changes together and use the same landing recovery
+  when checking support and moving platforms.
+
+These changes await live client verification. Kill stalls, repeated deployables
+and visual effects in [#249](https://github.com/leafall903/ORPHEUS/issues/249)
+remain under investigation.
+
 ### Linux: `owwfd_inject.exe` builds from the tree again
 
 - `orpheus proton` needs `owwfd_inject.exe`, whose C++ source was removed with the old

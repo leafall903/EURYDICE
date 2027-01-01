@@ -1,5 +1,11 @@
 use super::*;
 
+#[derive(Clone, Copy)]
+pub(super) enum RayDefense {
+    Barrier(u32, bool),
+    Absorber(u32),
+}
+
 impl RoomSimulation {
     pub fn queue_defender_message(&mut self, message: DefenderMessage) -> bool {
         if self.events().defender_messages.len() >= crate::script_init::MAX_INIT_WORK {
@@ -403,6 +409,81 @@ impl RoomSimulation {
         )
     }
 
+    /// Limit actor and terrain queries to the first eligible defense. Zero
+    /// here is a real contact at the origin, not an unspecified weapon range.
+    pub(super) fn clip_hitscan_at_defense(
+        &self,
+        ray: &mut HitscanShot,
+        source: u32,
+        team: u8,
+        ffa: bool,
+        policy: crate::game_hitscan::HitTargetPolicy,
+    ) -> Option<RayDefense> {
+        if !policy.affects_enemies {
+            return None;
+        }
+        let mut defense = None;
+        if self.has_barrier_probe_targets() {
+            if let Some((wire, pet, distance, _)) =
+                self.probe_barrier_ray(Some(team), ffa, ray.origin, ray.direction, ray.reach)
+            {
+                ray.reach = distance;
+                defense = Some(RayDefense::Barrier(wire, pet));
+            }
+        }
+        if !policy.healing {
+            if let Some((wire, distance)) = self
+                .probe_absorption_matrix(
+                    source,
+                    Some(team),
+                    ffa,
+                    ray.origin,
+                    ray.direction,
+                    ray.reach,
+                )
+                .filter(|&(_, distance)| distance < ray.reach)
+            {
+                ray.reach = distance;
+                defense = Some(RayDefense::Absorber(wire));
+            }
+        }
+        defense
+    }
+
+    pub(super) fn record_absorption(
+        &mut self,
+        defender: u32,
+        _source: u32,
+        blocked_damage: f64,
+        tick: u32,
+        _point: Vec3,
+        _projectile: bool,
+    ) {
+        let owner = self.resolve_player_owner(defender).map(|(owner, _)| owner);
+        #[cfg(any(test, feature = "inspector", feature = "test-support"))]
+        self.record_debug_defense_event(
+            "absorbed",
+            tick,
+            _source,
+            defender,
+            owner.unwrap_or(defender),
+            blocked_damage,
+            None,
+            _point,
+            _projectile,
+            None,
+        );
+        if blocked_damage > 0.0 {
+            if let Some(owner) = owner {
+                self.services_mut().scoreboard.record_damage_blocked(
+                    owner,
+                    blocked_damage,
+                    Self::sim_now_secs(tick),
+                );
+            }
+        }
+    }
+
     pub(super) fn is_biotic_over_time_status_effect(&self, effect_guid: Option<u64>) -> bool {
         let Some(effect_guid) = effect_guid else {
             return false;
@@ -542,7 +623,8 @@ impl RoomSimulation {
             }
         }
         let view = ViewFrame::from_command(&shot.command, context.quanta);
-        let ray = HitscanShot::with_direction(shot.origin, shot.direction, shot.reach, shot.hit);
+        let mut ray =
+            HitscanShot::with_direction(shot.origin, shot.direction, shot.reach, shot.hit);
         // Scene order breaks exact ray ties.
         #[cfg(feature = "lua-mods")]
         let ffa = queries.free_for_all() || self.mod_friendly_fire();
@@ -597,53 +679,13 @@ impl RoomSimulation {
             &visible,
             &mut candidates,
         );
-        if self
-            .detonate_owner_deployable_ray(
-                shot.source,
-                context.team,
-                ffa,
-                ray.origin,
-                ray.direction,
-                ray.reach,
-                context.tick,
-                context.now,
-            )
-            .is_some()
-        {
-            return Ok(None);
-        }
-        let barrier_probe = if policy.affects_enemies && self.has_barrier_probe_targets() {
-            self.probe_barrier_ray(
-                Some(context.team),
-                ffa,
-                ray.origin,
-                ray.direction,
-                ray.reach,
-            )
-        } else {
-            None
-        };
-        let barrier_reach = barrier_probe.map_or(ray.reach, |(_, _, d, _)| d);
-        let matrix_probe = if !policy.healing && policy.affects_enemies {
-            self.probe_absorption_matrix(
-                shot.source,
-                Some(context.team),
-                ffa,
-                ray.origin,
-                ray.direction,
-                barrier_reach,
-            )
-        } else {
-            None
-        };
-        let effective_reach = matrix_probe.map_or(barrier_reach, |(_, d)| d.min(barrier_reach));
-        let ray =
-            HitscanShot::with_direction(shot.origin, shot.direction, effective_reach, shot.hit);
+        let defense =
+            self.clip_hitscan_at_defense(&mut ray, shot.source, context.team, ffa, policy);
         #[cfg(any(test, feature = "inspector", feature = "test-support"))]
         let mut blocking_wall = None;
         let mut last_wall = None;
         let mut breakable_hits = Vec::new();
-        let Some(mut impact) = ray.resolve_combat(candidates, |origin, direction, reach| {
+        let resolved = ray.resolve_combat(candidates, |origin, direction, reach| {
             let weapon_hit = queries.combat_weapon_ray(origin, direction, reach)?;
             breakable_hits = weapon_hit.breakables;
             last_wall = weapon_hit.wall;
@@ -652,9 +694,42 @@ impl RoomSimulation {
                 blocking_wall = weapon_hit.wall.filter(|hit| hit.distance < reach);
             }
             Ok(weapon_hit.wall.map(|hit| hit.distance))
-        })?
-        else {
-            let wall = if last_wall.is_some() || !breakable_hits.is_empty() {
+        })?;
+        // A fuse is eligible only in the open segment before the first
+        // body, defense or solid surface. Probing must not break scenery.
+        if !policy.healing
+            && policy.affects_enemies
+            && ray.hit.amount.is_finite()
+            && ray.hit.amount > 0.0
+        {
+            let limit = resolved.as_ref().map_or(ray.reach, |hit| hit.distance);
+            if let Some(hit) =
+                self.owner_fuse_hit(shot.source, ray.origin, ray.direction, limit, context.tick)
+            {
+                let distance = hit.distance;
+                let terrain = (distance > 0.0)
+                    .then(|| queries.combat_weapon_ray(ray.origin, ray.direction, distance))
+                    .transpose()?;
+                if terrain
+                    .as_ref()
+                    .and_then(|hit| hit.wall)
+                    .is_none_or(|wall| wall.distance > distance)
+                    && self.trigger_owner_fuse(hit, shot.source, shot.hit.tags, context.tick)
+                {
+                    for (dist, placement) in terrain.into_iter().flat_map(|hit| hit.breakables) {
+                        if dist <= distance {
+                            queries.mark_breakable(placement);
+                        }
+                    }
+                    return Ok(None);
+                }
+            }
+        }
+        let Some(mut impact) = resolved else {
+            let wall = if ray.reach == 0.0 {
+                // There is no intervening terrain segment for an origin contact.
+                None
+            } else if last_wall.is_some() || !breakable_hits.is_empty() {
                 for (dist, placement) in breakable_hits {
                     let limit = last_wall.map_or(ray.reach, |w| w.distance);
                     if dist <= limit {
@@ -677,39 +752,20 @@ impl RoomSimulation {
                     })
             };
             let wall_dist = wall.map_or(ray.reach, |s| s.distance);
-            if let Some((defender, m_dist)) = matrix_probe {
-                if m_dist <= wall_dist && m_dist < barrier_reach {
-                    let blocked_damage = shot.hit.damage_at(path_distance + m_dist, false);
-                    #[cfg(any(test, feature = "inspector", feature = "test-support"))]
-                    let defender_owner = self
-                        .resolve_player_owner(defender)
-                        .map_or(defender, |(o, _)| o);
-                    #[cfg(any(test, feature = "inspector", feature = "test-support"))]
-                    self.record_debug_defense_event(
-                        "absorbed",
-                        context.tick,
-                        shot.source,
+            match defense.filter(|_| ray.reach <= wall_dist) {
+                Some(RayDefense::Absorber(defender)) => {
+                    self.record_absorption(
                         defender,
-                        defender_owner,
-                        blocked_damage,
-                        None,
-                        crate::static_ray::along(ray.origin, ray.direction, m_dist),
+                        shot.source,
+                        shot.hit.damage_at(path_distance + ray.reach, false),
+                        context.tick,
+                        crate::static_ray::along(ray.origin, ray.direction, ray.reach),
                         false,
-                        None,
                     );
-                    if let Some((blocker_owner, _)) = self.resolve_player_owner(defender) {
-                        let now_secs = Self::sim_now_secs(context.tick);
-                        self.services_mut().scoreboard.record_damage_blocked(
-                            blocker_owner,
-                            blocked_damage,
-                            now_secs,
-                        );
-                    }
                     return Ok(None);
                 }
-            }
-            if let Some((b_wire, b_is_pet, b_dist, _)) = barrier_probe {
-                if b_dist <= wall_dist {
+                Some(RayDefense::Barrier(b_wire, b_is_pet)) => {
+                    let b_dist = ray.reach;
                     let mut impact = Impact {
                         boost_sources: Default::default(),
                         tags: shot.hit.tags,
@@ -726,15 +782,18 @@ impl RoomSimulation {
                     }
                     amplification.apply(&mut impact, false);
                     let (out_dmg, _, _, _, _) = self.actor_combat_modifiers(shot.source);
-                    self.damage_barrier_or_deployable(
+                    self.damage_barrier_or_deployable_with_options(
                         b_wire,
                         b_is_pet,
                         impact.damage * out_dmg,
                         shot.source,
                         context.tick,
                         context.now,
+                        &impact.tags,
+                        crate::vitals::ArmorRule::Standard,
                     );
                 }
+                None => {}
             }
             #[cfg(any(test, feature = "inspector", feature = "test-support"))]
             {
@@ -808,34 +867,14 @@ impl RoomSimulation {
             {
                 if !reflect || reflections_left == 0 {
                     if !reflect {
-                        let source = impact.entity;
-                        #[cfg(any(test, feature = "inspector", feature = "test-support"))]
-                        let point =
-                            crate::static_ray::along(ray.origin, ray.direction, impact.distance);
-                        #[cfg(any(test, feature = "inspector", feature = "test-support"))]
-                        let defender_owner =
-                            self.resolve_player_owner(source).map_or(source, |(o, _)| o);
-                        #[cfg(any(test, feature = "inspector", feature = "test-support"))]
-                        self.record_debug_defense_event(
-                            "absorbed",
-                            context.tick,
+                        self.record_absorption(
+                            impact.entity,
                             shot.source,
-                            source,
-                            defender_owner,
                             impact.damage,
-                            None,
-                            point,
+                            context.tick,
+                            crate::static_ray::along(ray.origin, ray.direction, impact.distance),
                             false,
-                            None,
                         );
-                        if let Some((blocker_owner, _)) = self.resolve_player_owner(source) {
-                            let now_secs = Self::sim_now_secs(context.tick);
-                            self.services_mut().scoreboard.record_damage_blocked(
-                                blocker_owner,
-                                impact.damage,
-                                now_secs,
-                            );
-                        }
                     }
                     return Ok(None);
                 }
@@ -974,18 +1013,20 @@ impl RoomSimulation {
         };
         if applied.is_some() {
             if let Some(kb) = &shot.knockback {
-                let kb_scale = self
+                // Preserve rejection at impact, but let the receiving mover
+                // apply positive resistance once to the merged impulse.
+                let scale = self
                     .spatial()
                     .spatial_frame
                     .as_ref()
                     .and_then(|(_, frame)| frame.actor_knockback_scale(target_wire))
-                    .unwrap_or(1.0) as f32;
-                if let Some(delta) = kb.radial_delta(
-                    [shot.direction[0], shot.direction[2]],
-                    hit_dist,
-                    true,
-                    kb_scale,
-                ) {
+                    .unwrap_or(1.0);
+                if !scale.is_finite() || scale <= 0.0 {
+                    return Ok(applied);
+                }
+                if let Some(delta) =
+                    kb.radial_delta([shot.direction[0], shot.direction[2]], hit_dist, true, 1.0)
+                {
                     self.queue_combat_impulse(target_wire, context.tick, delta)?;
                 }
             }

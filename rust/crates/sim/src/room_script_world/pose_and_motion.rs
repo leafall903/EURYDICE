@@ -13,6 +13,23 @@ use crate::{
     world::GAME_MODE_ENTITY,
 };
 
+/// A velocity action advances its output plug only after every row was
+/// admitted. Never publish a prefix (for example just the first axis reset).
+pub(super) fn queue_velocity_ops<T>(
+    queue: &mut Vec<T>,
+    ops: &[VelocityOp],
+    record: impl Fn(VelocityChange) -> T,
+) -> bool {
+    let changes = ops.iter().copied().map(VelocityChange::from_script_op);
+    if ops.len() > MAX_INIT_WORK.saturating_sub(queue.len())
+        || !changes.clone().all(VelocityChange::valid)
+    {
+        return false;
+    }
+    queue.extend(changes.map(record));
+    true
+}
+
 impl RoomScriptWorld<'_> {
     pub(super) fn ecs_edit_velocity(
         &mut self,
@@ -107,17 +124,12 @@ impl RoomScriptWorld<'_> {
         if self.owner_input().is_some() {
             return self.owner_apply_velocity_impulse(site, frame, vertical, delta);
         }
-        let Some(sub) = self.subject_comp() else {
-            return false;
-        };
-        if site.entity != sub.entity || sub.dead {
+        if !self.ecs_admits_velocity_ops(site) {
             return false;
         }
-        if !vertical.is_finite() {
-            return false;
-        }
-        let impulse = [delta[0], delta[1] + vertical, delta[2]];
-        let change = VelocityChange::Impulse(impulse);
+        // The reset replaces vertical momentum at the scheduled frame, before
+        // adding the impulse. Folding the operands into a delta keeps old Y.
+        let change = VelocityChange::VerticalImpulse { vertical, delta };
         if !change.valid() {
             return false;
         }
@@ -169,20 +181,9 @@ impl RoomScriptWorld<'_> {
         let Some(outbox) = self.motion_outbox_mut() else {
             return false;
         };
-        if ops.is_empty() {
-            return true;
-        }
-        let mut applied = false;
-        for &op in ops {
-            let change = VelocityChange::from_script_op(op);
-            if change.valid() && outbox.velocity_changes.len() < MAX_INIT_WORK {
-                outbox
-                    .velocity_changes
-                    .push((frame.saturating_add(1), change, false));
-                applied = true;
-            }
-        }
-        applied
+        queue_velocity_ops(&mut outbox.velocity_changes, ops, |change| {
+            (frame.saturating_add(1), change, false)
+        })
     }
 
     pub(super) fn ecs_queue_blink(
@@ -835,7 +836,13 @@ impl RoomScriptWorld<'_> {
     }
 
     pub(super) fn ecs_pitch(&self, entity: u32) -> Option<f64> {
-        let forward = self.ecs_forward(entity)?;
+        // The owner's general forward accessor is deliberately planar.
+        // GetViewPitch needs the full direction of the current input instead.
+        let forward = if self.owner_input().is_some() && self.subject_comp()?.entity == entity {
+            self.owner_authored_forward(entity)?
+        } else {
+            self.ecs_forward(entity)?
+        };
         Some(forward[1].clamp(-1.0, 1.0).asin().to_degrees())
     }
 

@@ -378,7 +378,7 @@ pub use player::{
     PlayerBodyEvent, PlayerBodyHandle, PlayerBodyState, PlayerDeath, PlayerSpawnVoice,
 };
 use script_requests::{ActorHealthSnapshot, PlayerRoomCue, RoomScriptTarget};
-pub(crate) use script_requests::{RoomScriptRequest, RoomScriptRequests};
+pub(crate) use script_requests::{AuraRecipients, RoomScriptRequest, RoomScriptRequests};
 
 #[derive(Component)]
 pub struct AdmittedFlight {
@@ -560,6 +560,21 @@ impl RoomSimulation {
 
     pub(crate) fn actor_entity_for_wire(&self, wire: u32) -> Option<Entity> {
         self.actors_index().actor_entity_for_wire(wire)
+    }
+
+    fn validate_bot_replacement_wire(&self, wire: u32) -> Result<(), CombatError> {
+        // The next band has an independent allocator. Even an unoccupied
+        // pet ID can be handed out while this replacement is still alive.
+        if !(BOT_ENTITY..deployables::FIRST_PET_WIRE).contains(&wire) {
+            return Err(CombatError::BotIdsExhausted);
+        }
+        if self.actor_entity_for_wire(wire).is_some()
+            || self.actors_index().retired_entity_ids.contains(&wire)
+            || dynamic_definitions::exists(&self.world, wire).is_some()
+        {
+            return Err(CombatError::BotIdInUse(wire));
+        }
+        Ok(())
     }
 
     pub(crate) fn actor_status(&self, wire: u32) -> Option<&ActorStatusComponent> {

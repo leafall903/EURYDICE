@@ -66,6 +66,7 @@ impl RoomSimulation {
         {
             let ev = self.events_mut();
             ev.created.clear();
+            ev.bot_replacements.clear();
             ev.player_events.clear();
             ev.player_deaths.clear();
             ev.observer_player_health.clear();

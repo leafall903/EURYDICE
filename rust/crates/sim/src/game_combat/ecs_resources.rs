@@ -175,6 +175,8 @@ pub(super) struct RoomSpatialStateResource {
 #[derive(Resource, Default)]
 pub(crate) struct RoomEventsOutboxResource {
     pub(crate) created: Vec<EntityUpdate>,
+    /// Body changes already committed before the end-of-tick respawn pass.
+    pub(crate) bot_replacements: Vec<super::BotReplacement>,
     pub(crate) player_events: Vec<PlayerBodyEvent>,
     pub(crate) player_deaths: Vec<PlayerDeath>,
     pub(crate) observer_player_health: Vec<(u32, EntityUpdate)>,

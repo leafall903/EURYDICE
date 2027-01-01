@@ -270,15 +270,7 @@ impl WorldDelivery {
         {
             return Ok(());
         }
-        if self.input.work.iter().any(|work| {
-            matches!(
-                work,
-                InputWork::Command {
-                    pending: Some(_),
-                    ..
-                }
-            )
-        }) {
+        if self.input.has_partial_command() {
             return Ok(());
         }
         let Some(entity) = self.next_body(now) else {

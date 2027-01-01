@@ -591,6 +591,12 @@ impl EnemyScripts {
     }
 
     pub fn outgoing_damage(&self, amount: f64, tags: &[u64]) -> f64 {
+        self.outgoing_damage_for(tags)(amount)
+    }
+
+    /// Sample the volley filters while its firing script is still active.
+    /// Each pellet applies the same adjustment to its own falloff and region.
+    pub(crate) fn outgoing_damage_for(&self, tags: &[u64]) -> impl Fn(f64) -> f64 + use<> {
         let adjustment = self
             .control_records
             .outgoing_damage_filters
@@ -598,11 +604,13 @@ impl EnemyScripts {
             .filter(|filter| filter.excluded_tags.iter().all(|tag| !tags.contains(tag)))
             .map(|filter| filter.adjustment)
             .sum::<f64>();
-        if adjustment == 0.0 {
-            amount
-        } else {
-            let scale = ((1.0 + adjustment) as f32).max(0.0);
-            f64::from((amount * f64::from(scale)) as f32)
+        move |amount| {
+            if adjustment == 0.0 {
+                amount
+            } else {
+                let scale = ((1.0 + adjustment) as f32).max(0.0);
+                f64::from((amount * f64::from(scale)) as f32)
+            }
         }
     }
 

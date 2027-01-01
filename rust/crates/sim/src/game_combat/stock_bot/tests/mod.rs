@@ -7,6 +7,9 @@ use crate::{
     script_snapshot_wire::View,
 };
 
+mod aura_admission;
 mod prepared_firing_and_movement;
 mod recipient_scripts;
+mod status_relay;
+mod status_velocity;
 mod variables_and_cues;

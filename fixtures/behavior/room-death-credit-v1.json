@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "case_id": "room-death-credit-v1",
+  "target_build": 104319,
+  "source": "Synthetic room actors and lethal health transitions. The room's existing deathmatch rule owns scoring and the elimination rule owns the round result.",
+  "evidence": "RoomSimulation applies lethal damage, retires or replaces bodies before finish_tick, then samples scores, player death notices, final blows and single winner delivery.",
+  "client_acceptance": "Pending owner and observer checks of final-blow notices, team and personal scores, round victory, replacement and exit.",
+  "input": {
+    "damage": 350,
+    "active_frame": 120,
+    "limit": 1,
+    "unknown_source": 987,
+    "positions": [[0, 0, 0], [12, 0, 0]]
+  },
+  "expected": {
+    "current_credit": 1,
+    "stale_credit": 0,
+    "team_win": [1, 0],
+    "elimination_win": [0, 1],
+    "penalty_score": [0, 0],
+    "original_final_blows": 1,
+    "replacement_final_blows": 0
+  }
+}

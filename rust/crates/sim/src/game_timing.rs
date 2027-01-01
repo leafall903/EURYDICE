@@ -17,12 +17,66 @@ pub struct DurationBins {
 }
 
 impl DurationBins {
-    fn record(&mut self, duration: Duration) {
+    pub fn record(&mut self, duration: Duration) {
         let micros = u64::try_from(duration.as_micros()).unwrap_or(u64::MAX);
         let bin = UPPER_US.partition_point(|&upper| micros >= upper);
         self.samples = self.samples.saturating_add(1);
         self.counts[bin] = self.counts[bin].saturating_add(1);
         self.max_us = self.max_us.max(micros);
+    }
+}
+
+/// One resident's cumulative counters, copied only on an explicit diagnostic
+/// request. All histograms use the worker's exclusive microsecond boundaries.
+/// No payload, connection, account, or per-frame history is retained.
+#[derive(Clone, Default, Serialize)]
+pub struct RoomTiming {
+    /// From dispatch into the resident channel to dequeue (Receive only).
+    pub queue_wait_us: DurationBins,
+    pub receive_us: DurationBins,
+    /// Nonempty input turns only. Depth counts work items, not pose steps.
+    pub input_us: DurationBins,
+    pub input_steps: u64,
+    pub peak_pending_items: usize,
+    pub turns_with_backlog: u64,
+    /// From the start of the first budget-limited turn to the first empty tail.
+    pub recovery_us: DurationBins,
+    #[serde(skip)]
+    backlog_since: Option<Duration>,
+    /// Bots through finish_simulation, excluding input and per-peer delivery.
+    pub simulation_us: DurationBins,
+    /// One sample per successful peer frame, including selection and transport.
+    pub peer_frame_us: DurationBins,
+    pub schedule_lateness_us: DurationBins,
+    pub missed_ticks: u64,
+}
+
+impl RoomTiming {
+    pub fn record_input_turn(
+        &mut self,
+        start: Duration,
+        elapsed: Duration,
+        pending: usize,
+        used: usize,
+        backlog: bool,
+    ) {
+        if pending > 0 {
+            self.input_us.record(elapsed);
+            self.peak_pending_items = self.peak_pending_items.max(pending);
+            self.input_steps = self.input_steps.saturating_add(used as u64);
+        }
+        if backlog {
+            self.turns_with_backlog = self.turns_with_backlog.saturating_add(1);
+            self.backlog_since.get_or_insert(start);
+        } else if let Some(began) = self.backlog_since.take() {
+            self.recovery_us
+                .record(start.saturating_sub(began).saturating_add(elapsed));
+        }
+    }
+
+    pub fn record_schedule(&mut self, lateness: Duration, missed: u64) {
+        self.schedule_lateness_us.record(lateness);
+        self.missed_ticks = self.missed_ticks.saturating_add(missed);
     }
 }
 
@@ -126,6 +180,28 @@ impl Default for WorkerTiming {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resident_recovery_covers_a_whole_backlog_and_keeps_fixed_bins() {
+        let mut room = RoomTiming::default();
+        let us = Duration::from_micros;
+        for index in 0..1024 {
+            let start = us(index * 1000);
+            room.record_input_turn(start, us(5), 33, 16, true);
+            room.record_input_turn(start + us(100), us(10), 17, 16, true);
+            room.record_input_turn(start + us(200), us(50), 1, 1, false);
+            room.record_input_turn(start + us(300), us(50), 0, 0, false);
+        }
+        assert_eq!(room.input_steps, 33 * 1024);
+        assert_eq!(room.turns_with_backlog, 2 * 1024);
+        assert_eq!(room.peak_pending_items, 33);
+        assert_eq!(room.input_us.samples, 3 * 1024);
+        assert_eq!(room.recovery_us.samples, 1024);
+        assert_eq!(room.recovery_us.max_us, 250);
+        assert_eq!(room.recovery_us.counts[5], 1024);
+        assert!(room.backlog_since.is_none());
+        assert!(!std::mem::needs_drop::<RoomTiming>());
+    }
 
     #[test]
     fn boundary_samples_enter_the_next_bin_and_the_last_bin_is_open() {

@@ -37,9 +37,71 @@ const SURFACE_RAY_OFFSET: f64 = 2.0 * MIN_SURFACE_DISTANCE;
 const REBOUND_SEPARATION: f64 = 0.001;
 
 #[derive(Clone, Copy)]
-struct WallContact {
+pub(crate) struct WallContact {
     distance: f64,
     normal: Option<Vec3>,
+}
+
+impl From<SurfaceHit> for WallContact {
+    fn from(hit: SurfaceHit) -> Self {
+        Self {
+            distance: hit.distance,
+            normal: Some(hit.normal),
+        }
+    }
+}
+
+/// A point projectile still has a travel segment. Only blast visibility
+/// probes use the endpoint standoff and never resolve an impact.
+#[derive(Clone, Copy)]
+pub(crate) enum WallProbe {
+    Travel(f32),
+    Visibility,
+}
+
+impl WallProbe {
+    pub(crate) fn radius(self) -> f32 {
+        match self {
+            Self::Travel(radius) => radius,
+            Self::Visibility => 0.0,
+        }
+    }
+}
+
+pub(crate) trait FlightWalls {
+    type Source;
+
+    fn probe(
+        &mut self,
+        origin: Vec3,
+        direction: Vec3,
+        reach: f64,
+        probe: WallProbe,
+    ) -> Result<Option<(WallContact, Self::Source)>, IndexError>;
+
+    /// True if the selected contact consumes the flight before any impact response.
+    fn resolve(&mut self, source: Option<Self::Source>) -> bool;
+}
+
+impl<F> FlightWalls for F
+where
+    F: FnMut(Vec3, Vec3, f64, f32) -> Result<Option<WallContact>, IndexError>,
+{
+    type Source = ();
+
+    fn probe(
+        &mut self,
+        origin: Vec3,
+        direction: Vec3,
+        reach: f64,
+        probe: WallProbe,
+    ) -> Result<Option<(WallContact, ())>, IndexError> {
+        Ok(self(origin, direction, reach, probe.radius())?.map(|hit| (hit, ())))
+    }
+
+    fn resolve(&mut self, _: Option<()>) -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -349,6 +411,9 @@ pub struct ProjectileFlight {
     amplification: RayAmplification,
     deflected_owner: Option<(u32, u8)>,
     contact_interceptors: Vec<u32>,
+    /// Only an interceptor that actually stopped this travel segment.
+    /// A delayed detonation can report an anchor in FlightEnd::contact.
+    pub(crate) intercepted_actor: Option<u32>,
     recent_positions: Vec<Vec3>,
     tether_slow_speed: Option<f64>,
     effect_pool: Option<f64>,
@@ -451,7 +516,7 @@ impl ProjectileFlight {
         self.parked = true;
     }
 
-    pub(crate) fn barrier_impact_damage(&self) -> f64 {
+    pub(crate) fn barrier_impact(&self) -> (f64, crate::script_init::HitTags) {
         let amplified = |hit: HitDefinition, distance| {
             let mut impact = Impact {
                 boost_sources: Default::default(),
@@ -465,18 +530,20 @@ impl ProjectileFlight {
                 geometry: None,
             };
             self.amplification.apply(&mut impact, false);
-            impact.damage
+            (impact.damage, impact.tags)
         };
+        let empty = (0.0, crate::script_init::HitTags::EMPTY);
         let direct = self
             .ballistics
             .direct
-            .map_or(0.0, |hit| amplified(hit, self.distance_travelled));
+            .map_or(empty, |hit| amplified(hit, self.distance_travelled));
         let blast = self
             .ballistics
             .blast
             .as_ref()
-            .map_or(0.0, |blast| amplified(blast.hit, 0.0));
-        direct.max(blast)
+            .map_or(empty, |blast| amplified(blast.hit, 0.0));
+        // Preserve the single larger contribution, including its own tags.
+        if blast.0 > direct.0 { blast } else { direct }
     }
 
     pub(crate) fn recent_lag_comp_segment(&self) -> (Vec3, Vec3) {
@@ -632,6 +699,7 @@ impl ProjectileFlight {
             amplification: RayAmplification::default(),
             deflected_owner: None,
             contact_interceptors: Vec::new(),
+            intercepted_actor: None,
             recent_positions: vec![position],
             tether_slow_speed: None,
             effect_pool: None,
@@ -666,41 +734,15 @@ impl ProjectileFlight {
         tick: u32,
         targets: &[(u32, T)],
         shooter: Option<(u32, HurtPose)>,
-        wall: impl FnMut(Vec3, Vec3, f64, f32) -> Result<Option<SurfaceHit>, IndexError>,
-    ) -> Result<Option<FlightEnd>, IndexError> {
-        self.advance_combat_amplified(
-            tick,
-            targets,
-            shooter,
-            wall,
-            |_, _, _| Vec::new(),
-            |_| false,
-        )
-    }
-
-    pub(crate) fn advance_combat_amplified<T: Clone + Into<HurtPose>>(
-        &mut self,
-        tick: u32,
-        targets: &[(u32, T)],
-        shooter: Option<(u32, HurtPose)>,
         mut wall: impl FnMut(Vec3, Vec3, f64, f32) -> Result<Option<SurfaceHit>, IndexError>,
-        crossings: impl FnMut(Vec3, Vec3, f64) -> Vec<SurfaceCrossing>,
-        healing: impl Fn(u32) -> bool,
     ) -> Result<Option<FlightEnd>, IndexError> {
-        self.advance_with_wall_amplified(
+        self.advance_with_wall(
             tick,
             targets,
             shooter,
             |origin, direction, reach, radius| {
-                Ok(
-                    wall(origin, direction, reach, radius)?.map(|hit| WallContact {
-                        distance: hit.distance,
-                        normal: Some(hit.normal),
-                    }),
-                )
+                wall(origin, direction, reach, radius).map(|hit| hit.map(WallContact::from))
             },
-            crossings,
-            &healing,
         )
     }
 
@@ -709,24 +751,24 @@ impl ProjectileFlight {
         tick: u32,
         targets: &[(u32, T)],
         shooter: Option<(u32, HurtPose)>,
-        wall: impl FnMut(Vec3, Vec3, f64, f32) -> Result<Option<WallContact>, IndexError>,
+        mut wall: impl FnMut(Vec3, Vec3, f64, f32) -> Result<Option<WallContact>, IndexError>,
     ) -> Result<Option<FlightEnd>, IndexError> {
         self.advance_with_wall_amplified(
             tick,
             targets,
             shooter,
-            wall,
+            &mut wall,
             |_, _, _| Vec::new(),
             &|_| false,
         )
     }
 
-    fn advance_with_wall_amplified<T: Clone + Into<HurtPose>>(
+    pub(crate) fn advance_with_wall_amplified<T: Clone + Into<HurtPose>>(
         &mut self,
         tick: u32,
         targets: &[(u32, T)],
         shooter: Option<(u32, HurtPose)>,
-        mut wall: impl FnMut(Vec3, Vec3, f64, f32) -> Result<Option<WallContact>, IndexError>,
+        wall: &mut impl FlightWalls,
         mut crossings: impl FnMut(Vec3, Vec3, f64) -> Vec<SurfaceCrossing>,
         healing: &impl Fn(u32) -> bool,
     ) -> Result<Option<FlightEnd>, IndexError> {
@@ -739,49 +781,51 @@ impl ProjectileFlight {
         }
         let seconds = TICK_PERIOD.as_secs_f64();
         self.last_tick = Some(tick);
-        if let Some(mut stuck) = self.stuck {
-            let dt = f64::from(elapsed) * seconds;
-            if let Some((anchor_entity, offset)) = stuck.anchor {
-                if let Some((_, pose)) = targets.iter().find(|(e, _)| *e == anchor_entity) {
-                    let feet = pose.clone().into().feet();
-                    self.position = [
-                        feet[0] + offset[0],
-                        feet[1] + offset[1],
-                        feet[2] + offset[2],
-                    ];
-                    stuck.splash_origin = self.position;
-                }
-            }
-            self.travelled += dt;
-            stuck.remaining -= dt;
-            if stuck.remaining <= 0.0 {
-                self.stuck = None;
-                let impacts = self.splash(
-                    self.position,
-                    stuck.splash_origin,
-                    targets,
-                    shooter,
-                    &mut wall,
-                    healing,
-                )?;
-                return Ok(Some(self.finish(
-                    impacts,
-                    false,
-                    stuck.anchor.map(|(entity, _)| entity),
-                    None,
-                )));
-            }
-            self.stuck = Some(stuck);
-            return Ok(None);
-        }
         let kinetic = self.gravity != 0.0 || self.ballistics.terrain_rebound.is_some();
-        let steps = if kinetic { elapsed } else { 1 };
-        let step_time = if kinetic {
+        // A newly attached fuse starts ticking on the following simulation
+        // tick, including ticks coalesced into this call.
+        let per_tick = kinetic || (self.sticky_delay.is_some() && self.ballistics.blast.is_some());
+        let steps = if per_tick { elapsed } else { 1 };
+        let step_time = if per_tick {
             seconds
         } else {
             f64::from(elapsed) * seconds
         };
-        for _ in 0..steps {
+        'ticks: for _ in 0..steps {
+            if let Some(mut stuck) = self.stuck {
+                if let Some((anchor_entity, offset)) = stuck.anchor {
+                    if let Some((_, pose)) = targets.iter().find(|(e, _)| *e == anchor_entity) {
+                        let feet = pose.clone().into().feet();
+                        self.position = [
+                            feet[0] + offset[0],
+                            feet[1] + offset[1],
+                            feet[2] + offset[2],
+                        ];
+                        stuck.splash_origin = self.position;
+                    }
+                }
+                self.travelled += step_time;
+                stuck.remaining -= step_time;
+                if stuck.remaining <= 0.0 {
+                    self.stuck = None;
+                    let impacts = self.splash(
+                        self.position,
+                        stuck.splash_origin,
+                        targets,
+                        shooter,
+                        wall,
+                        healing,
+                    )?;
+                    return Ok(Some(self.finish(
+                        impacts,
+                        false,
+                        stuck.anchor.map(|(entity, _)| entity),
+                        None,
+                    )));
+                }
+                self.stuck = Some(stuck);
+                continue;
+            }
             let mut duration = step_time.min(self.remaining);
             while duration > 0.0 {
                 let mut velocity = self.velocity;
@@ -801,13 +845,13 @@ impl ProjectileFlight {
                     speed,
                     targets,
                     shooter.clone(),
-                    &mut wall,
+                    wall,
                     &mut crossings,
                     healing,
                 )? {
                     Segment::Complete => {
                         if self.stuck.is_some() {
-                            return Ok(None);
+                            continue 'ticks;
                         }
                         self.velocity = velocity;
                         break;
@@ -831,7 +875,7 @@ impl ProjectileFlight {
         speed: f64,
         targets: &[(u32, T)],
         shooter: Option<(u32, HurtPose)>,
-        mut wall: impl FnMut(Vec3, Vec3, f64, f32) -> Result<Option<WallContact>, IndexError>,
+        wall: &mut impl FlightWalls,
         mut crossings: impl FnMut(Vec3, Vec3, f64) -> Vec<SurfaceCrossing>,
         healing: &impl Fn(u32) -> bool,
     ) -> Result<Segment, IndexError> {
@@ -864,18 +908,23 @@ impl ProjectileFlight {
                 }
             }
         }
-        let wall_hit = wall(
-            self.position,
-            self.direction,
-            reach,
-            self.ballistics.terrain_radius,
-        )?
-        .filter(|hit| {
-            (0.0..=reach).contains(&hit.distance)
-                && closest
-                    .as_ref()
-                    .is_none_or(|(best, _)| hit.distance < *best)
-        });
+        let candidate = wall
+            .probe(
+                self.position,
+                self.direction,
+                reach,
+                WallProbe::Travel(self.ballistics.terrain_radius),
+            )?
+            .filter(|(hit, _)| {
+                (0.0..=reach).contains(&hit.distance)
+                    && closest
+                        .as_ref()
+                        .is_none_or(|(best, _)| hit.distance < *best)
+            });
+        let wall_hit = candidate.as_ref().map(|(hit, _)| *hit);
+        // Resolve once per travel segment, before rebound or splash can
+        // issue another probe. Actors retain priority at equal distance.
+        let intercepted = wall.resolve(candidate.map(|(_, source)| source));
         let segment_limit = wall_hit.map_or_else(
             || closest.as_ref().map_or(reach, |(distance, _)| *distance),
             |hit| hit.distance,
@@ -964,7 +1013,7 @@ impl ProjectileFlight {
                         self.position,
                         targets,
                         shooter,
-                        &mut wall,
+                        wall,
                         healing,
                     )?
                 } else {
@@ -980,10 +1029,12 @@ impl ProjectileFlight {
         } else {
             0.0
         };
-        if target
-            .as_ref()
-            .is_some_and(|(entity, _)| self.contact_interceptors.contains(entity))
+        if intercepted
+            || target
+                .as_ref()
+                .is_some_and(|(entity, _)| self.contact_interceptors.contains(entity))
         {
+            self.intercepted_actor = target.as_ref().map(|(entity, _)| *entity);
             self.position = point;
             self.distance_travelled += distance;
             self.travelled += spent;
@@ -1140,7 +1191,7 @@ impl ProjectileFlight {
             ),
             None => point,
         };
-        impacts.extend(self.splash(point, origin, targets, shooter, &mut wall, healing)?);
+        impacts.extend(self.splash(point, origin, targets, shooter, wall, healing)?);
         self.position = point;
         self.distance_travelled += distance;
         self.travelled += spent;
@@ -1164,7 +1215,7 @@ impl ProjectileFlight {
         origin: Vec3,
         targets: &[(u32, T)],
         shooter: Option<(u32, HurtPose)>,
-        mut wall: impl FnMut(Vec3, Vec3, f64, f32) -> Result<Option<WallContact>, IndexError>,
+        wall: &mut impl FlightWalls,
         healing: &impl Fn(u32) -> bool,
     ) -> Result<Vec<Impact>, IndexError> {
         let mut impacts = Vec::new();
@@ -1211,7 +1262,8 @@ impl ProjectileFlight {
                     continue;
                 }
                 if !surface.visible(|direction, reach| {
-                    wall(origin, direction, reach, 0.0).map(|hit| hit.map(|hit| hit.distance))
+                    wall.probe(origin, direction, reach, WallProbe::Visibility)
+                        .map(|hit| hit.map(|(contact, _)| contact.distance))
                 })? {
                     continue;
                 }

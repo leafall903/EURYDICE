@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "case_id": "script-owner-target-sweep-v1",
+  "input": {
+    "pet_definition": "0x0400000000F00282",
+    "owner_position": [7.0, 0.0, 8.0],
+    "positions": [[1.0, 0.0, 8.0], [7.0, 2.0, 8.0], [10.0, 2.0, 8.0], [7.0, 9.0, 8.0]],
+    "output": 712,
+    "excluded_tag": "0x0D60000000000071",
+    "state": {
+      "m_2BBEEAB8": 1,
+      "m_0297060F": 1,
+      "m_08285CD6": 1,
+      "m_DD792FF0": 3,
+      "m_05BE62DD": {"$": "STU_B5A0CAF0"},
+      "m_B3A77CD0": {
+        "$": "STU_919FD47C",
+        "m_configVars": [{"$": "STU_B5A0CAF0"}],
+        "m_expression": {"m_D99EF254": [0.0, 5.0], "m_opcodes": [14, 0, 6, 0, 6, 1, 6, 0, 58, 23, 0]}
+      },
+      "m_radius": {"$": "STUConfigVarFloat", "m_value": 0.5},
+      "m_filter": {
+        "$": "STUConfigVarFilter",
+        "m_84065FD1": 1073741823,
+        "m_8B2A4DF3": {"$": "STU_357DABBB", "m_7D7C86A1": "0x0D60000000000071"},
+        "m_condition": {
+          "$": "STU_919FD47C",
+          "m_configVars": [{"$": "STU_B5A0CAF0"}],
+          "m_expression": {
+            "m_dynamicVars": [{"$": "STUConfigVarDynamic", "m_identifier": 8, "m_60DB8F99": false}],
+            "m_opcodes": [13, 0, 14, 0, 38, 0]
+          }
+        }
+      },
+      "m_8A2905A0": {"$": "STUConfigVarDynamic", "m_identifier": 712, "m_60DB8F99": false}
+    }
+  },
+  "expected": {
+    "selected_position_indices": [1],
+    "excluded_position_indices": []
+  }
+}

@@ -1,4 +1,9 @@
 use super::*;
+pub(super) mod walls;
+use walls::{FlightOrigin, ProjectileWalls, Surface};
+
+#[cfg(test)]
+mod surface_tests;
 
 /// Splash-occlusion probes (the ray cast at zero probe radius) start from a
 /// point standing on the burst surface: the flight offsets the origin a few
@@ -232,8 +237,16 @@ impl RoomSimulation {
             };
             let amp_surfaces =
                 self.amplification_surfaces(owner.entity, Some(context.team), ffa, context.tick);
-            let mut hit_barrier: Option<(u32, bool, f64)> = None;
-            let mut absorbed_by: Option<(u32, f64)> = None;
+            let mut walls = ProjectileWalls {
+                flight: FlightOrigin::Player,
+                queries,
+                barriers: &barrier_entries,
+                absorption: &absorption_volumes,
+                owner: owner.entity,
+                team: context.team,
+                ffa,
+                selected: None,
+            };
             let (
                 token,
                 launch_frame,
@@ -244,26 +257,13 @@ impl RoomSimulation {
                 blast_radius,
                 direct_effect,
                 blast_effect,
-                proj_barrier_damage,
+                (proj_barrier_damage, proj_barrier_tags),
                 proj_dir,
                 piercing_impacts,
                 stuck_without_anchor_pos,
+                intercepted_actor,
                 result,
             ) = {
-                let barrier_probe_fn = |origin: Vec3, direction: Vec3, reach: f64| {
-                    if check_barriers {
-                        Self::probe_barrier_ray_entries(
-                            &barrier_entries,
-                            Some(context.team),
-                            ffa,
-                            origin,
-                            direction,
-                            reach,
-                        )
-                    } else {
-                        None
-                    }
-                };
                 let anchor_wire = self
                     .world
                     .get::<AdmittedFlight>(entity)
@@ -306,76 +306,13 @@ impl RoomSimulation {
                 let direct_effect = active.flight.direct_effect();
                 let blast_effect = active.flight.blast_effect();
                 let proj_dir = active.flight.velocity();
-                let result = active.flight.advance_combat_amplified(
+                let result = active.flight.advance_with_wall_amplified(
                     context.tick,
                     &candidates,
                     shooter,
-                    |origin, direction, reach, radius| {
-                        let splash_probe = radius == 0.0;
-                        // A splash-occlusion probe is not occluded by surfaces
-                        // at either endpoint of the sight ray: the burst
-                        // standoff it starts from, or the target surface it is
-                        // aimed at. Only geometry strictly in between counts.
-                        let standoff = |distance: f64, limit: f64| {
-                            !splash_probe
-                                || (distance > SPLASH_SURFACE_STANDOFF
-                                    && distance < limit - SPLASH_SURFACE_STANDOFF)
-                        };
-                        let world_hit = queries
-                            .projectile_wall(origin, direction, reach, radius)?
-                            .filter(|hit| standoff(hit.distance, reach));
-                        let limit = world_hit.map_or(reach, |w| w.distance);
-                        if let Some((b_wire, b_is_pet, b_dist, b_normal)) =
-                            barrier_probe_fn(origin, direction, limit)
-                        {
-                            if standoff(b_dist, limit) {
-                                if let Some((defender, m_dist)) =
-                                    Self::probe_absorption_matrix_volumes(
-                                        &absorption_volumes,
-                                        owner.entity,
-                                        Some(context.team),
-                                        ffa,
-                                        origin,
-                                        direction,
-                                        b_dist,
-                                    )
-                                {
-                                    hit_barrier = None;
-                                    absorbed_by = Some((defender, m_dist));
-                                    return Ok(Some(crate::static_ray::SurfaceHit {
-                                        distance: m_dist,
-                                        normal: [-direction[0], -direction[1], -direction[2]],
-                                    }));
-                                }
-                                hit_barrier = Some((b_wire, b_is_pet, b_dist));
-                                return Ok(Some(crate::static_ray::SurfaceHit {
-                                    distance: b_dist,
-                                    normal: b_normal,
-                                }));
-                            }
-                        }
-                        if let Some((defender, m_dist)) = Self::probe_absorption_matrix_volumes(
-                            &absorption_volumes,
-                            owner.entity,
-                            Some(context.team),
-                            ffa,
-                            origin,
-                            direction,
-                            limit,
-                        ) {
-                            if standoff(m_dist, limit) {
-                                hit_barrier = None;
-                                absorbed_by = Some((defender, m_dist));
-                                return Ok(Some(crate::static_ray::SurfaceHit {
-                                    distance: m_dist,
-                                    normal: [-direction[0], -direction[1], -direction[2]],
-                                }));
-                            }
-                        }
-                        Ok(world_hit)
-                    },
+                    &mut walls,
                     |origin, direction, reach| amp_surfaces.crossings(origin, direction, reach),
-                    |wire| {
+                    &|wire| {
                         policy.healing
                             || (policy.affects_allies
                                 && (wire == owner.entity
@@ -385,7 +322,7 @@ impl RoomSimulation {
                                         }))))
                     },
                 );
-                let proj_barrier_damage = active.flight.barrier_impact_damage();
+                let barrier_impact = active.flight.barrier_impact();
                 let piercing_impacts = active.flight.drain_piercing_impacts();
                 let stuck_without_anchor =
                     active.flight.is_stuck() && active.flight.stuck_anchor().is_none();
@@ -400,15 +337,16 @@ impl RoomSimulation {
                     blast_radius,
                     direct_effect,
                     blast_effect,
-                    proj_barrier_damage,
+                    barrier_impact,
                     proj_dir,
                     piercing_impacts,
                     stuck_without_anchor.then_some(stuck_pos),
+                    active.flight.intercepted_actor,
                     result,
                 )
             };
-            if let (Some(stuck_pos), Some((b_wire, _, _)), Ok(None)) =
-                (stuck_without_anchor_pos, hit_barrier, &result)
+            if let (Some(stuck_pos), Some(Surface::Barrier(b_wire, _)), Ok(None)) =
+                (stuck_without_anchor_pos, walls.selected, &result)
             {
                 if let Some(b_pos) = self
                     .pet(b_wire)
@@ -420,76 +358,23 @@ impl RoomSimulation {
                     }
                 }
             }
-            if let (Some((defender, _)), Ok(Some(end))) = (absorbed_by, &result) {
-                if end.impact && end.contact.is_none() {
-                    self.finish_projectile_controller(
-                        entity,
-                        end.point,
-                        false,
-                        false,
-                        context.tick,
-                    );
-                    let blocked_damage = proj_barrier_damage;
-                    #[cfg(any(test, feature = "inspector", feature = "test-support"))]
-                    let defender_owner = self
-                        .resolve_player_owner(defender)
-                        .map_or(defender, |(o, _)| o);
-                    #[cfg(any(test, feature = "inspector", feature = "test-support"))]
-                    self.record_debug_defense_event(
-                        "absorbed",
-                        context.tick,
-                        owner.entity,
-                        defender,
-                        defender_owner,
-                        blocked_damage,
-                        None,
-                        end.point,
-                        true,
-                        None,
-                    );
-                    if blocked_damage > 0.0 {
-                        if let Some((blocker_owner, _)) = self.resolve_player_owner(defender) {
-                            let now_secs = Self::sim_now_secs(context.tick);
-                            self.services_mut().scoreboard.record_damage_blocked(
-                                blocker_owner,
-                                blocked_damage,
-                                now_secs,
-                            );
-                        }
-                    }
-                    self.complete_observed_projectile(entity, context.tick, false, Some(end.point));
-                    if let Some(wire) = self
-                        .world
-                        .get::<ServerProjectileWireComponent>(entity)
-                        .map(|w| w.0)
-                    {
-                        self.events_mut().retired_enemies.push(wire);
-                    }
-                    self.world.despawn(entity);
-                    outcomes.push(FlightOutcome::Ended {
-                        token,
-                        travelled: end.travelled,
-                        impact: false,
-                        point: None,
-                        authoritative_explosion: false,
-                        impact_count: 1,
-                    });
-                    continue;
-                }
-            }
-            if let (Some((b_wire, b_is_pet, _)), Ok(Some(end))) = (hit_barrier, &result) {
+            if let (Some(Surface::Barrier(b_wire, b_is_pet)), Ok(Some(end))) =
+                (walls.selected, &result)
+            {
                 if end.impact && end.contact.is_none() && proj_barrier_damage > 0.0 {
-                    let (out_dmg, _, _, _, _) = self.actor_combat_modifiers(owner.entity);
-                    self.damage_barrier_or_deployable(
+                    self.settle_projectile_barrier(
                         b_wire,
                         b_is_pet,
-                        proj_barrier_damage * out_dmg,
+                        proj_barrier_damage,
+                        &proj_barrier_tags,
                         owner.entity,
                         context.tick,
                         context.now,
                     );
                 }
             }
+            // These contacts were collected up to the winning surface. Settle
+            // them in travel order even if this same step ends in absorption.
             for impact in &piercing_impacts {
                 let is_ally_heal = policy.healing
                     || (policy.affects_allies
@@ -547,6 +432,43 @@ impl RoomSimulation {
                     );
                 }
             }
+            if let (Some(Surface::Absorber(defender)), Ok(Some(end))) = (walls.selected, &result) {
+                if end.impact && end.contact.is_none() {
+                    self.finish_projectile_controller(
+                        entity,
+                        end.point,
+                        false,
+                        false,
+                        context.tick,
+                    );
+                    self.record_absorption(
+                        defender,
+                        owner.entity,
+                        proj_barrier_damage,
+                        context.tick,
+                        end.point,
+                        true,
+                    );
+                    self.complete_observed_projectile(entity, context.tick, false, Some(end.point));
+                    if let Some(wire) = self
+                        .world
+                        .get::<ServerProjectileWireComponent>(entity)
+                        .map(|w| w.0)
+                    {
+                        self.events_mut().retired_enemies.push(wire);
+                    }
+                    self.world.despawn(entity);
+                    outcomes.push(FlightOutcome::Ended {
+                        token,
+                        travelled: end.travelled,
+                        impact: false,
+                        point: None,
+                        authoritative_explosion: false,
+                        impact_count: 1,
+                    });
+                    continue;
+                }
+            }
             let mut completed_impact = false;
             let mut completed_point = None;
             match result {
@@ -556,15 +478,8 @@ impl RoomSimulation {
                     continue;
                 }
                 Ok(Some(end)) => {
-                    if let Some((deflector, (reflect, _eye, aim))) = end
-                        .contact
-                        .filter(|wire| {
-                            !policy.healing
-                                && !(policy.affects_allies
-                                    && !ffa
-                                    && self.actor_team(*wire) == Some(context.team))
-                        })
-                        .and_then(|wire| {
+                    if let Some((deflector, (reflect, _eye, aim))) =
+                        intercepted_actor.and_then(|wire| {
                             self.check_player_deflect(wire, proj_dir)
                                 .map(|state| (wire, state))
                         })
@@ -680,6 +595,22 @@ impl RoomSimulation {
                         }
                     }
                     self.refresh_projectile_amplification(entity);
+                    let alias = impact_spawn.and_then(|spawn| {
+                        let active = self.world.get::<AdmittedFlight>(entity)?;
+                        active
+                            .flight
+                            .script_entity
+                            .filter(|_| active.flight.definition() == Some(spawn.definition))
+                    });
+                    let controller = alias.and_then(|wire| self.landing_controller(wire, token));
+                    let impact_spawn = impact_spawn.filter(|_| {
+                        alias.is_none()
+                            || (controller.is_some()
+                                && end.impact
+                                && !end.expired
+                                && end.contact.is_none()
+                                && matches!(walls.selected, Some(Surface::Terrain(_))))
+                    });
                     let authored_continuation = self.finish_projectile_controller(
                         entity,
                         end.point,
@@ -793,6 +724,7 @@ impl RoomSimulation {
                                     yaw,
                                     end.normal,
                                     context.tick,
+                                    controller,
                                 );
                             }
                         }

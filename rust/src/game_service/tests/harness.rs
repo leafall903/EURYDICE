@@ -214,6 +214,7 @@ pub struct WorldRecord {
     pub operation: Option<u8>,
     pub definition: Option<u32>,
     pub create_position: Option<[f32; 3]>,
+    pub create_base_health: Option<f32>,
     pub create_filter: Option<u64>,
     pub movement: bool,
     pub movement_frame: Option<u32>,
@@ -480,6 +481,7 @@ pub fn world_records(schemas: &Schemas, packet: &Packet) -> Vec<WorldRecord> {
                 operation: None,
                 definition: None,
                 create_position: None,
+                create_base_health: None,
                 create_filter: None,
                 movement: false,
                 movement_frame: None,
@@ -594,7 +596,15 @@ pub fn world_records(schemas: &Schemas, packet: &Packet) -> Vec<WorldRecord> {
                         }
                         if flags & crate::world::WITH_MOVEMENT == 0 {
                             let mut data = reader;
-                            if data.bits(8).unwrap() != 0 && data.bits(8).unwrap() == 26 {
+                            let first = (data.bits(8).unwrap() != 0).then(|| data.bits(8).unwrap());
+                            if first == Some(51) {
+                                data.align();
+                                assert_eq!(data.bits(8).unwrap(), 7);
+                                if data.bits(56).unwrap() & 1 != 0 {
+                                    data.advance(64).unwrap(); // ID and maximum
+                                    record.create_base_health = Some(data.f32().unwrap());
+                                }
+                            } else if first == Some(26) {
                                 data.align();
                                 assert_eq!(data.bits(8).unwrap(), 1);
                                 assert_eq!(data.bits(8).unwrap(), 1);

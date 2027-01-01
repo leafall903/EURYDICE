@@ -1,11 +1,16 @@
 //! Read-only map collision and navigation queries shared with bot simulation.
 
+mod rejoin;
+
 use super::*;
 use crate::{
     collision_index::IndexError,
     contact_gjk::sweep::MeshProbe,
+    navigation::{NavAgent, PathOptions, PathQuery},
     static_ray::{SurfaceHit, Vec3, along},
 };
+pub(super) use rejoin::ReturnBudget;
+pub use rejoin::ReturnFrame;
 
 /// Walkable floor at one spot, between two heights.
 pub(crate) fn floor_between(
@@ -132,59 +137,75 @@ impl<'a> BotQueries<'a> {
         category: u16,
         start: Vec3,
         destination: Vec3,
-    ) -> crate::navigation::PathQuery {
-        use crate::navigation::{EdgeQuery, PathOptions, PathQuery, find_path, walk_edge};
-
+    ) -> PathQuery {
         let Some(settings) = self.movers.for_body(body) else {
             return PathQuery::Unknown;
         };
         let agent = settings.nav_agent(category);
+        self.tactical_walk(&agent, start, destination)
+            .unwrap_or_else(|| {
+                crate::navigation::find_path(
+                    self.ground,
+                    self.contacts.map(Arc::as_ref),
+                    &agent,
+                    start,
+                    destination,
+                    &Self::walk_options(),
+                )
+            })
+    }
+
+    fn walk_options() -> PathOptions {
+        PathOptions {
+            max_visited: 128,
+            max_grid_radius: 20,
+            ..PathOptions::default()
+        }
+    }
+
+    fn tactical_walk(&self, agent: &NavAgent, start: Vec3, destination: Vec3) -> Option<PathQuery> {
+        use crate::navigation::{EdgeQuery, walk_edge};
         let contacts = self.contacts.map(Arc::as_ref);
         if let Some(nav) = self.navigation {
-            if let Some(raw) = nav.find_path(start, destination) {
-                let mut validated = Vec::with_capacity(raw.len() + 1);
+            if let Some(route) = nav.tactical_route(start, destination) {
+                let mut validated = Vec::with_capacity(route.waypoints.len() + 1);
                 validated.push(start);
                 let mut prev = start;
                 let mut clear = true;
+                // A volume's anchor can be behind the mover. Try the actual
+                // destination with the same capsule and floor checks first.
+                let mut shortcut = route.same_volume;
+                let direct = shortcut.then_some(destination);
+                let raw = direct.into_iter().chain(route.waypoints);
                 for waypoint in raw {
-                    match walk_edge(
-                        self.ground,
-                        contacts,
-                        &agent,
-                        prev,
-                        waypoint[0],
-                        waypoint[2],
-                    ) {
+                    match walk_edge(self.ground, contacts, agent, prev, waypoint[0], waypoint[2]) {
                         EdgeQuery::Walkable(landed) => {
+                            if shortcut && (landed[1] - destination[1]).abs() > agent.step_up {
+                                shortcut = false;
+                                continue;
+                            }
                             if landed != prev {
                                 validated.push(landed);
                                 prev = landed;
                             }
+                            if shortcut {
+                                break;
+                            }
                         }
+                        EdgeQuery::Blocked | EdgeQuery::Unknown if shortcut => shortcut = false,
                         EdgeQuery::Blocked | EdgeQuery::Unknown => {
                             clear = false;
                             break;
                         }
-                        EdgeQuery::Error(err) => return PathQuery::Error(err),
+                        EdgeQuery::Error(err) => return Some(PathQuery::Error(err)),
                     }
                 }
                 if clear && validated.len() >= 2 {
-                    return PathQuery::Found(validated);
+                    return Some(PathQuery::Found(validated));
                 }
             }
         }
-        find_path(
-            self.ground,
-            contacts,
-            &agent,
-            start,
-            destination,
-            &PathOptions {
-                max_visited: 128,
-                max_grid_radius: 20,
-                ..PathOptions::default()
-            },
-        )
+        None
     }
 
     fn attach_bot_mover(&self, bot: &mut Bot, category: u16) -> bool {
@@ -400,8 +421,8 @@ impl<'a> BotQueries<'a> {
         self.combat_rays.ray_source(hit)
     }
 
-    /// Sweep the authored terrain hull through the prepared combat geometry.
-    /// A zero-radius call is also used for point visibility from a blast.
+    /// Resolve a terrain-only impact. Flights that also test actors and
+    /// interceptors must probe first and commit only the winning surface.
     pub fn projectile_wall(
         &self,
         origin: Vec3,
@@ -409,7 +430,14 @@ impl<'a> BotQueries<'a> {
         reach: f64,
         radius: f32,
     ) -> Result<Option<SurfaceHit>, IndexError> {
-        self.projectile_wall_inner(origin, direction, reach, radius, true)
+        let Some((hit, placement)) = self.projectile_surface(origin, direction, reach, radius)?
+        else {
+            return Ok(None);
+        };
+        if let Some(placement) = placement {
+            self.mark_breakable(placement);
+        }
+        Ok(Some(hit))
     }
 
     /// Sweep terrain without breaking map breakables on the server (used for
@@ -421,17 +449,20 @@ impl<'a> BotQueries<'a> {
         reach: f64,
         radius: f32,
     ) -> Result<Option<SurfaceHit>, IndexError> {
-        self.projectile_wall_inner(origin, direction, reach, radius, false)
+        Ok(self
+            .projectile_surface(origin, direction, reach, radius)?
+            .map(|(hit, _)| hit))
     }
 
-    fn projectile_wall_inner(
+    /// Return the placement from the same sweep or ray as the contact.
+    /// A candidate alone never changes collision or fracture state.
+    pub(crate) fn projectile_surface(
         &self,
         origin: Vec3,
         direction: Vec3,
         reach: f64,
         radius: f32,
-        break_on_hit: bool,
-    ) -> Result<Option<SurfaceHit>, IndexError> {
+    ) -> Result<Option<(SurfaceHit, Option<usize>)>, IndexError> {
         if reach <= 0.0 {
             return Ok(None);
         }
@@ -454,30 +485,26 @@ impl<'a> BotQueries<'a> {
                 )
                 .map(|hit| {
                     hit.map(|result| {
-                        if break_on_hit {
-                            if let Some(placement) = world.shape_breakable_placement(result.shape) {
-                                self.mark_breakable(placement);
-                            }
-                        }
-                        SurfaceHit {
-                            distance: reach * f64::from(result.hit.fraction),
-                            normal: result.hit.normal.map(f64::from),
-                        }
+                        (
+                            SurfaceHit {
+                                distance: reach * f64::from(result.hit.fraction),
+                                normal: result.hit.normal.map(f64::from),
+                            },
+                            world.shape_breakable_placement(result.shape),
+                        )
                     })
                 })
                 .map_err(|_| IndexError::InvalidSweep);
         }
         self.combat_wall(origin, direction, reach).map(|hit| {
             hit.map(|hit| {
-                if break_on_hit {
-                    if let Some(placement) = self.combat_rays.ray_hit_breakable_placement(hit) {
-                        self.mark_breakable(placement);
-                    }
-                }
-                SurfaceHit {
-                    distance: hit.distance,
-                    normal: hit.normal,
-                }
+                (
+                    SurfaceHit {
+                        distance: hit.distance,
+                        normal: hit.normal,
+                    },
+                    self.combat_rays.ray_hit_breakable_placement(hit),
+                )
             })
         })
     }

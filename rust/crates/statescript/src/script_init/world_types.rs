@@ -137,6 +137,11 @@ pub struct MovementSample {
     pub pose_frame: Option<u32>,
 }
 
+impl MovementSample {
+    /// An admitted wall drive, distinct from an ordinary capsule contact.
+    pub const WALL_CONTACT_BIT: usize = 8;
+}
+
 /// A finite, nonzero movement request bounded to 32 world units.
 /// The host applies it through its ordinary collision and movement path.
 #[derive(Clone, Copy, Debug, PartialEq)]

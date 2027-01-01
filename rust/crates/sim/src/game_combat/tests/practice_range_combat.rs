@@ -1,14 +1,17 @@
 use super::*;
 
-#[test]
-fn hitscan_pierces_and_breaks_breakable_placement_then_clears_projectile_sweeps() {
+pub(in crate::game_combat) struct PanelGeometry {
+    pub(in crate::game_combat) placement: usize,
+    contacts: crate::contact_world::ContactWorld,
+    pub(in crate::game_combat) rays: Arc<CollisionScene>,
+    pub(in crate::game_combat) sweeps: Arc<crate::contact_world::ContactWorld>,
+}
+
+pub(in crate::game_combat) fn breakable_panels(second: [f32; 3]) -> PanelGeometry {
     use crate::collision_cache::{
         CollisionCache, Mesh, Placement, RAY_GEOMETRY, RAY_PROP_SCOPE, RayCacheIdentity, Shape,
         Triangle, chunk_guid,
     };
-    use crate::collision_scene::BreakableState;
-    use crate::game_hitscan::{DamageTags, HurtVolumeCatalog};
-    use crate::mover_settings::{MoverCatalog, MoverSettings};
     use std::collections::BTreeSet;
 
     let contract: serde_json::Value = serde_json::from_str(include_str!(
@@ -72,7 +75,7 @@ fn hitscan_pierces_and_breaks_breakable_placement_then_clears_projectile_sweeps(
     cache.models.push(Vec::new());
     cache.header.models = cache.models.len();
     cache.placements.push(Placement {
-        translation: [5.0, 0.0, 2.0],
+        translation: second,
         ..panel
     });
     let mut movement_cache = cache.clone();
@@ -93,6 +96,26 @@ fn hitscan_pierces_and_breaks_breakable_placement_then_clears_projectile_sweeps(
         )
         .unwrap(),
     );
+    PanelGeometry {
+        placement,
+        contacts,
+        rays,
+        sweeps,
+    }
+}
+
+#[test]
+fn hitscan_pierces_and_breaks_breakable_placement_then_clears_projectile_sweeps() {
+    use crate::collision_scene::BreakableState;
+    use crate::game_hitscan::{DamageTags, HurtVolumeCatalog};
+    use crate::mover_settings::{MoverCatalog, MoverSettings};
+
+    let PanelGeometry {
+        placement,
+        contacts,
+        rays,
+        sweeps,
+    } = breakable_panels([5.0, 0.0, 2.0]);
     let breakables = Arc::new(BreakableState::new());
     let bots = crate::game_bots::BotCatalog::from_json(
         r#"{

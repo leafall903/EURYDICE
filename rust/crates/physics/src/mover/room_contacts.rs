@@ -18,10 +18,25 @@ impl Mover {
             gravity_scale: self.pose.gravity,
             ..*self.effective_base()
         };
-        let support = self.probe.probe_with_breakables(
+        Ok(self
+            .probe_support(rays, world, &settings, dt)?
+            .supporting_shape)
+    }
+
+    // Rider selection can inspect a different room layer. Query that world's
+    // shape indices, but use the same capsule, recovery and ledge retry as step.
+    pub(super) fn probe_support(
+        &self,
+        rays: &TriangleIndex,
+        world: &ContactWorld,
+        settings: &MoverSettings,
+        dt: f64,
+    ) -> Result<crate::mover_ground::ProbeResult, PointSetSize> {
+        self.probe.probe_body(
             rays,
             world,
-            &settings,
+            &self.body,
+            settings,
             ProbePose {
                 feet: self.pose.position,
                 velocity: self.pose.velocity,
@@ -31,9 +46,9 @@ impl Mover {
             },
             dt,
             self.category,
-            self.body.breakables(),
-        )?;
-        Ok(support.supporting_shape)
+            self.landing_recovery,
+            self.standing_on,
+        )
     }
 
     pub(super) fn apply_swept_displacement(

@@ -1,5 +1,21 @@
 use super::*;
 
+#[test]
+fn matchmaking_checks_availability_on_the_final_map_and_mode() {
+    use orpheus_core::{MapGuid, ModeGuid};
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../fixtures/behavior/queue-ruleset-binding-v1.json"
+    ))
+    .unwrap();
+    let maps = MapCatalog::from_json(&fixture["input"]["maps"].to_string()).unwrap();
+    let enabled = |map, mode| maps.queue_enabled(MapGuid::new(map), ModeGuid::new(mode));
+    assert!(enabled(14, 41));
+    assert!(!enabled(11, 41));
+    assert!(!enabled(14, 43));
+    assert!(enabled(13, 43));
+    assert!(maps.map_catalog().iter().any(|entry| entry.guid == 11));
+}
+
 const WAYPOINT_CONTRACT: &str =
     include_str!("../../../../../fixtures/behavior/payload-waypoint-placement-v1.json");
 
@@ -111,6 +127,7 @@ const ARENA: &str = r#"{
     "0x80": {
         "name": "Fixture Arena",
         "modes": ["20", "0x21", "0X22", "0x0230000000000025"],
+        "direct_script_placements_by_mode": {"20": [], "21": [], "22": [], "0230000000000025": []},
         "placeables": [8, 4, 8],
         "placeables_by_mode": {"0x20": [], "21": [3, 1, 3]},
         "spawns": [
@@ -125,7 +142,7 @@ const ARENA: &str = r#"{
             {"team": 1, "position": [7, 1, 0], "ffa": true}
         ]
     },
-    "0x81": {"name": "No points", "modes": ["20"], "spawns": null}
+    "0x81": {"name": "No points", "modes": ["20"], "spawns": null, "direct_script_placements_by_mode": {"20": []}}
 }"#;
 
 #[test]

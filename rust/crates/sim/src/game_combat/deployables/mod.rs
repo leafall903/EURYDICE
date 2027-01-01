@@ -27,6 +27,7 @@ mod proximity;
 mod remote_control;
 mod sentry;
 mod sight_queries;
+pub(super) mod startup;
 
 use bevy_ecs::entity::Entity;
 use serde_json::Value as Json;
@@ -233,6 +234,10 @@ pub(crate) struct RoomPet {
 }
 
 impl RoomPet {
+    pub(crate) fn accepts_script_tags(&self) -> bool {
+        !self.retirement_requested && self.vitals.as_ref().is_none_or(|v| v.death().is_none())
+    }
+
     pub(in crate::game_combat) fn pet_owner(&self) -> Option<u32> {
         self.owner_component
             .then_some(self.authored_owner.unwrap_or(self.owner))
@@ -325,6 +330,16 @@ fn resolve_entity_vitals(
 }
 
 impl RoomSimulation {
+    // The creation graph can read its own component 72 before the actor has
+    // entered the spatial frame. Keep an explicit zero distinct from absence.
+    fn spawn_actor_subject(&mut self, pet_owner: Option<u32>) -> Entity {
+        use crate::room_script_world::components::AuthoredPetOwner;
+        match pet_owner {
+            Some(owner) => self.world.spawn(AuthoredPetOwner(owner)).id(),
+            None => self.world.spawn_empty().id(),
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn start_entity_vm_ecs(
         &mut self,
@@ -341,7 +356,7 @@ impl RoomSimulation {
         extra_graph: Option<u64>,
         allow_empty: bool,
         initial_vitals: Option<&Vitals>,
-    ) -> Option<Component> {
+    ) -> Result<Option<Component>, crate::script_init::InitFault> {
         let mut graph_ids = Vec::new();
         let body_opt = graphs
             .entity_body(definition)
@@ -405,13 +420,14 @@ impl RoomSimulation {
             }
         }
         if graph_ids.is_empty() && !has_script_comp && !allow_empty && !extra_is_play_entry {
-            return None;
+            return Ok(None);
         }
         let roots: Vec<Root> = graph_ids
             .into_iter()
             .enumerate()
             .map(|(idx, gid)| Root::new((idx + 1) as u16, gid))
             .collect();
+        let before = startup::ActorScriptSnapshot::capture(&self.world, ecs_entity);
         let mut env =
             crate::room_script_world::components::ScriptEnvResource::new(Arc::clone(&graphs), mode);
         env.spatial_frame = spatial_frame;
@@ -496,7 +512,7 @@ impl RoomSimulation {
             );
         }
         let mut host = crate::room_script_world::RoomScriptWorld::new(&mut self.world, ecs_entity);
-        let mut comp = Component::start_with_public_schema(
+        let result = Component::start_with_public_schema(
             graphs,
             entity,
             startup_vars,
@@ -505,13 +521,16 @@ impl RoomSimulation {
             &mut host,
             MAX_INIT_WORK,
         )
-        .ok()?;
-        if let Some(extra) = extra_idx.filter(|_| extra_is_play_entry) {
-            if let Err(err) = comp.attach_target_subscript(extra, owner, &[], &mut host) {
-                self.record_diagnostic(format!("attach_target_subscript {extra}: {err}"));
+        .and_then(|mut comp| {
+            if let Some(extra) = extra_idx.filter(|_| extra_is_play_entry) {
+                comp.attach_target_subscript(extra, owner, &[], &mut host)?;
             }
+            Ok(Some(comp))
+        });
+        if result.is_err() {
+            before.restore(&mut self.world);
         }
-        Some(comp)
+        result
     }
 
     /// A summoned pet whose body declares no authored script roots keeps no VM
@@ -557,6 +576,10 @@ impl RoomSimulation {
             true,
             initial_vitals.as_ref(),
         )
+        .unwrap_or_else(|error| {
+            self.record_diagnostic(format!("pet {wire} on-demand startup: {error}"));
+            None
+        })
     }
 
     /// Start the authored presentation host of one deployed mine actor.
@@ -789,6 +812,11 @@ fn resolve_entity_create_components(
         .unwrap_or_default()
 }
 
+/// Reject requests the wire create cannot represent before publishing a handle.
+pub(super) fn valid_entity_create(definition: u64, position: Vec3) -> bool {
+    definition >> 48 == 0x0400 && position.into_iter().all(f64::is_finite)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn entity_create_update_ext(
     wire: u32,
@@ -804,7 +832,7 @@ fn entity_create_update_ext(
     pet_owner: Option<u32>,
     with_movement: bool,
 ) -> Option<EntityUpdate> {
-    if definition >> 48 != 0x0400 || !position.into_iter().all(f64::is_finite) {
+    if !valid_entity_create(definition, position) {
         return None;
     }
     let mut components = Vec::new();
@@ -967,9 +995,8 @@ pub(crate) struct RoomDeployable {
 
 impl RoomDeployable {
     fn is_expired(&self, tick: u32) -> bool {
-        if let Some(fuse) = &self.fuse {
-            return self.vitals.as_ref().is_some_and(|v| v.death().is_some())
-                || (fuse.shot && self.component.is_none());
+        if self.component.is_none() && self.fuse.as_ref().is_some_and(|f| f.shot) {
+            return true;
         }
         if self.vitals.as_ref().is_some_and(|v| v.death().is_some()) {
             return true;
@@ -1047,7 +1074,6 @@ impl RoomSimulation {
         pull: Option<super::projectile_controllers::FlightPull>,
     ) -> Option<u32> {
         let wire = next_deployable_wire_id();
-        let ecs_entity = self.world.spawn_empty().id();
         let spatial_frame = self
             .spatial()
             .spatial_frame
@@ -1073,11 +1099,7 @@ impl RoomSimulation {
         } else {
             (None, None)
         };
-        if let Some(po) = pet_owner {
-            self.world
-                .entity_mut(ecs_entity)
-                .insert(crate::room_script_world::components::AuthoredPetOwner(po));
-        }
+        let ecs_entity = self.spawn_actor_subject(pet_owner);
         let component = if let Some((graphs, mode)) = self.deployable_graphs() {
             if definition_has_root_graphs(&graphs, definition) {
                 self.start_entity_vm_ecs(
@@ -1095,6 +1117,10 @@ impl RoomSimulation {
                     false,
                     vitals.as_ref(),
                 )
+                .unwrap_or_else(|error| {
+                    self.record_diagnostic(format!("projectile {wire} startup: {error}"));
+                    None
+                })
             } else {
                 None
             }
@@ -1117,6 +1143,7 @@ impl RoomSimulation {
             .map_or((false, false), |(graphs, _)| {
                 resolve_entity_mirror_components(Some(&graphs), definition, false)
             });
+        let fuse = self.projectile_fuse(definition);
         self.insert_deployable_entity(
             wire,
             RoomDeployable {
@@ -1141,7 +1168,7 @@ impl RoomSimulation {
                 retain_while_remote_active: false,
                 projectile_velocity: velocity,
                 pull,
-                fuse: None,
+                fuse,
                 script_motion: motion::ScriptMotion::default(),
                 component,
                 retirement_requested: false,
@@ -1210,6 +1237,13 @@ impl RoomSimulation {
         )
     }
 
+    pub(in crate::game_combat) fn retire_deployable(&mut self, wire: u32) {
+        if self.remove_deployable_entity(wire).is_some() {
+            Arc::make_mut(&mut self.actors_index_mut().retired_entity_ids).insert(wire);
+            self.events_mut().retired_enemies.push(wire);
+        }
+    }
+
     pub(in crate::game_combat) fn retire_requested_deployables(&mut self) {
         let retired_pets: Vec<u32> = self
             .iter_pets()
@@ -1225,10 +1259,7 @@ impl RoomSimulation {
             .map(|(id, _)| id)
             .collect();
         for id in retired_deps {
-            if self.remove_deployable_entity(id).is_some() {
-                Arc::make_mut(&mut self.actors_index_mut().retired_entity_ids).insert(id);
-                self.events_mut().retired_enemies.push(id);
-            }
+            self.retire_deployable(id);
         }
     }
 
@@ -1247,10 +1278,7 @@ impl RoomSimulation {
             .map(|(id, _)| id)
             .collect();
         for id in dead_deps {
-            if self.remove_deployable_entity(id).is_some() {
-                Arc::make_mut(&mut self.actors_index_mut().retired_entity_ids).insert(id);
-                self.events_mut().retired_enemies.push(id);
-            }
+            self.retire_deployable(id);
         }
     }
 

@@ -10,6 +10,8 @@ mod weapon_clip;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::spawn_test_ecs;
 
 use std::{collections::BTreeSet, io, sync::Arc};
 

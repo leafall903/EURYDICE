@@ -17,31 +17,76 @@ impl BuildInfo {
     pub fn read(root: &Path) -> Result<BuildInfo> {
         let path = root.join(".build.info");
         let text = fs::read_to_string(&path).map_err(Error::io(&path))?;
-        BuildInfo::parse(&text)
-            .ok_or_else(|| format(format!("{} has no active retail build", path.display())))
+        Self::select(&text).map_err(|error| format(format!("{}: {error}", path.display())))
     }
 
     pub fn parse(text: &str) -> Option<BuildInfo> {
+        Self::select(text).ok()
+    }
+
+    fn select(text: &str) -> Result<BuildInfo> {
         let text = text.trim_start_matches('\u{feff}');
-        let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+        let mut lines = text
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| !line.trim().is_empty());
         let names: Vec<String> = lines
-            .next()?
+            .next()
+            .ok_or_else(|| format("no active retail build"))?
+            .1
             .split('|')
             .map(|column| column.split('!').next().unwrap_or(column).replace(' ', ""))
             .collect();
-        lines
-            .map(|line| {
-                let columns: HashMap<String, String> = names
-                    .iter()
-                    .cloned()
-                    .zip(line.split('|').map(str::to_owned))
-                    .collect();
-                BuildInfo { columns }
-            })
-            .find(|row| {
-                row.get("Active") == Some("1")
-                    && row.get("Product").is_none_or(|product| product == "pro")
-            })
+        // Only legacy tables omit Product. A row missing a declared value
+        // cannot identify the active retail installation.
+        let has_product = names.iter().any(|name| name == "Product");
+        let has_key = names.iter().any(|name| name == "BuildKey");
+        let required = format!("1.74.0.0.{}", crate::BUILD);
+        let mut rejection = None;
+        for (index, line) in lines {
+            let number = index + 1;
+            let values = line.split('|');
+            if values.clone().count() != names.len() {
+                rejection.get_or_insert_with(|| format!("row {number} has the wrong column count"));
+                continue;
+            }
+            let columns: HashMap<_, _> = names
+                .iter()
+                .cloned()
+                .zip(values.map(str::to_owned))
+                .collect();
+            if columns.len() != names.len() {
+                return Err(format("duplicate .build.info column"));
+            }
+            let row = Self { columns };
+            if row.get("Active") != Some("1") || (has_product && row.get("Product") != Some("pro"))
+            {
+                continue;
+            }
+            let version = row.get("Version").unwrap_or_default();
+            if version != required {
+                rejection = Some(format!(
+                    "row {number} is build {version}, ORPHEUS requires {required}"
+                ));
+                continue;
+            }
+            if has_key {
+                match row.get("BuildKey") {
+                    None => rejection = Some(format!("row {number} has no build key")),
+                    Some(key) if key.len() != 32 || !key.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                        rejection = Some(format!("row {number} has an invalid build key"));
+                    }
+                    Some(_) => return Ok(row),
+                }
+            } else {
+                // A metadata-only table can still describe installed locales.
+                return Ok(row);
+            }
+        }
+        Err(format(match rejection {
+            Some(reason) => format!("no active retail build: {reason}"),
+            None => "no active retail build".to_owned(),
+        }))
     }
 
     /// A column by its name without spaces, such as `BuildKey` for `Build Key`.

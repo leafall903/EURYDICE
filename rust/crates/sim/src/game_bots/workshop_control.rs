@@ -138,6 +138,13 @@ pub(crate) fn step_facing_angles(
     if !dir.iter().all(|c| c.is_finite()) {
         return (current_yaw, current_pitch);
     }
+    // Facing depends on direction. Use a relative vertical tolerance so
+    // scaling a vector neither erases a small turn nor invents yaw at a pole.
+    let scale = dir.into_iter().map(f64::abs).fold(0.0, f64::max);
+    if scale == 0.0 {
+        return (current_yaw, current_pitch);
+    }
+    let dir = dir.map(|axis| axis / scale);
     let world_dir = if facing.to_player {
         let (sin, cos) = (current_yaw * consts::TAU / YAW_UNITS).sin_cos();
         // Local basis: Left = (cos, 0, -sin), Forward = (sin, 0, cos).
@@ -150,9 +157,6 @@ pub(crate) fn step_facing_angles(
         dir
     };
     let horiz = world_dir[0].hypot(world_dir[2]);
-    if horiz <= EPSILON && world_dir[1].abs() <= EPSILON {
-        return (current_yaw, current_pitch);
-    }
     let target_yaw = if horiz > EPSILON {
         heading([world_dir[0], world_dir[2]])
     } else {

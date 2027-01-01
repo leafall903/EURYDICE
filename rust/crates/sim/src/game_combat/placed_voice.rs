@@ -280,7 +280,7 @@ impl RoomSimulation {
                 .and_then(|snapshot| snapshot.instances.keys().next())
                 .copied()
                 .ok_or_else(|| io::Error::other("missing placed voice mode root"))?;
-            advance(vm, frame, host)?;
+            advance_publisher(vm, frame, host)?;
             set_input(
                 vm,
                 instance,
@@ -362,7 +362,11 @@ fn set_input(
     Ok(())
 }
 
-fn advance(vm: &mut Component, frame: u32, host: &mut RoomScriptWorld<'_>) -> io::Result<()> {
+fn advance_publisher(
+    vm: &mut Component,
+    frame: u32,
+    host: &mut RoomScriptWorld<'_>,
+) -> io::Result<()> {
     if u64::from(frame) * FRAME_MS >= vm.now_ms() {
         vm.advance_frame(frame, host).map_err(io::Error::other)?;
     }
@@ -375,9 +379,16 @@ fn step_emitter(
     frame: u32,
     publications: &[RoomPublication],
 ) -> io::Result<()> {
+    // Both branches of a subscription can start a timed state. Give the
+    // emitter the timestamp of this spatial sample before changing providers.
+    // Running a whole command frame would let the poll see a future deadline.
+    let sample_ms = u64::from(frame) * FRAME_MS;
+    if sample_ms > vm.now_ms() {
+        vm.advance_clock(sample_ms, host)
+            .map_err(io::Error::other)?;
+    }
     vm.reconcile_room_publications(publications, host)
         .map_err(io::Error::other)?;
-    advance(vm, frame, host)?;
     vm.poll_voice(host).map_err(io::Error::other)?;
     check(vm)
 }
@@ -407,8 +418,99 @@ mod tests {
     };
 
     #[test]
+    fn placed_voice_uses_the_recipient_sample_clock_across_publication_gaps() {
+        use crate::script_init::{RoomMessage, Site};
+
+        let case: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../fixtures/behavior/placed-voice-sample-clock-v1.json"
+        ))
+        .unwrap();
+        assert_eq!(case["case_id"], "placed-voice-sample-clock");
+        assert_eq!(case["target_build"], 104319);
+        let input = &case["input"];
+        let graphs = Arc::new(
+            GraphStore::from_json(&serde_json::to_vec(&input["scripts"]).unwrap()).unwrap(),
+        );
+        let wire = MAP_ENTITY_BIT | 1;
+        let mut room = RoomSimulation::new(Vec::new()).unwrap();
+        let world = &mut room.world;
+        world.insert_resource(ScriptEnvResource::new(Arc::clone(&graphs), 0));
+        let subject = world
+            .spawn((
+                RoomPublicationSubject {
+                    wire,
+                    position: Some([0.0; 3]),
+                },
+                PlacedVoiceEmitter {
+                    catalog: Arc::new(serde_json::from_value(input["catalog"].clone()).unwrap()),
+                    voice_set: 0x07a0_0000_0000_0001,
+                    selection: 0,
+                    busy_until: 0.0,
+                    duration: 0.0,
+                    pending: None,
+                },
+            ))
+            .id();
+        let mut vm = Component::start_with_public_schema(
+            graphs,
+            wire,
+            Variables::new(),
+            vec![Root::new(1, 1)],
+            0,
+            &mut RoomScriptWorld::new(world, subject),
+            MAX_INIT_WORK,
+        )
+        .unwrap();
+        let samples: Vec<(u32, Option<u32>)> =
+            serde_json::from_value(input["frames_and_recipients"].clone()).unwrap();
+        let mut played = Vec::new();
+        for (frame, recipient) in samples {
+            let publication = recipient.map(|id| RoomPublication {
+                source: Site {
+                    entity: GAME_MODE_ENTITY,
+                    instance: 1,
+                    graph: 2,
+                    node: Some(0),
+                },
+                started_ms: 0,
+                recipients: Some(vec![MAP_ENTITY_BIT | id]),
+                message: RoomMessage {
+                    id: 0x0240_0000_0000_0031,
+                    parameters: Variables::new(),
+                },
+            });
+            let at = u64::from(frame) * FRAME_MS;
+            world.resource_mut::<ScriptEnvResource>().now_secs = at as f64 / 1000.0;
+            step_emitter(
+                &mut vm,
+                &mut RoomScriptWorld::new(world, subject),
+                frame,
+                publication.as_slice(),
+            )
+            .unwrap();
+            assert_eq!(vm.now_ms(), at);
+            let mut emitter = world.get_mut::<PlacedVoiceEmitter>(subject).unwrap();
+            if let Some(request) = emitter.pending.take() {
+                assert_eq!(request.speaker, wire);
+                assert_eq!(
+                    request.line,
+                    orpheus_core::parse_guid(case["expected"]["line"].as_str().unwrap()).unwrap()
+                );
+                played.push(frame);
+            }
+        }
+        assert_eq!(serde_json::json!(played), case["expected"]["play_frames"]);
+    }
+
+    #[test]
     #[ignore = "tier:t3a-runtime: requires a derived 104319 Paris placement and voice catalog"]
     fn prepared_paris_assembly_withdrawal_starts_the_placed_voice_graph() {
+        for sparse in [false, true] {
+            check_assembly_withdrawal(sparse);
+        }
+    }
+
+    fn check_assembly_withdrawal(sparse: bool) {
         let _runtime = crate::test_support::runtime::shared_runtime_104319()
             .root_dir()
             .to_path_buf();
@@ -461,7 +563,9 @@ mod tests {
             tick += 1;
             requests
         };
-        for ms in (0..30_000).step_by(step_ms as usize) {
+        let withdrawal = fixture["input"]["withdrawal_ms"].as_u64().unwrap();
+        let interval = if sparse { withdrawal } else { step_ms };
+        for ms in (0..withdrawal).step_by(interval as usize) {
             assert_eq!(
                 step(&mut scene, ms).len() as u64,
                 fixture["expected"]["voices_during_assembly"]
@@ -470,21 +574,23 @@ mod tests {
             );
         }
         let mut intro = None;
-        for ms in (30_000..30_000 + delay + 8 * step_ms).step_by(step_ms as usize) {
+        for ms in (withdrawal..withdrawal + delay + 8 * step_ms).step_by(step_ms as usize) {
             let requests = step(&mut scene, ms);
-            if ms < 30_000 + delay - step_ms {
+            if ms < withdrawal + delay {
                 assert!(
                     requests.is_empty(),
-                    "voice submitted before the graph's opening delay"
+                    "voice submitted before the graph's opening delay at {ms}ms, sparse={sparse}"
                 );
             }
             if let Some(request) = requests.first() {
+                assert_eq!(requests.len(), 1);
+                assert!(step(&mut scene, ms).is_empty());
                 intro = Some((ms, request.stimulus, request.speaker));
                 break;
             }
         }
         let (ms, stimulus, speaker) = intro.expect("placed VM did not play after withdrawal");
-        assert!(ms.abs_diff(30_000 + delay) <= 8 * step_ms);
+        assert!(ms.abs_diff(withdrawal + delay) <= 8 * step_ms);
         assert_eq!(stimulus, 0x0EE0_0000_0000_0B1F);
         assert_eq!(speaker, MAP_ENTITY_BIT | 569);
     }

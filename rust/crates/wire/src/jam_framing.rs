@@ -58,6 +58,12 @@ impl FrameReader {
         }
     }
 
+    /// A frame has started, including a partial length header, but hasn't
+    /// been returned by feed yet.
+    pub fn has_partial_frame(&self) -> bool {
+        !self.buffer.is_empty()
+    }
+
     pub fn feed(&mut self, data: &[u8]) -> Vec<Vec<u8>> {
         let buffered = self.buffer.len();
         self.buffer.extend_from_slice(data);

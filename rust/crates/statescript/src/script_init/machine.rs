@@ -890,6 +890,10 @@ impl Machine {
         if matches!(topic, EntryTopic::Message(id) if graphs.is_projected_message_topic(id)) {
             return Ok(0);
         }
+        // Only ordinary local sends can address a live subscription. Command,
+        // room and combat entry points keep their authenticated static indices.
+        let dynamic = matches!(destination, MessageDestination::Ordinary(_, id)
+            if crate::compile::MessageTopic::valid_asset(id));
         let mut entries = Vec::new();
         for (&id, item) in &self.snapshot.instances {
             if matches!(
@@ -906,7 +910,7 @@ impl Machine {
             }
             let graph = graphs.graph(item.graph).expect("registered graph");
             for node in graph
-                .entry_handlers(topic)
+                .message_candidates(topic, dynamic)
                 .filter(|node| match destination {
                     MessageDestination::Host(_) => true,
                     MessageDestination::Room(_) => {
@@ -929,6 +933,15 @@ impl Machine {
                     }
                 })
             {
+                if let Some(crate::compile::MessageTopic::Instance(variable)) =
+                    node.compiled().message_topic
+                {
+                    let key = super::shapes::source_key(id, variable);
+                    if !matches!(topic, EntryTopic::Message(id) if self.value(key, None) == Value::Asset(id))
+                    {
+                        continue;
+                    }
+                }
                 if matches!(destination, MessageDestination::ConfirmedElimination) {
                     let complete = match node.field("m_params") {
                         None | Some(serde_json::Value::Null) => true,

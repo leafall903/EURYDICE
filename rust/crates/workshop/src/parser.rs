@@ -426,15 +426,24 @@ impl<'a> Parser<'a> {
         if !self.try_consume_str("?") {
             return Ok(condition);
         }
-        // `a ? b : c` is the client's own text for If-Then-Else.
         self.count_link()?;
-        let then = self.parse_choice()?;
+        let then = self.parse_choice_arm()?;
         self.consume_char(':')?;
-        let otherwise = self.parse_choice()?;
+        let otherwise = self.parse_choice_arm()?;
         Ok(WorkshopExpr::Call {
             name: "if-then-else".into(),
             args: vec![condition, then, otherwise],
         })
+    }
+
+    fn parse_choice_arm(&mut self) -> Result<WorkshopExpr, WorkshopParseError> {
+        // Unlike a call argument, an arm begins after the condition's
+        // parse_unary has returned. Keep the enclosing choice on the depth
+        // budget while parsing either arm, including unparenthesized chains.
+        self.depth += 1;
+        let arm = self.parse_choice();
+        self.depth -= 1;
+        arm
     }
 
     fn parse_or(&mut self) -> Result<WorkshopExpr, WorkshopParseError> {
@@ -516,7 +525,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_mul(&mut self) -> Result<WorkshopExpr, WorkshopParseError> {
-        let mut left = self.parse_unary()?;
+        let mut left = self.parse_power()?;
         loop {
             let op = if self.try_consume_str("*") {
                 WorkshopBinOp::Mul
@@ -528,11 +537,24 @@ impl<'a> Parser<'a> {
                 break;
             };
             self.count_link()?;
-            let right = self.parse_unary()?;
+            let right = self.parse_power()?;
             left = WorkshopExpr::Binary {
                 op,
                 left: Box::new(left),
                 right: Box::new(right),
+            };
+        }
+        Ok(left)
+    }
+
+    fn parse_power(&mut self) -> Result<WorkshopExpr, WorkshopParseError> {
+        let mut left = self.parse_unary()?;
+        while self.try_consume_str("^") {
+            self.count_link()?;
+            left = WorkshopExpr::Binary {
+                op: WorkshopBinOp::Pow,
+                left: Box::new(left),
+                right: Box::new(self.parse_unary()?),
             };
         }
         Ok(left)
@@ -621,6 +643,13 @@ impl<'a> Parser<'a> {
         let name = self.parse_workshop_name()?;
         let lower = name.to_ascii_lowercase();
 
+        if lower == "arrow" && self.try_consume_str(":") {
+            return Ok(WorkshopExpr::Ident(format!(
+                "Arrow: {}",
+                self.parse_ident()?
+            )));
+        }
+
         if lower == "global" && self.try_consume_str(".") {
             let var = self.parse_ident()?;
             return Ok(WorkshopExpr::GlobalVar(var));
@@ -644,6 +673,9 @@ impl<'a> Parser<'a> {
             }
             let args = self.parse_arg_list()?;
             return match lower.as_str() {
+                "if-then-else" if args.len() != 3 => {
+                    Err(self.err(name_pos, "If-Then-Else expects 3 arguments"))
+                }
                 "vector" => {
                     if args.len() != 3 {
                         return Err(self.err(name_pos, "Vector expects 3 arguments"));
@@ -761,7 +793,9 @@ impl<'a> Parser<'a> {
             };
             let allow_slot_digit = matches!(next_ch, '1' | '2')
                 && parts.last().is_some_and(|w| {
-                    w.eq_ignore_ascii_case("team") || w.eq_ignore_ascii_case("ability")
+                    w.eq_ignore_ascii_case("team")
+                        || w.eq_ignore_ascii_case("ability")
+                        || (next_ch == '2' && w.eq_ignore_ascii_case("poison"))
                 })
                 && self.rest()[1..]
                     .chars()

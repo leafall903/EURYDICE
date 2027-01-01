@@ -970,6 +970,7 @@ fn spawn_impact_deployable_with_normal_aligns_sloped_rotation() {
         0,
         Some(slope_normal),
         10,
+        None,
     );
     let created = room.take_created();
     assert_eq!(created.len(), 1);

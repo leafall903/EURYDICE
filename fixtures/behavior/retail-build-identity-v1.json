@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "case_id": "retail-build-identity-v1",
+  "source": {"basis": "Synthetic install tables with and without a Product column. Only the complete retail version can stamp this runtime."},
+  "evidence": "rust-synthetic",
+  "input": {
+    "mixed": "\ufeffActive!DEC:1|Version!STRING:0|Build Key!HEX:16|Product!STRING:0\r\n1|1.74.0.0.104319|22222222222222222222222222222222|\r\n1|1.74.0.0.104319|22222222222222222222222222222222\r\n1|1.74.0.0.104319|22222222222222222222222222222222|prot\r\n0|1.74.0.0.104319|22222222222222222222222222222222|pro\r\n1|1.74.0.0.104319|11111111111111111111111111111111|pro\r\n",
+    "legacy": "Build Key|Version|Active\n22222222222222222222222222222222|1.74.0.0.104319|0\n11111111111111111111111111111111|1.74.0.0.104319|1\n",
+    "bad_first": "Active|Version|Build Key|Product\n1|2.0.0.0.104319|22222222222222222222222222222222|pro\n1|1.74.0.0.104319||pro\n1|1.74.0.0.104319|bad|pro\n1|1.74.0.0.104319|11111111111111111111111111111111|pro\n1|1.74.0.0.104319|33333333333333333333333333333333|pro\n",
+    "trailing_column": "Active|Product|Version|Build Key|Tags\n1|pro|1.74.0.0.104319|22222222222222222222222222222222\n1|pro|1.74.0.0.104319|11111111111111111111111111111111|\n",
+    "malformed_tables": [
+      ["Active|Product|Version|Build Key|Tags\n1|pro|1.74.0.0.104319|11111111111111111111111111111111\n", "row 2 has the wrong column count"],
+      ["Active|Product|Version|Build Key\n1|pro|1.74.0.0.104319|1234\n", "invalid build key"],
+      ["Active|Product|Version|Build Key\n1|pro|1.74.0.0.104319|1111111111111111111111111111111z\n", "invalid build key"],
+      ["Active|Product|Version|Build Key|Product\n1|prot|1.74.0.0.104319|11111111111111111111111111111111|pro\n", "duplicate .build.info column"]
+    ],
+    "header": "Active|Version|Build Key|Product",
+    "missing_key": "1|1.74.0.0.104319||pro",
+    "rejected_rows": [
+      "1|1.74.0.0.104319|11111111111111111111111111111111|",
+      "1|1.74.0.0.104319|11111111111111111111111111111111",
+      "1|1.74.0.0.104319|11111111111111111111111111111111|prot",
+      "0|1.74.0.0.104319|11111111111111111111111111111111|pro"
+    ],
+    "rejected_versions": ["1.74.0.0.1104319", "2.0.0.0.104319", "bad104319", "104319", "1.74.0.0.104318", ""]
+  },
+  "expected": {"version": "1.74.0.0.104319", "build_config": "11111111111111111111111111111111"}
+}

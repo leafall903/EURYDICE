@@ -33,6 +33,7 @@ pub(super) const GATE_DAMAGE_MSG: u64 = 0x0240_0000_0000_06b2;
 pub(super) const GATE_PING_MSG: u64 = 0x0240_0000_0000_06f9;
 pub(super) const CLEAR_COUNTDOWN_MSG: u64 = 0x0240_0000_0000_06fa;
 pub(super) const TRIGGER_END_MSG: u64 = 0x0240_0000_0000_06fb;
+pub(super) const BIND_WINNER_MSG: u64 = 0x0240_0000_0000_07ca;
 pub(super) const TRIGGER_FAULT_MSG: u64 = 0x0240_0000_0000_06fc;
 pub(super) const READY_MSG: u64 = 0x0240_0000_0000_06fd;
 pub(super) const TRIGGER_COMPLETE_MSG: u64 = 0x0240_0000_0000_06fe;
@@ -513,6 +514,24 @@ pub(super) fn mode_graphs_json() -> Vec<Json> {
             }),
         ),
         node(
+            13,
+            "STUStatescriptEntryGameMessage",
+            None,
+            json!({
+                "m_gameMessage": {"m_gameMessage": format!("0x{BIND_WINNER_MSG:016X}")},
+                "m_outPlug": plug(&[(14, "m_inPlug")], &[])
+            }),
+        ),
+        node(
+            14,
+            "STUStatescriptActionSetVar",
+            None,
+            json!({
+                "m_out_Var": var(7525, false),
+                "m_value": {"$": "STUConfigVarInt", "m_value": 0}
+            }),
+        ),
+        node(
             10,
             "STUStatescriptEntryGameMessage",
             None,
@@ -589,7 +608,7 @@ pub(super) fn mode_graphs_json() -> Vec<Json> {
         266,
         encounter_nodes,
         Json::Array(encounter_states),
-        json!([0, 5, 7, 8, 10, 12]),
+        json!([0, 5, 7, 8, 10, 12, 13]),
         json!([4, 265]),
         json!([[1303, 0, 0]]),
     );

@@ -152,6 +152,7 @@ pub(crate) fn mode(
     command_frame: u32,
 ) -> io::Result<ProjectedSnapshot> {
     let ControlHudView {
+        overtime,
         progress,
         goal: hud_goal,
         progress_stack,
@@ -317,15 +318,15 @@ pub(crate) fn mode(
             ]),
         ));
     }
-    project_overtime(
+    overtime::project(
+        (root, previous),
         &round.fuse,
         now,
+        overtime,
         &mut entity,
         &mut instance,
         &mut states,
-        &config.overtime,
-        config.overtime_countdown,
-    );
+    )?;
 
     let mut out = ProjectedSnapshot::scene(GAME_MODE_ENTITY, entity);
     out.mount(1, root, None, instance, states)

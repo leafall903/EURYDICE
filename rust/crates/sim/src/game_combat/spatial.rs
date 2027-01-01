@@ -45,6 +45,50 @@ impl RoomSpatialQueries {
     }
 }
 
+impl RoomSimulation {
+    /// Tag lookup sees the same committed base and temporary overrides as
+    /// the pet VM. A scriptable summon does not become an actor capsule.
+    pub(super) fn pet_script_facts(
+        &self,
+        wire: u32,
+        pet: &deployables::RoomPet,
+        queries: &RoomSpatialQueries,
+    ) -> Option<RoomEntityFacts> {
+        use crate::room_script_world::components::{
+            ScriptSubjectComponent, ScriptTagsAndModsComponent,
+        };
+        let subject = self.world.get::<ScriptSubjectComponent>(pet.ecs_entity)?;
+        if subject.entity != wire
+            || subject.dead
+            || pet.component.is_none()
+            || !pet.accepts_script_tags()
+        {
+            return None;
+        }
+        let state = self
+            .world
+            .get::<ScriptTagsAndModsComponent>(pet.ecs_entity)?;
+        let tags = if queries.needs == RoomSpatialNeeds::EntityTags {
+            let base = state.base_target_tags.as_ref().or_else(|| {
+                let graphs = self.script_graphs()?;
+                graphs
+                    .entity_body(pet.definition)
+                    .or_else(|| graphs.bodies().get(&pet.definition))?
+                    .target_tags
+                    .as_ref()
+            });
+            state.target_tag_effects.snapshot(base)
+        } else {
+            Default::default()
+        };
+        Some(RoomEntityFacts {
+            team: (!queries.free_for_all).then_some(pet.team),
+            alive: true,
+            tags,
+        })
+    }
+}
+
 impl RoomSpatialFrame {
     pub(crate) fn script_sample_time_ms(&self) -> u64 {
         u64::from(self.captured_tick) * crate::script_runtime::FRAME_MS
@@ -449,6 +493,9 @@ impl RoomSpatialFrame {
         visible: bool,
         relation: u64,
     ) -> Option<Vec<u32>> {
+        if !radius.is_finite() || radius < 0.0 {
+            return None;
+        }
         let check_cone = angle < 359.999;
         // Retail `m_A30B383E` is already authored as a half-angle in degrees
         // (e.g. Winston Tesla Cannon = 40 deg each side = 80 deg total cone;
@@ -474,16 +521,20 @@ impl RoomSpatialFrame {
             let target = self.actor_target_pose(candidate.entity, candidate.position);
             let [bottom, top] = target.segment();
             let centre_y = 0.5 * (bottom[1] + top[1]);
-            // Project the aim ray onto the target's capsule axis [bottom, top] so
-            // cylindrical/narrow beams (e.g. Moira Biotic Grasp) match head/torso/legs
-            // instead of missing when the eye-height offset exceeds the radius at midpoint.
+            // An upright capsule's axis has fixed XZ. Minimize horizontal
+            // separation first, then clamp the ray height to the axis. Adding
+            // the midpoint height to the projection biases pitched shots.
             let seg_y = if check_cone {
                 let dx = target.feet[0] - origin[0];
                 let dz = target.feet[2] - origin[2];
                 let planar_proj = dx * forward[0] + dz * forward[2];
-                let denom = (1.0 - forward[1] * forward[1]).max(1e-6);
-                let mid_y_rel = centre_y - origin[1];
-                let t_best = (planar_proj + forward[1] * mid_y_rel) / denom;
+                let planar_sq = forward[0] * forward[0] + forward[2] * forward[2];
+                let t_best = if planar_sq > f64::EPSILON {
+                    (planar_proj / planar_sq).clamp(0.0, radius)
+                } else {
+                    // Parallel axes have constant lateral separation.
+                    radius
+                };
                 (origin[1] + forward[1] * t_best).clamp(bottom[1], top[1])
             } else {
                 centre_y
@@ -534,6 +585,19 @@ impl RoomSpatialFrame {
         Some(self.actor_sample(body)?.1.controller.unwrap_or(0))
     }
 
+    /// A seated actor has a current controller even when it has no authored
+    /// pet owner. A corpse retains attribution, never a live possession.
+    pub(crate) fn current_possessor(&self, body: u32) -> Option<u32> {
+        if !crate::script_expr::valid_entity(body) {
+            return Some(0);
+        }
+        // A wire can be reused by a newer player generation. Its current
+        // actor takes precedence over the history of the retired generation.
+        self.actor_controller(body).or_else(|| {
+            (self.is_retired(body) || self.dead_bodies.contains_key(&body)).then_some(0)
+        })
+    }
+
     /// The controller of a living body, or the one a dead body had. A shot can outlive its shooter,
     /// and the victim's script still asks who fired it.
     pub(crate) fn last_controller(&self, body: u32) -> Option<u32> {
@@ -568,6 +632,9 @@ impl RoomSpatialFrame {
         if entity == 0 {
             return Some(0);
         }
+        if !crate::script_expr::valid_entity(entity) {
+            return None;
+        }
         if self.player_wires.contains_key(&entity)
             || self
                 .script_targets
@@ -581,8 +648,20 @@ impl RoomSpatialFrame {
     }
 
     pub(crate) fn controller_body(&self, controller: u32) -> Option<u32> {
-        let &body = self.player_wires.get(&controller)?;
-        (self.actor_controller(body) == Some(controller)).then_some(body)
+        if !crate::script_expr::valid_entity(controller) {
+            return None;
+        }
+        if let Some(&body) = self.player_wires.get(&controller) {
+            return (self.actor_controller(body) == Some(controller)).then_some(body);
+        }
+        // The player index deliberately excludes seated bots. Resolve their
+        // live body in this frame, without treating pet ownership as control.
+        let mut matches = self
+            .candidates
+            .iter()
+            .filter(|candidate| self.actor_controller(candidate.entity) == Some(controller));
+        let body = matches.next()?.entity;
+        matches.next().is_none().then_some(body)
     }
 
     pub(crate) fn actor_filter_flags(&self, entity: u32) -> Option<u64> {

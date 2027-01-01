@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "case_id": "room-thread-reaping.synthetic-policy.v1",
+  "target_build": 104319,
+  "source": {
+    "revision": "00224f664dfe7fce1941455f23e10c1dcd8336c6",
+    "paths": ["rust/src/game_service/router.rs", "rust/src/game_service/room_thread.rs"],
+    "basis": "Synthetic command counts across duplicate and stale exits, match ID reuse, a panic during teardown, explicit shutdown and handle destruction. An unguarded command unwinds a real worker before its normal exit path."
+  },
+  "evidence": "synthetic-recovery-policy",
+  "client_acceptance": "pending",
+  "input": {
+    "repeat": 2
+  },
+  "expected": {
+    "worker_failure": "panic",
+    "reported_exit": 0,
+    "reported_exit_panicked": 0,
+    "reported_exit_during_shutdown": 0,
+    "stale_exit_after_reuse": 1,
+    "explicit_shutdown": 1,
+    "implicit_drop": 1
+  }
+}

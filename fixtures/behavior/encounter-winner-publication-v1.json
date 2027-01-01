@@ -1,0 +1,26 @@
+{
+  "source": "Authored outcome and typed winner binding in the mode stream.",
+  "schema_version": 1,
+  "case_id": "encounter-winner-publication-v1",
+  "target_build": 104319,
+  "evidence": "synthetic-rust",
+  "input": {
+    "winner_before_outcome": [true, false],
+    "extra_frames": 4,
+    "invalid_bindings": [-1, 2, 3, 4, 255, 256, 2147483648, true, 0.0, 0.5, 1.0],
+    "corrected_team": 1,
+    "outcome_loss_count": 2
+  },
+  "expected": {
+    "winner": 0,
+    "pending_without_both_bindings": false,
+    "reserve_mode_stamp_without_winner": false,
+    "encode_action_without_winner": false,
+    "deliver_outcome_with_native_component": true,
+    "reserve_mode_stamp_on_encoding_error": false,
+    "publication_count_per_encounter": 1,
+    "invalid_binding_diagnostics": 1,
+    "stable_late_result": true
+  },
+  "client_acceptance": "pending"
+}

@@ -327,12 +327,11 @@ impl RoomScriptRequest {
             | ScriptEffect::SetEntityVariable { .. } => target.messages,
             ScriptEffect::Play { .. }
             | ScriptEffect::AttachAuraStatus { .. }
-            | ScriptEffect::DetachAuraStatus { .. } => {
-                target.messages && target.candidate_index.is_some()
-            }
+            | ScriptEffect::DetachAuraStatus { .. } => target.accepts_status_script(),
             ScriptEffect::Cue(..) => target.cue_listener,
             ScriptEffect::SpawnPet { .. }
             | ScriptEffect::DespawnPet { .. }
+            | ScriptEffect::RetireProjectile(_)
             | ScriptEffect::AssignTeam { .. }
             | ScriptEffect::StartDuplicate { .. }
             | ScriptEffect::HackHealthPack { .. }
@@ -349,9 +348,19 @@ impl RoomScriptRequest {
     }
 }
 
+#[derive(Clone, Copy)]
+enum HealthSource {
+    Placement(u32),
+    Actor(SampledBody),
+}
+
 #[derive(Clone)]
 enum ScriptEffect {
-    Health(HealthEffect, crate::script_init::HitTags, Option<u32>),
+    Health(
+        HealthEffect,
+        crate::script_init::HitTags,
+        Option<HealthSource>,
+    ),
     Contact {
         source_frame: u32,
         instigator: Option<u32>,
@@ -389,6 +398,7 @@ enum ScriptEffect {
     DespawnPet {
         pet_id: u32,
     },
+    RetireProjectile(SampledBody),
     AssignTeam {
         entity: u32,
         team: i8,
@@ -503,8 +513,27 @@ impl RoomScriptRequests {
             wire,
             delta,
             crate::script_init::HitTags::EMPTY,
-            scene_source,
+            scene_source.map(HealthSource::Placement),
         )
+    }
+
+    pub(crate) fn queue_recipient_heal(
+        &mut self,
+        frame: &RoomSpatialFrame,
+        wire: u32,
+        delta: f64,
+        tags: crate::script_init::HitTags,
+        source: u32,
+    ) -> bool {
+        let Some((_, body)) = frame.actor_sample(source) else {
+            return false;
+        };
+        let actor = SampledBody {
+            wire: source,
+            entity: body.entity,
+        };
+        delta > 0.0
+            && self.queue_health_effect(frame, wire, delta, tags, Some(HealthSource::Actor(actor)))
     }
 
     fn queue_health_effect(
@@ -513,16 +542,12 @@ impl RoomScriptRequests {
         wire: u32,
         delta: f64,
         tags: crate::script_init::HitTags,
-        scene_source: Option<u32>,
+        source: Option<HealthSource>,
     ) -> bool {
         let Some(effect) = HealthEffect::from_delta(delta) else {
             return false;
         };
-        self.queue(
-            frame,
-            wire,
-            ScriptEffect::Health(effect, tags, scene_source),
-        )
+        self.queue(frame, wire, ScriptEffect::Health(effect, tags, source))
     }
 
     pub fn queue_attach_aura_status(
@@ -1003,10 +1028,7 @@ impl RoomScriptRequests {
         local_offset: Option<Vec3>,
         native_pose: Option<crate::world::Movement>,
     ) -> bool {
-        if definition == 0
-            || !position.iter().all(|c| c.is_finite())
-            || self.work_len() >= MAX_BODY_SCRIPT_REQUESTS
-        {
+        if !super::deployables::valid_entity_create(definition, position) {
             return false;
         }
         let effect = ScriptEffect::SpawnPet {
@@ -1021,10 +1043,15 @@ impl RoomScriptRequests {
             local_offset,
             native_pose,
         };
-        if let Some(frame) = frame {
-            if frame.script_targets.contains_key(&owner) {
-                return self.queue(frame, owner, effect);
-            }
+        if let Some(frame) = frame.filter(|f| f.script_targets.contains_key(&owner)) {
+            return self.queue(frame, owner, effect);
+        }
+        self.queue_unsampled_pet(owner, effect)
+    }
+
+    fn queue_unsampled_pet(&mut self, owner: u32, effect: ScriptEffect) -> bool {
+        if self.work_len() >= MAX_BODY_SCRIPT_REQUESTS {
+            return false;
         }
         self.0.push(RoomScriptRequest {
             wire: owner,
@@ -1077,6 +1104,52 @@ impl RoomScriptRequests {
 
     pub fn queue_despawn_pet(&mut self, frame: &RoomSpatialFrame, owner: u32, pet_id: u32) -> bool {
         self.queue(frame, owner, ScriptEffect::DespawnPet { pet_id })
+    }
+
+    /// Only the owner host can admit a previous volley output. A completed
+    /// flight may have retired before the next cast reads its stored handle.
+    pub(crate) fn queue_bound_retirement(
+        &mut self,
+        frame: Option<&RoomSpatialFrame>,
+        owner: u32,
+        wire: u32,
+    ) -> bool {
+        let Some(frame) = frame.filter(|f| f.has_script_target(owner)) else {
+            return false;
+        };
+        let Some(target) = frame.script_targets.get(&wire) else {
+            return frame.is_retired(wire);
+        };
+        if target.creator_body != Some(owner) {
+            return false;
+        }
+        self.queue(
+            frame,
+            owner,
+            ScriptEffect::RetireProjectile(SampledBody {
+                wire,
+                entity: target.entity,
+            }),
+        )
+    }
+
+    pub(crate) fn queue_owner_pet_retirement(
+        &mut self,
+        frame: Option<&RoomSpatialFrame>,
+        owner: u32,
+        pet_id: u32,
+    ) -> bool {
+        if let Some(frame) = frame.filter(|f| f.script_targets.contains_key(&owner)) {
+            return self.queue_despawn_pet(frame, owner, pet_id);
+        }
+        // Creation and state exit can both precede the first spatial sample.
+        // Keep their order, including any played child, on the same source.
+        let pending = self.0.iter().any(|request| {
+            request.wire == owner
+                && request.entity == Entity::PLACEHOLDER
+                && matches!(request.effect, ScriptEffect::SpawnPet { pet_id: id, .. } if id == pet_id)
+        });
+        pending && self.queue_unsampled_pet(owner, ScriptEffect::DespawnPet { pet_id })
     }
 
     pub fn queue_assign_team(
@@ -1384,5 +1457,7 @@ impl super::RoomSimulation {
 }
 
 mod apply;
+mod auras;
+pub(crate) use auras::AuraRecipients;
 #[cfg(test)]
 pub(super) mod tests;

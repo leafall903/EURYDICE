@@ -1,5 +1,8 @@
 //! Scoped publication and reception of the authored mode phase HUD.
 
+#[cfg(test)]
+mod tests;
+
 use std::{collections::BTreeSet, io, sync::Arc};
 
 use super::{Inputs, MODE_ROOT_INSTANCE, active_stack, synced_stack_binding};
@@ -34,6 +37,10 @@ const PROVIDERS: [(u64, Option<u64>); 6] = [
 ];
 const CLOCK: u32 = 0x0517;
 const WINNER: u32 = 0x1d65;
+const WINNER_INPUT: Variable = Variable {
+    scope: Scope::Instance,
+    id: WINNER,
+};
 pub(in crate::pvp_mode) const ROUND_END_SCALE: Variable = Variable {
     scope: Scope::Instance,
     id: 0x22fc,
@@ -62,15 +69,50 @@ pub(super) struct PhaseHud {
     phase_stack: u16,
     pub(super) slow_state: u16,
     pub(super) slow_wait: u16,
-    active: Option<usize>,
 }
 
 #[derive(Clone, Copy, Default)]
 struct PhasePublisher {
     entry: u16,
-    provider: u16,
+    hud: PublicationBinding,
     scoreboard_permission: Option<u16>,
-    body: Option<(u64, u16)>,
+    body: Option<PublicationBinding>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct PublicationBinding {
+    topic: u64,
+    state: u16,
+    node: u16,
+}
+
+impl PublicationBinding {
+    fn bind(node: &Node) -> Option<Self> {
+        Some(Self {
+            topic: node.literal_game_message_id()?,
+            state: node.state?,
+            node: node.pos,
+        })
+    }
+
+    fn matches(self, mode: &Component, row: &RoomPublication) -> bool {
+        let Some(snapshot) = mode.snapshot() else {
+            return false;
+        };
+        let Some(root) = snapshot.instances.get(&MODE_ROOT_INSTANCE) else {
+            return false;
+        };
+        row.message.id == self.topic
+            && row.source.entity == snapshot.entity
+            && row.source.instance == MODE_ROOT_INSTANCE
+            && row.source.graph == root.graph
+            && row.source.node == Some(self.node)
+            && root.states.get(&self.state).is_some_and(|state| {
+                state.active
+                    && state.kind == StateKind::PersistentSend(self.topic)
+                    && state.start_ms == row.started_ms
+            })
+    }
 }
 
 pub(super) struct PhasePublications {
@@ -211,7 +253,6 @@ impl PhaseHud {
                 phase_stack: phase_state,
                 slow_state: slow.state.ok_or_else(missing)?,
                 slow_wait: slow_wait.state.ok_or_else(missing)?,
-                active: None,
             },
             // Other paths on the child are still hosted by the room and client. Build
             // only these subscriptions and keep the attachment in the wire view.
@@ -219,8 +260,74 @@ impl PhaseHud {
         ))
     }
 
+    // The active sender is a VM fact. In particular, live play and intermission
+    // use the same HUD topic but have different providers and body publications.
+    fn live_phase(&self, mode: &Component) -> io::Result<Option<usize>> {
+        let root = mode
+            .snapshot()
+            .and_then(|vm| vm.instances.get(&MODE_ROOT_INSTANCE))
+            .ok_or_else(|| io::Error::other("missing Control mode root"))?;
+        let active = |raw| root.states.get(&raw).is_some_and(|state| state.active);
+        let mut providers = self
+            .publishers
+            .iter()
+            .enumerate()
+            .filter(|(_, binding)| active(binding.hud.state));
+        let Some((index, binding)) = providers.next() else {
+            // The score stacks can already own the phase stack at bootstrap.
+            return Ok(None);
+        };
+        let agrees = |variable| {
+            mode.resolved_variable(MODE_ROOT_INSTANCE, variable)
+                .is_some_and(|value| phase_matches(index, &value))
+        };
+        if providers.next().is_some()
+            || !active(binding.entry)
+            || root.states.get(&binding.hud.state).map(|state| state.kind)
+                != Some(StateKind::PersistentSend(binding.hud.topic))
+            || !active(self.phase_stack)
+            || !agrees(MODE_PHASE_INPUT)
+            || !agrees(MODE_PHASE)
+        {
+            return Err(io::Error::other(
+                "Control phase stack and live publishers disagree",
+            ));
+        }
+        Ok(Some(index))
+    }
+
+    pub(super) fn projection_is_current(
+        &self,
+        mode: &Component,
+        view: &PhaseHudView,
+        body: Option<&RoomPublication>,
+    ) -> io::Result<bool> {
+        let index = self
+            .live_phase(mode)?
+            .ok_or_else(|| io::Error::other("missing active Control phase publisher"))?;
+        let binding = self.publishers[index];
+        if !matches_body(mode, binding.body, body) {
+            return Err(io::Error::other("stale Control body phase publication"));
+        }
+        let winner = (binding.hud.topic == COMPLETE)
+            .then(|| Self::winner(mode))
+            .transpose()?;
+        Ok(view.provider == binding.hud.state
+            && view.body_publication == binding.body.map(|row| row.state)
+            && winner.as_ref() == view.receiver_inputs.get(&WINNER)
+            && phase_matches(index, &view.mode_phase)
+            && phase_matches(index, &view.mode_phase_input))
+    }
+
+    fn winner(mode: &Component) -> io::Result<Value> {
+        let sender = mode.resolved_variable(MODE_ROOT_INSTANCE, WINNER_INPUT);
+        mode.resolved_variable(RECEIVER, WINNER_INPUT)
+            .filter(|value| matches!(value, Value::Integer(_)) && Some(value) == sender.as_ref())
+            .ok_or_else(|| io::Error::other("Control phase winner and receiver disagree"))
+    }
+
     pub(super) fn sample(
-        &mut self,
+        &self,
         mode: &mut Component,
         mut host: RoomScriptWorld<'_>,
         input: Inputs,
@@ -235,9 +342,10 @@ impl PhaseHud {
             MatchPhase::Complete if input.winner.is_none() => 4,
             MatchPhase::Complete => 5,
         };
-        let body_binding = self.publishers[index].body;
-        if let Some((topic, _)) = body_binding {
-            host = host.with_synchronized_publication(topic);
+        let current = self.live_phase(mode)?;
+        let binding = self.publishers[index];
+        if let Some(body) = binding.body {
+            host = host.with_synchronized_publication(body.topic);
         }
         let host = &mut host;
         if input.phase == MatchPhase::Assemble {
@@ -249,7 +357,7 @@ impl PhaseHud {
             .map_or(Value::Null, |team| Value::Integer(i64::from(team)));
         mode.set_instance_variable(MODE_ROOT_INSTANCE, WINNER, winner, host)
             .map_err(io::Error::other)?;
-        if self.active != Some(index) {
+        if current != Some(index) {
             mode.set_instance_variable(
                 MODE_ROOT_INSTANCE,
                 MODE_PHASE_INPUT.id,
@@ -257,7 +365,7 @@ impl PhaseHud {
                 host,
             )
             .map_err(io::Error::other)?;
-            if let Some(old) = self.active {
+            if let Some(old) = current {
                 mode.set_host_state_active(
                     MODE_ROOT_INSTANCE,
                     self.publishers[old].entry,
@@ -278,7 +386,6 @@ impl PhaseHud {
             .map_err(io::Error::other)?;
             // Beginning the scoped parent queues its child starts for this frame.
             mode.run_now(host).map_err(io::Error::other)?;
-            self.active = Some(index);
         }
         let mut publications = phase_publications(mode, host)?;
         let mut body = None;
@@ -289,9 +396,7 @@ impl PhaseHud {
             }
             FLAGS.iter().any(|&(topic, _)| topic == row.message.id)
         });
-        if duplicate_body
-            || body.as_ref().map(|row| row.message.id) != body_binding.map(|(topic, _)| topic)
-        {
+        if duplicate_body || !matches_body(mode, binding.body, body.as_ref()) {
             return Err(io::Error::other(
                 "unexpected Control body phase publication",
             ));
@@ -303,6 +408,9 @@ impl PhaseHud {
                 publications.len()
             )));
         }
+        if !binding.hud.matches(mode, &publications[0]) {
+            return Err(io::Error::other("unexpected Control HUD phase source"));
+        }
         Ok(PhasePublications {
             hud: publications,
             body,
@@ -312,11 +420,12 @@ impl PhaseHud {
     pub(super) fn view(&self, mode: &Component) -> io::Result<PhaseHudView> {
         let missing = || io::Error::other("Control phase HUD receiver did not start");
         let PhasePublisher {
-            provider,
+            hud,
             scoreboard_permission,
             body,
             ..
-        } = self.publishers[self.active.ok_or_else(missing)?];
+        } = self.publishers[self.live_phase(mode)?.ok_or_else(missing)?];
+        let provider = hud.state;
         let snapshot = mode.snapshot().ok_or_else(missing)?;
         let source = snapshot
             .instances
@@ -349,7 +458,7 @@ impl PhaseHud {
                     ) if row.active => Some((topic, state)),
                     _ => None,
                 });
-        if !active_body.eq(body) {
+        if topic != hud.topic || !active_body.eq(body.map(|row| (row.topic, row.state))) {
             return Err(io::Error::other("unexpected Control body phase state"));
         }
         let index = FLAGS
@@ -379,16 +488,7 @@ impl PhaseHud {
             })
             .collect();
         let receiver_inputs = if topic == COMPLETE {
-            let winner = mode
-                .resolved_variable(
-                    RECEIVER,
-                    Variable {
-                        scope: Scope::Instance,
-                        id: WINNER,
-                    },
-                )
-                .filter(|value| matches!(value, Value::Integer(_)))
-                .ok_or_else(missing)?;
+            let winner = Self::winner(mode)?;
             Variables::from([(WINNER, winner)])
         } else {
             Variables::new()
@@ -402,7 +502,7 @@ impl PhaseHud {
             attachment: self.attachment,
             provider,
             scoreboard_permission,
-            body_publication: body.map(|(_, state)| state),
+            body_publication: body.map(|row| row.state),
             slow_state: self.slow_state,
             slowing: source.states.get(&self.slow_state).is_some_and(|row| {
                 row.active && matches!(row.kind, StateKind::CinematicTimeScale { .. })
@@ -416,6 +516,26 @@ impl PhaseHud {
             flags,
             receiver_inputs,
         })
+    }
+}
+
+fn phase_matches(index: usize, value: &Value) -> bool {
+    match value {
+        Value::Integer(value) => *value == index as i64,
+        Value::Float(value) => *value == index as f64,
+        _ => false,
+    }
+}
+
+fn matches_body(
+    mode: &Component,
+    binding: Option<PublicationBinding>,
+    row: Option<&RoomPublication>,
+) -> bool {
+    match (binding, row) {
+        (None, None) => true,
+        (Some(binding), Some(row)) => binding.matches(mode, row),
+        _ => false,
     }
 }
 
@@ -457,14 +577,14 @@ fn bind_publisher(
             scope.insert(parent.pos);
         }
         scope.insert(node.pos);
-        Some((topic, node.state?))
+        Some(PublicationBinding::bind(node)?)
     } else {
         None
     };
     scope.insert(publisher.pos);
     Some(PhasePublisher {
         entry: entry.state?,
-        provider: publisher.state?,
+        hud: PublicationBinding::bind(publisher)?,
         scoreboard_permission,
         body,
     })
