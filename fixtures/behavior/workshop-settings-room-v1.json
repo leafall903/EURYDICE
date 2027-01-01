@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "description": "Synthetic contract for bilingual settings package import, empty-vs-omitted distinction, atomic rollback on validation failure, and control cleanup on restart.",
+  "map": {
+    "guid": "0800000000000C48",
+    "overrides": [
+      { "id": 9518, "value_type": 2, "raw": 1073741824 }
+    ]
+  },
+  "mode": {
+    "guid": "0230000000000010",
+    "preset": "0000000000000000",
+    "overrides": [
+      { "id": 9672, "value_type": 3, "raw": 9673 }
+    ]
+  },
+  "slots": {
+    "team_sizes": [6, 6],
+    "free_for_all": false,
+    "spectators": 2
+  },
+  "script": [
+    "settings {",
+    "  main {",
+    "    Mode Name: \"Synthetic Mode\"",
+    "    Description: \"Synthetic Desc\"",
+    "  }",
+    "}",
+    "rule(\"Init\") {",
+    "  event { Ongoing - Global; }",
+    "  actions {",
+    "    Global.Phase = 42;",
+    "  }",
+    "}",
+    "rule(\"Controls\") {",
+    "  event { Ongoing - Each Player; }",
+    "  actions {",
+    "    Set Gravity(Event Player, 50);",
+    "    Start Holding Button(Event Player, Button(Primary Fire));",
+    "  }",
+    "}"
+  ],
+  "expected_mode_name": "Synthetic Mode",
+  "expected_description": "Synthetic Desc",
+  "expected_global_phase": 42,
+  "expected_start_mode": 9673,
+  "empty_code": "EMPTY1",
+  "invalid_override_raw": 9999,
+  "unknown_action_script": "rule(\"Bad\") { event { Ongoing - Global; } actions { UnknownRoomSettingAction(); } }"
+}
