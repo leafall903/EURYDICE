@@ -1,6 +1,6 @@
 # Credits & Contributors
 
-Eurydice is derived from [ORPHEUS](https://github.com/leafall903/ORPHEUS) (MIT), is distributed under the [OpenWatch Snapshot License 1.0](LICENSE) (`LicenseRef-OpenWatch-Snapshot-1.0`), and builds on community Overwatch 1.74 research, preservation tooling, and open-source Rust/Python libraries. Preserved upstream MIT and OpenWatch notices remain intact in [NOTICE](NOTICE).
+EURYDICE is derived from [ORPHEUS](https://github.com/leafall903/ORPHEUS) (MIT), is distributed under the [OpenWatch Snapshot License 1.0](LICENSE) (`LicenseRef-OpenWatch-Snapshot-1.0`), and builds on community Overwatch 1.74 research, preservation tooling, and open-source Rust/Python libraries. Preserved upstream MIT and OpenWatch notices remain intact in [NOTICE](NOTICE).
 
 ## Contributors
 

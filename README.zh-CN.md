@@ -1,13 +1,13 @@
-# Eurydice
+# EURYDICE
 
-[![Build](https://github.com/leafall903/Eurydice/actions/workflows/public-checks.yml/badge.svg?branch=main)](https://github.com/leafall903/Eurydice/actions/workflows/public-checks.yml?query=branch%3Amain)
-[![Release](https://img.shields.io/github/v/release/leafall903/Eurydice)](https://github.com/leafall903/Eurydice/releases)
+[![Build](https://github.com/leafall903/EURYDICE/actions/workflows/public-checks.yml/badge.svg?branch=main)](https://github.com/leafall903/EURYDICE/actions/workflows/public-checks.yml?query=branch%3Amain)
+[![Release](https://img.shields.io/github/v/release/leafall903/EURYDICE)](https://github.com/leafall903/EURYDICE/releases)
 [![License: OpenWatch Snapshot 1.0](https://img.shields.io/badge/License-OpenWatch_Snapshot_1.0-orange.svg)](LICENSE)
 [![Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/tqukqjAk7)
 
-[English](README.md) · [Releases](https://github.com/leafall903/Eurydice/releases) · [架构文档](docs/NATIVE_SERVER_ARCHITECTURE.md) · [Lua Mod 文档](docs/LUA_MOD_API.md) · [进度状态](docs/STATE.md) · [路线图](docs/ROADMAP.md)
+[English](README.md) · [Releases](https://github.com/leafall903/EURYDICE/releases) · [架构文档](docs/NATIVE_SERVER_ARCHITECTURE.md) · [Lua Mod 文档](docs/LUA_MOD_API.md) · [进度状态](docs/STATE.md) · [路线图](docs/ROADMAP.md)
 
-> **Eurydice** 是从 [ORPHEUS](https://github.com/leafall903/ORPHEUS) 衍生出的独立仓库，采用 **OpenWatch Snapshot License — Version 1.0**（`LicenseRef-OpenWatch-Snapshot-1.0`），用于将 OpenWatch 的 `1.74.0.0.104319` 实现移植到 Rust。上游 ORPHEUS 继续保持 MIT 协议独立演进。
+> **EURYDICE** 是从 [ORPHEUS](https://github.com/leafall903/ORPHEUS) 衍生出的独立仓库，采用 **OpenWatch Snapshot License — Version 1.0**（`LicenseRef-OpenWatch-Snapshot-1.0`），用于将 OpenWatch 的 `1.74.0.0.104319` 实现移植到 Rust。上游 ORPHEUS 继续保持 MIT 协议独立演进。
 
 《守望先锋 1》（`1.74.0.0.104319`）开源服务端，使用 Rust 编写。包含本地战网登录、大厅与 62.5 Hz 对局服（支持训练靶场、怪鼠复仇与自定义房间），首次启动直接从本地 1.74 客户端提取所需数据，支持创意工坊脚本（`.ow`）、Lua 5.4 Mod 与网页 3D 调试视图。
 
@@ -27,7 +27,7 @@
 
 ![在 104319 客户端中运行的 VAXTA 瞄准训练模式](docs/assets/workshop-vaxta.jpg)
 
-Eurydice 可在自定义游戏中运行《守望先锋》创意工坊脚本（`.ow`）。试玩自带的瞄准训练模式：
+EURYDICE 可在自定义游戏中运行《守望先锋》创意工坊脚本（`.ow`）。试玩自带的瞄准训练模式：
 
 1. 打开「开始游戏」>「游戏浏览器」>「创建」>「设置」
 2. 点击「导入代码」，输入 `VAXTA` 并按回车
@@ -44,8 +44,8 @@ Eurydice 可在自定义游戏中运行《守望先锋》创意工坊脚本（`.
 需要 Rust `1.85+` 与 x64 MSVC Build Tools，在仓库根目录执行：
 
 ```powershell
-git clone https://github.com/leafall903/Eurydice.git
-cd Eurydice
+git clone https://github.com/leafall903/EURYDICE.git
+cd EURYDICE
 
 cargo run --profile playtest --features "inspector,lua-mods" --bin orpheus -- play --windowed --debug-port 3726 --debug-control
 ```

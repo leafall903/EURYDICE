@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a reproducible Eurydice problem.
+description: Report a reproducible EURYDICE problem.
 labels: [bug]
 body:
   - type: markdown
@@ -11,7 +11,7 @@ body:
   - type: input
     id: revision
     attributes:
-      label: Eurydice commit
+      label: EURYDICE commit
       description: Run `git rev-parse --short HEAD` in your checkout or copy the commit from GitHub.
       placeholder: abc1234
     validations:

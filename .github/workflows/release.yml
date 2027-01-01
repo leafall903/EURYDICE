@@ -92,13 +92,13 @@ jobs:
             esac
 
             new_ver="${major}.${minor}.${patch}"
-            echo "Auto-tagging Eurydice release: ${max_ver} -> ${new_ver}"
+            echo "Auto-tagging EURYDICE release: ${max_ver} -> ${new_ver}"
           fi
           new_tag="v${new_ver}"
           echo "Tagging ${new_tag} at ${GITHUB_SHA}"
 
           # Tag the merged commit directly (compatible with branch protection on refs/heads/main)
-          git tag -a "${new_tag}" "${GITHUB_SHA}" -m "Eurydice ${new_tag}"
+          git tag -a "${new_tag}" "${GITHUB_SHA}" -m "EURYDICE ${new_tag}"
           git push origin "refs/tags/${new_tag}"
 
           echo "tag=${new_tag}" >> "$GITHUB_OUTPUT"
@@ -161,9 +161,9 @@ jobs:
           $bundle = "eurydice-$tag-windows-x86_64.zip"
           $notesPath = Join-Path $env:RUNNER_TEMP "release-notes.md"
           $lines = @(
-            "## Eurydice $tag",
+            "## EURYDICE $tag",
             "",
-            "Corresponding Source: https://github.com/leafall903/Eurydice (OpenWatch Snapshot License 1.0)",
+            "Corresponding Source: https://github.com/leafall903/EURYDICE (OpenWatch Snapshot License 1.0)",
             "",
             "### Quick Start (Windows x64)",
             "1. Download and extract ``$bundle`` (keep ``eurydice.exe``, ``owwfd_relay.dll``, and ``assets/`` in the same folder).",
@@ -175,9 +175,9 @@ jobs:
             "",
             "---",
             "",
-            "## Eurydice $tag —— 中文快速启动",
+            "## EURYDICE $tag —— 中文快速启动",
             "",
-            "对应源码：https://github.com/leafall903/Eurydice（OpenWatch Snapshot License 1.0）",
+            "对应源码：https://github.com/leafall903/EURYDICE（OpenWatch Snapshot License 1.0）",
             "",
             "1. 下载并解压 ``$bundle``（确保 ``eurydice.exe``、``owwfd_relay.dll`` 与 ``assets/`` 在同一文件夹）。",
             "2. 在解压目录打开 PowerShell 运行（首次请用 ``--game`` 指定本地 Overwatch 1.74.0.0.104319 目录）：",
@@ -238,7 +238,7 @@ jobs:
           } else {
             gh release create "$tag" "$env:ZIP_PATH" "$env:SHA_PATH" `
               --target "$env:RELEASE_COMMIT" `
-              --title "Eurydice $tag" `
+              --title "EURYDICE $tag" `
               --notes-file "$notesPath" `
               --generate-notes
           }

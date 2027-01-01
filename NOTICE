@@ -1,4 +1,4 @@
-Eurydice
+EURYDICE
 ORPHEUS-derived Overwatch 1.74 Rust server
 
 This project is distributed under the OpenWatch Snapshot License — Version 1.0
@@ -7,23 +7,23 @@ LICENSES/LicenseRef-OpenWatch-Snapshot-1.0.txt for complete terms, including
 mandatory Corresponding Source for public servers (Section 2) and the
 prohibition on monetization and paywalls (Section 3).
 
-Copyright (C) 2026 leafall903 and Eurydice contributors
+Copyright (C) 2026 leafall903 and EURYDICE contributors
 Copyright (C) 2026 OpenWatch Team and contributors (for OpenWatch-derived work
 and the OpenWatch Snapshot License 1.0)
 
 NON-AFFILIATION AND TRADEMARK NOTICE:
-Eurydice is an independent community project derived from ORPHEUS. It is NOT
+EURYDICE is an independent community project derived from ORPHEUS. It is NOT
 affiliated with, endorsed by, sponsored by, or connected to Blizzard
 Entertainment, Inc. or the OpenWatch Team. "Overwatch", "Battle.net", and
 "Blizzard" are trademarks or registered trademarks of Blizzard Entertainment,
-Inc. Eurydice distributes no proprietary Blizzard game files, assets, audio,
+Inc. EURYDICE distributes no proprietary Blizzard game files, assets, audio,
 or keys; users must supply their own lawful local client installation.
 
 ------------------------------------------------------------------------
 Preserved Upstream MIT Notices (ORPHEUS & Upstreams)
 ------------------------------------------------------------------------
 
-Portions of Eurydice originate from ORPHEUS
+Portions of EURYDICE originate from ORPHEUS
 (https://github.com/leafall903/ORPHEUS) and its MIT-licensed upstreams (see
 CREDITS.md for detailed attributions, including Boi-027 & Arlecchino's 1.74
 lobby research, overtools/OWLib & TACTLib, and imunproductive/lucy):

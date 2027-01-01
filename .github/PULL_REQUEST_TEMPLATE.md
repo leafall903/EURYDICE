@@ -23,8 +23,8 @@
 - [ ] Zero new `#[allow(dead_code)]`, `SmokeOnly`, `let _ =` error swallowing, or loosened assertion thresholds.
 - [ ] Added or fixed ability/physics tests genuinely execute the target mechanism and production code, and clearly distinguish cloud CI results from local L3 live-client results.
 - [ ] I reviewed the diff and kept it scoped to this change.
-- [ ] For behavior changes, I included a [shared contract](https://github.com/leafall903/Eurydice/blob/main/docs/BEHAVIOR_CONTRACTS.md) or documented the reproduction, evidence gap and follow-up, with client acceptance status.
-- [ ] For Rust server changes, I followed the [architecture rules](https://github.com/leafall903/Eurydice/blob/main/docs/NATIVE_SERVER_ARCHITECTURE.md#rust-contribution-rules) and documented any behavior changes with reference evidence.
+- [ ] For behavior changes, I included a [shared contract](https://github.com/leafall903/EURYDICE/blob/main/docs/BEHAVIOR_CONTRACTS.md) or documented the reproduction, evidence gap and follow-up, with client acceptance status.
+- [ ] For Rust server changes, I followed the [architecture rules](https://github.com/leafall903/EURYDICE/blob/main/docs/NATIVE_SERVER_ARCHITECTURE.md#rust-contribution-rules) and documented any behavior changes with reference evidence.
 - [ ] I updated `CHANGELOG.md` and the relevant verification record when applicable.
 - [ ] I removed credentials, keys, account identifiers, IP addresses, and personal paths from any shared evidence. Game files, runtime data, and complete captures stay in local storage.
-- [ ] By submitting or merging this pull request, I agree to the [Contributor License Agreement (CLA)](https://github.com/leafall903/Eurydice/blob/main/CLA.md), confirm my contribution is original or properly attributed, and confirm it contains no proprietary game files.
+- [ ] By submitting or merging this pull request, I agree to the [Contributor License Agreement (CLA)](https://github.com/leafall903/EURYDICE/blob/main/CLA.md), confirm my contribution is original or properly attributed, and confirm it contains no proprietary game files.

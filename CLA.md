@@ -1,11 +1,11 @@
-# Eurydice Contributor License Agreement (CLA) — Version 1.0
+# EURYDICE Contributor License Agreement (CLA) — Version 1.0
 
 This Contributor License Agreement ("Agreement") governs contributions submitted
-by you ("Contributor" or "You") to the **Eurydice** repository stewarded by
-`leafall903` and designated Eurydice maintainers ("Maintainers").
+by you ("Contributor" or "You") to the **EURYDICE** repository stewarded by
+`leafall903` and designated EURYDICE maintainers ("Maintainers").
 
 **By submitting a pull request, commit, patch, or other Contribution to
-Eurydice — or having it merged into this repository — You accept and agree to
+EURYDICE — or having it merged into this repository — You accept and agree to
 the terms of this Agreement.**
 
 ## 1. Definitions
@@ -13,16 +13,16 @@ the terms of this Agreement.**
 - **"Contribution"** means any original work of authorship (including source
   code, build scripts, schemas, documentation, bug fixes, tests, fixtures, and
   modifications to existing works) that You intentionally submit for inclusion
-  in, or that You have merged into, the Eurydice repository.
+  in, or that You have merged into, the EURYDICE repository.
 - **"Maintainers"** means `leafall903` and any designated project stewards
-  managing the Eurydice repository.
+  managing the EURYDICE repository.
 
 ## 2. Grant of Copyright and Relicensing Rights
 
 Subject to the terms of this Agreement, You hereby grant to the **Maintainers**
 a perpetual, worldwide, non-exclusive, no-charge, royalty-free copyright license
 to reproduce, prepare derivative works of, publicly display, publicly perform,
-sublicense, distribute, and **relicense** Your Contributions in Eurydice under:
+sublicense, distribute, and **relicense** Your Contributions in EURYDICE under:
 
 1. the **OpenWatch Snapshot License, Version 1.0**
    (`LicenseRef-OpenWatch-Snapshot-1.0`, see [LICENSE](LICENSE) and
@@ -40,19 +40,19 @@ separate upstream project recorded in [NOTICE](NOTICE).
 ## 3. Grant of Patent License
 
 Subject to the terms of this Agreement, You hereby grant to the **Maintainers**
-and to recipients of Eurydice distributed under Section 2 a perpetual,
+and to recipients of EURYDICE distributed under Section 2 a perpetual,
 worldwide, non-exclusive, no-charge, royalty-free patent license (subject to
 defensive patent retaliation under [LICENSE](LICENSE) Section 5) to make, have
 made, use, distribute, and run Your Contributions, applying strictly to patent
 claims licensable by You that are necessarily infringed by Your Contributions
-alone or in combination with Eurydice.
+alone or in combination with EURYDICE.
 
 ## 4. Attribution and Representations
 
 You represent that:
 
 1. You hold the copyright or are legally entitled to grant the rights above for
-   Your Contributions to Eurydice;
+   Your Contributions to EURYDICE;
 2. Each Contribution is Your original creation, except where explicitly
    identified in commit/PR metadata, [NOTICE](NOTICE), or
    [CREDITS.md](CREDITS.md) as derived from a compatible third-party

@@ -11,7 +11,7 @@ body:
   - type: input
     id: revision
     attributes:
-      label: Eurydice commit
+      label: EURYDICE commit
       description: Run `git rev-parse --short HEAD` in your checkout or copy the commit from GitHub.
     validations:
       required: true
