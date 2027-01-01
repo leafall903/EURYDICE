@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "case_id": "queue-pass-refund-v1",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "Pending live-client verification of priority pass deduction and refund timing.",
+  "source": "Synthetic queue pass scenarios covering pool isolation, one-time debit, cancel refund, lookup-failure refund, and party-change refund.",
+  "card": 1001,
+  "party": [41, 42],
+  "initial_quick_play": 2,
+  "initial_competitive": 3,
+  "expected_after_debit_quick_play": 2,
+  "expected_after_debit_competitive": 2
+}

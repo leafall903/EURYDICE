@@ -14,6 +14,17 @@ pub(in crate::server) struct Departure {
     card: Option<u64>,
 }
 
+#[cfg(test)]
+impl Departure {
+    pub(super) fn card_for_test(&self) -> Option<u64> {
+        self.card
+    }
+
+    pub(super) fn refunds_for_test(&self) -> &[u32] {
+        &self.refunds
+    }
+}
+
 pub(super) fn queued_card(social: &SocialHub, pid: [u64; 2]) -> Option<u64> {
     social
         .opening_tickets

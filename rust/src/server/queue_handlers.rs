@@ -1308,4 +1308,107 @@ mod tests {
         );
         assert!(matching_tickets(&mut social, card).is_empty());
     }
+
+    #[test]
+    fn priority_pass_fixture_verifies_debit_refund_and_failure_paths() {
+        #[derive(serde::Deserialize)]
+        struct Fixture {
+            schema_version: u8,
+            card: u64,
+            party: [u32; 2],
+            initial_quick_play: i64,
+            initial_competitive: i64,
+            expected_after_debit_quick_play: i64,
+            expected_after_debit_competitive: i64,
+        }
+        let case: Fixture = serde_json::from_str(include_str!(
+            "../../../fixtures/behavior/queue-pass-refund-v1.json"
+        ))
+        .expect("queue pass refund fixture");
+        assert_eq!(case.schema_version, 1);
+        let [lead, member] = case.party;
+
+        let setup_pass = |social: &mut SocialHub, pid: [u64; 2], role: u8| {
+            let mut profile = orpheus_lobby::accounts::Profile::default();
+            Pool::QuickPlay
+                .change(&mut profile, case.initial_quick_play)
+                .unwrap();
+            Pool::Competitive
+                .change(&mut profile, case.initial_competitive)
+                .unwrap();
+            let state = social
+                .state
+                .parties
+                .get_mut(&pid)
+                .unwrap()
+                .role_states
+                .entry(member)
+                .or_default();
+            state.picked_roles = vec![role];
+            // Unpicked role rejected.
+            assert!(
+                !membership::spend_pass(
+                    state,
+                    &mut profile,
+                    role.wrapping_add(1),
+                    Pool::Competitive
+                )
+                .unwrap()
+            );
+            // First valid spend debits only Competitive pool.
+            assert!(membership::spend_pass(state, &mut profile, role, Pool::Competitive).unwrap());
+            // Double spend on the same ticket rejected.
+            assert!(!membership::spend_pass(state, &mut profile, role, Pool::Competitive).unwrap());
+            assert_eq!(
+                Pool::QuickPlay.count(&profile).unwrap(),
+                case.expected_after_debit_quick_play
+            );
+            assert_eq!(
+                Pool::Competitive.count(&profile).unwrap(),
+                case.expected_after_debit_competitive
+            );
+        };
+
+        // 1. Explicit cancel refunds once and clears role state.
+        let mut social = SocialHub::default();
+        let pid = party(&mut social, &[lead, member]);
+        social.state.parties.get_mut(&pid).unwrap().queue_key = Some(Fields::new());
+        let _ = reserve(&mut social, pid, case.card);
+        setup_pass(&mut social, pid, ROLE_DAMAGE);
+        let dep = membership::cancel(&mut social, pid).expect("cancel departure");
+        assert_eq!(dep.card_for_test(), Some(case.card));
+        assert_eq!(dep.refunds_for_test(), &[member]);
+        assert!(membership::cancel(&mut social, pid).is_none());
+
+        // 2. Failed ticket lookup/publish clears reservation and emits refund.
+        let mut social = SocialHub::default();
+        let pid = party(&mut social, &[lead, member]);
+        social.state.parties.get_mut(&pid).unwrap().queue_key = Some(Fields::new());
+        let id = reserve(&mut social, pid, case.card);
+        setup_pass(&mut social, pid, ROLE_DAMAGE);
+        let (res, dep) = membership::publish(
+            &mut social,
+            case.card,
+            id,
+            Err(io::Error::other("lookup failed")),
+        );
+        assert!(res.is_err());
+        let dep = dep.expect("lookup failure departure");
+        assert_eq!(dep.refunds_for_test(), &[member]);
+        assert!(social.queue_tickets[&case.card].is_empty());
+
+        // 3. Party departure emits refund with original card.
+        let mut social = SocialHub::default();
+        let pid = social.state.ensure_solo_party(lead, true);
+        social.state.ensure_solo_party(member, true);
+        social.state.invite_player(lead, member, 1).unwrap();
+        assert_eq!(social.state.accept_invite(member, lead, 1), Some(pid));
+        social.state.parties.get_mut(&pid).unwrap().queue_key = Some(Fields::new());
+        let _ = reserve(&mut social, pid, case.card);
+        setup_pass(&mut social, pid, ROLE_DAMAGE);
+        let (_, exits) = membership::change(&mut social, [pid], |s| s.leave_party(member));
+        assert_eq!(exits.len(), 1);
+        assert_eq!(exits[0].card_for_test(), Some(case.card));
+        assert_eq!(exits[0].refunds_for_test(), &[member]);
+    }
 }
