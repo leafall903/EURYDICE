@@ -695,6 +695,178 @@ fn scoped_message_counts_only_reachable_receivers_before_dispatch() {
 }
 
 #[test]
+fn sibling_listeners_drop_retired_work_and_preserve_typed_fifo_on_reuse() {
+    #[derive(Deserialize)]
+    struct Case {
+        sender: u32,
+        receiver: u32,
+        topic: String,
+        queued_before_retirement: i64,
+        fifo: [i64; 2],
+        vector: [f64; 3],
+        expected: Expected,
+    }
+    #[derive(Deserialize)]
+    struct Expected {
+        admitted: usize,
+        previous: i64,
+        last: i64,
+        received_frame: u64,
+    }
+
+    let fixture: Json = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/message-generation-v1.json"
+    ))
+    .unwrap();
+    let case: Case = serde_json::from_value(fixture["children"].clone()).unwrap();
+    let topic = asset_guid(&json!(case.topic)).unwrap();
+    let owner = graph(
+        1,
+        vec![node(0, "STUStatescriptState", Some(0), json!({}))],
+        json!([0]),
+        json!([]),
+    );
+    let listener = graph(
+        2,
+        vec![
+            node(
+                0,
+                "STUStatescriptStateGameMessageEntry",
+                Some(0),
+                json!({
+                    "m_gameMessage":{"m_gameMessage":case.topic},
+                    "m_params":[
+                        {"m_B5051BCE":"0x0A40000000000009","m_out_Var":var(29,false)},
+                        {"m_B5051BCE":"0x0A4000000000000A","m_out_Var":var(30,false)}
+                    ],
+                    "m_452862E6":plug(&[(1,"m_inPlug")], &[]),
+                    "m_33DA5163":plug(&[], &[])
+                }),
+            ),
+            node(
+                1,
+                "STUStatescriptActionSetVar",
+                None,
+                json!({
+                    "m_out_Var":var(31,false),"m_value":var(32,false),
+                    "m_outPlug":plug(&[(2,"m_inPlug")], &[])
+                }),
+            ),
+            node(
+                2,
+                "STUStatescriptActionSetVar",
+                None,
+                json!({
+                    "m_out_Var":var(32,false),"m_value":var(29,false)
+                }),
+            ),
+        ],
+        json!([0]),
+        json!([]),
+    );
+    let mut component = Component::start(
+        Arc::new(store(vec![owner, listener])),
+        case.receiver,
+        Variables::new(),
+        vec![Root::listener(1, 1, Some(0))],
+        0,
+        &mut LocalOnlyWorld,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    let parent = StateKey {
+        instance: 1,
+        raw: 0,
+    };
+    // Inject explicit instance IDs to exercise reuse. Only child 2 enters its
+    // listener state. Registration and dispatch use the ordinary VM paths.
+    let mount = |vm: &mut Vm<'_, '_, '_>, id| -> Result<(), InitFault> {
+        assert!(vm.create(
+            id,
+            2,
+            Some((parent.instance, parent.raw)),
+            Variables::from([(32, Value::Integer(0))]),
+            Startup::Passive,
+            types::InstanceScope::Projected
+        )?);
+        if id == 2 {
+            vm.begin(
+                StateKey {
+                    instance: id,
+                    raw: 0,
+                },
+                0,
+            )?;
+        }
+        Ok(())
+    };
+    component
+        .run(&mut LocalOnlyWorld, |vm| {
+            mount(vm, 2)?;
+            mount(vm, 3)?;
+            assert_eq!(vm.scoped_children(parent), [2, 3]);
+            Ok(())
+        })
+        .unwrap();
+    let message = |value| RoomMessage {
+        id: topic,
+        parameters: Variables::from([(9, Value::Integer(value)), (10, Value::Vector(case.vector))]),
+    };
+    assert_eq!(
+        component.queue_placement_message_from(case.sender, message(case.queued_before_retirement)),
+        Ok(case.expected.admitted)
+    );
+    component
+        .run(&mut LocalOnlyWorld, |vm| vm.destroy(2))
+        .unwrap();
+    assert_eq!(
+        component.queue_placement_message_from(case.sender, message(case.queued_before_retirement)),
+        Ok(0)
+    );
+    component
+        .run(&mut LocalOnlyWorld, |vm| mount(vm, 2))
+        .unwrap();
+    component.advance_frame(1, &mut LocalOnlyWorld).unwrap();
+    for child in [2, 3] {
+        assert!(
+            !component.snapshot().unwrap().instances[&child]
+                .variables
+                .contains_key(&29)
+        );
+    }
+    for value in case.fifo {
+        assert_eq!(
+            component.queue_placement_message_from(case.sender, message(value)),
+            Ok(case.expected.admitted)
+        );
+    }
+    component.run_now(&mut LocalOnlyWorld).unwrap();
+    assert!(
+        !component.snapshot().unwrap().instances[&2]
+            .variables
+            .contains_key(&29)
+    );
+    component.advance_frame(2, &mut LocalOnlyWorld).unwrap();
+    let snapshot = component.snapshot().unwrap();
+    assert!(
+        snapshot.diagnostics.is_empty(),
+        "{:?}",
+        snapshot.diagnostics
+    );
+    assert_eq!(component.now_ms() / FRAME_MS, case.expected.received_frame);
+    assert!(!snapshot.instances[&3].variables.contains_key(&29));
+    let vars = &snapshot.instances[&2].variables;
+    assert_eq!(vars[&30], Value::Vector(case.vector));
+    let observed = [&vars[&31], &vars[&32]];
+    let expected = [
+        Value::Integer(case.expected.previous),
+        Value::Integer(case.expected.last),
+    ];
+    assert_ne!(observed, [&expected[1], &expected[0]]);
+    assert_eq!(observed, [&expected[0], &expected[1]]);
+}
+
+#[test]
 fn local_handoff_reaches_only_the_selected_instance_on_another_component() {
     #[derive(Deserialize)]
     struct Transfer {

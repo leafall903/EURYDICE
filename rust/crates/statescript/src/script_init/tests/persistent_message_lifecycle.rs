@@ -522,6 +522,161 @@ fn persistent_sender_defers_unpublished_identity_and_retirement_cancels_receiver
 }
 
 #[test]
+fn persistent_selection_rechecks_both_generations_against_frozen_registrations() {
+    #[derive(serde::Deserialize)]
+    struct Case {
+        sender: u32,
+        receiver: u32,
+        topic: Json,
+        sender_generations: [u64; 2],
+        receiver_generations: [u64; 2],
+        sources: [u32; 2],
+        values: [i64; 2],
+        expected: Json,
+    }
+    let fixture: Json = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/message-generation-v1.json"
+    ))
+    .unwrap();
+    let case: Case = serde_json::from_value(fixture["persistent"].clone()).unwrap();
+    let graphs = lifecycle_graphs(7201, 0, 7301, &case.topic);
+    let mut world = MessageWorld {
+        identities: Some(BTreeMap::from([
+            (case.sender, case.sender_generations[0]),
+            (case.receiver, case.receiver_generations[0]),
+        ])),
+        ..Default::default()
+    };
+    let publish = |world: &mut MessageWorld, index: usize, frame| {
+        let mut root = Root::new(1, 7201);
+        root.variables
+            .insert(27, Value::Entity(case.sources[index]));
+        Component::start(
+            Arc::clone(&graphs),
+            case.sender,
+            Variables::from([
+                (901, Value::Array(vec![Value::Entity(case.receiver)])),
+                (990, Value::Integer(case.values[index])),
+            ]),
+            vec![root],
+            frame,
+            world,
+            MAX_INIT_WORK,
+        )
+        .unwrap()
+    };
+    let mut registrations = Vec::new();
+    let mut record = |world: &MessageWorld| {
+        assert_eq!(world.records.len(), 1);
+        let sent = world.records.values().next().unwrap();
+        assert_eq!(sent.token.site.entity, case.sender);
+        assert_eq!(sent.targets.len(), 1);
+        assert_eq!(sent.targets[0].0, case.receiver);
+        let Value::Integer(value) = &sent.parameters[&0x808] else {
+            panic!("expected integer message parameter");
+        };
+        registrations.push(json!({
+            "sender_generation":sent.token.generation,
+            "receiver_generation":sent.targets[0].1,
+            "source":sent.source,
+            "value":value,
+        }));
+    };
+    let mut received = Vec::new();
+    let mut unsubscribed = Vec::new();
+    let mut sample = |component: &Component, selected: Option<usize>| {
+        let snapshot = component.snapshot().unwrap();
+        assert!(
+            snapshot.diagnostics.is_empty(),
+            "{:?}",
+            snapshot.diagnostics
+        );
+        let instance = &snapshot.instances[&1];
+        assert_eq!(receiving(component), selected.is_some());
+        assert_eq!(instance.states[&1].active, selected.is_some());
+        let frame = component.now_ms() / FRAME_MS;
+        if let Some(i) = selected {
+            assert_eq!(instance.variables[&40], Value::Entity(case.sender));
+            assert_eq!(instance.variables[&41], Value::Entity(case.sources[i]));
+            assert_eq!(instance.variables[&903], Value::Integer(case.values[i]));
+            received.push(frame);
+        } else {
+            assert_eq!(instance.variables[&40], Value::Entity(0));
+            assert_eq!(instance.variables[&41], Value::Entity(0));
+            unsubscribed.push(frame);
+        }
+    };
+
+    let mut target = receiver(Arc::clone(&graphs), 7301, case.receiver, &mut world);
+    let first = publish(&mut world, 0, 0);
+    world.commit();
+    record(&world);
+    target.advance_frame(1, &mut world).unwrap();
+    sample(&target, Some(0));
+
+    // Deliberately leave the committed record visible to the VM across each
+    // wire reuse, so registry cleanup cannot mask a missing generation check.
+    drop(first);
+    world
+        .identities
+        .as_mut()
+        .unwrap()
+        .insert(case.sender, case.sender_generations[1]);
+    target.advance_frame(2, &mut world).unwrap();
+    assert_eq!(world.records.len(), 1);
+    sample(&target, None);
+    let mut second = publish(&mut world, 1, 2);
+    world.commit();
+    record(&world);
+    world
+        .identities
+        .as_mut()
+        .unwrap()
+        .insert(case.receiver, case.receiver_generations[1]);
+    let mut replacement = Component::start(
+        Arc::clone(&graphs),
+        case.receiver,
+        Variables::new(),
+        vec![Root::new(1, 7301)],
+        3,
+        &mut world,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    assert!(!receiving(&replacement));
+    assert!(
+        !replacement.snapshot().unwrap().instances[&1]
+            .variables
+            .contains_key(&903)
+    );
+
+    second.advance_frame(4, &mut world).unwrap();
+    world.commit();
+    record(&world);
+    replacement.advance_frame(4, &mut world).unwrap();
+    sample(&replacement, Some(1));
+    second
+        .queue_frame_message(5, 1, 0x0240_0000_0000_7e11, Variables::new())
+        .unwrap();
+    second.advance_frame(5, &mut world).unwrap();
+    world.commit();
+    assert!(world.records.is_empty());
+    replacement.advance_frame(5, &mut world).unwrap();
+    sample(&replacement, None);
+    assert_eq!(world.ordinary_calls, 0);
+
+    let observed = json!({
+        "registrations":registrations,
+        "received_frames":received,
+        "unsubscribed_frames":unsubscribed
+    });
+    let mut wrong = case.expected.clone();
+    wrong["registrations"][2]["receiver_generation"] = json!(case.receiver_generations[0]);
+    assert_ne!(observed, wrong);
+    assert_eq!(observed, case.expected);
+}
+
+#[test]
 fn persistent_receiver_capability_fallback_preserves_legacy_state_headers() {
     for (mode, filter, subject) in [
         (1, Json::Null, Json::Null),
