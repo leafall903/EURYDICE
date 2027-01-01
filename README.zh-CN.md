@@ -1,11 +1,13 @@
-# ORPHEUS
+# Eurydice
 
-[![Build](https://github.com/leafall903/ORPHEUS/actions/workflows/public-checks.yml/badge.svg?branch=rust)](https://github.com/leafall903/ORPHEUS/actions/workflows/public-checks.yml?query=branch%3Arust)
-[![Release](https://img.shields.io/github/v/release/leafall903/ORPHEUS)](https://github.com/leafall903/ORPHEUS/releases)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Build](https://github.com/leafall903/Eurydice/actions/workflows/public-checks.yml/badge.svg?branch=main)](https://github.com/leafall903/Eurydice/actions/workflows/public-checks.yml?query=branch%3Amain)
+[![Release](https://img.shields.io/github/v/release/leafall903/Eurydice)](https://github.com/leafall903/Eurydice/releases)
+[![License: OpenWatch Snapshot 1.0](https://img.shields.io/badge/License-OpenWatch_Snapshot_1.0-orange.svg)](LICENSE)
 [![Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/tqukqjAk7)
 
-[English](README.md) · [Releases](https://github.com/leafall903/ORPHEUS/releases) · [架构文档](docs/NATIVE_SERVER_ARCHITECTURE.md) · [Lua Mod 文档](docs/LUA_MOD_API.md) · [进度状态](docs/STATE.md) · [路线图](docs/ROADMAP.md)
+[English](README.md) · [Releases](https://github.com/leafall903/Eurydice/releases) · [架构文档](docs/NATIVE_SERVER_ARCHITECTURE.md) · [Lua Mod 文档](docs/LUA_MOD_API.md) · [进度状态](docs/STATE.md) · [路线图](docs/ROADMAP.md)
+
+> **Eurydice** 是从 [ORPHEUS](https://github.com/leafall903/ORPHEUS) 衍生出的独立仓库，采用 **OpenWatch Snapshot License — Version 1.0**（`LicenseRef-OpenWatch-Snapshot-1.0`），用于将 OpenWatch 的 `1.74.0.0.104319` 实现移植到 Rust。上游 ORPHEUS 继续保持 MIT 协议独立演进。
 
 《守望先锋 1》（`1.74.0.0.104319`）开源服务端，使用 Rust 编写。包含本地战网登录、大厅与 62.5 Hz 对局服（支持训练靶场、怪鼠复仇与自定义房间），首次启动直接从本地 1.74 客户端提取所需数据，支持创意工坊脚本（`.ow`）、Lua 5.4 Mod 与网页 3D 调试视图。
 
@@ -42,8 +44,8 @@ ORPHEUS 可在自定义游戏中运行《守望先锋》创意工坊脚本（`.o
 需要 Rust `1.85+` 与 x64 MSVC Build Tools，在仓库根目录执行：
 
 ```powershell
-git clone https://github.com/leafall903/ORPHEUS.git
-cd ORPHEUS
+git clone https://github.com/leafall903/Eurydice.git
+cd Eurydice
 
 cargo run --profile playtest --features "inspector,lua-mods" --bin orpheus -- play --windowed --debug-port 3726 --debug-control
 ```
@@ -69,4 +71,4 @@ Linux / Steam Proton 手动注入见 [docs/PROTON_HELPER.md](docs/PROTON_HELPER.
 ## 文档与协议
 
 - [架构文档](docs/NATIVE_SERVER_ARCHITECTURE.md) · [运行包指南](data/README.md) · [Lua Mod 文档](docs/LUA_MOD_API.md) · [行为契约](docs/BEHAVIOR_CONTRACTS.md) · [进度状态](docs/STATE.md) · [路线图](docs/ROADMAP.md) · [分支说明](docs/BRANCH_TRANSITION.md) · [贡献指南](CONTRIBUTING.md)
-- 采用 [MIT 协议](LICENSE) 开源（上游研究致谢见 [CREDITS.md](CREDITS.md)）。本项目为独立社区开源项目，与暴雪娱乐无隶属关系，仓库不包含任何游戏资源或密钥。
+- 采用 [OpenWatch Snapshot License 1.0](LICENSE)（`LicenseRef-OpenWatch-Snapshot-1.0`；保留的上游 MIT 与 OpenWatch 声明见 [NOTICE](NOTICE)，上游研究致谢见 [CREDITS.md](CREDITS.md)）。本项目为衍生自 [ORPHEUS](https://github.com/leafall903/ORPHEUS) 的独立社区项目，与暴雪娱乐无隶属关系，仓库不包含任何游戏资源或密钥。

@@ -3,7 +3,7 @@ name = "orpheus-inspector"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 publish.workspace = true
 description = "Optional loopback-only Web 3D Scene Viewer HTTP server and Host Console API for ORPHEUS"
 

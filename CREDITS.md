@@ -1,6 +1,6 @@
 # Credits & Contributors
 
-ORPHEUS builds on community Overwatch 1.74 research, preservation tooling, and open-source Rust/Python libraries. Upstream copyright notices remain intact in [LICENSE](LICENSE).
+Eurydice is derived from [ORPHEUS](https://github.com/leafall903/ORPHEUS) (MIT), is distributed under the [OpenWatch Snapshot License 1.0](LICENSE) (`LicenseRef-OpenWatch-Snapshot-1.0`), and builds on community Overwatch 1.74 research, preservation tooling, and open-source Rust/Python libraries. Preserved upstream MIT and OpenWatch notices remain intact in [NOTICE](NOTICE).
 
 ## Contributors
 
@@ -12,6 +12,7 @@ ORPHEUS builds on community Overwatch 1.74 research, preservation tooling, and o
 ## Upstream Foundations & Protocol Research
 
 - **[Boi-027/Overwatch-1-v1.74-Lobby-Research](https://github.com/Boi-027/Overwatch-1-v1.74-Lobby-Research)** (**Boi-027** & **Arlecchino**) — original 1.74 lobby server implementation, handshake, JAM framing, and protocol documentation.
+- **OpenWatch Team** — `1.74.0.0.104319` OpenWatch snapshot and OpenWatch Snapshot License 1.0.
 - **[LizRollin's 1.74 runtime branch](https://github.com/LizRollin/overwatch-1.74-lobby-server/tree/9f8f3bcb5eccab6fb7738bee3c2371fcf0623f29)** — inherited Python expression evaluator, StateScript codecs, driver, float32 mover, collision solver, and combat baseline used as the Rust port reference.
 - **[AipNooBest's research](https://github.com/AipNooBest/overwatch-1.74-lobby-server/tree/f8426859c3195691d379f2fb291a475dfa40139e)** — body initialization and HUD/state payload comparisons.
 - **TripleFault / Gamayun** — same-build (`104319`) comparisons for StateScript VM natives, health pools, delayed switches, encrypted combat scenarios, and worker timing.

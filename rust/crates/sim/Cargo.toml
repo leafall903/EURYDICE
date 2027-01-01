@@ -3,7 +3,7 @@ name = "orpheus-sim"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 publish.workspace = true
 description = "Pure-data bevy_ecs simulation core, 7-stage command-frame pipeline, combat/replication runtime, and unified RoomScriptWorld for ORPHEUS"
 

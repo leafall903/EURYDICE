@@ -1,11 +1,13 @@
-# ORPHEUS
+# Eurydice
 
-[![Build](https://github.com/leafall903/ORPHEUS/actions/workflows/public-checks.yml/badge.svg?branch=main)](https://github.com/leafall903/ORPHEUS/actions/workflows/public-checks.yml?query=branch%3Amain)
-[![Release](https://img.shields.io/github/v/release/leafall903/ORPHEUS)](https://github.com/leafall903/ORPHEUS/releases)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Build](https://github.com/leafall903/Eurydice/actions/workflows/public-checks.yml/badge.svg?branch=main)](https://github.com/leafall903/Eurydice/actions/workflows/public-checks.yml?query=branch%3Amain)
+[![Release](https://img.shields.io/github/v/release/leafall903/Eurydice)](https://github.com/leafall903/Eurydice/releases)
+[![License: OpenWatch Snapshot 1.0](https://img.shields.io/badge/License-OpenWatch_Snapshot_1.0-orange.svg)](LICENSE)
 [![Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/6TjFpGxMsW)
 
-[简体中文](README.zh-CN.md) · [Releases](https://github.com/leafall903/ORPHEUS/releases) · [Architecture](docs/NATIVE_SERVER_ARCHITECTURE.md) · [Lua Mod API](docs/LUA_MOD_API.md) · [Status](docs/STATE.md) · [Roadmap](docs/ROADMAP.md)
+[简体中文](README.zh-CN.md) · [Releases](https://github.com/leafall903/Eurydice/releases) · [Architecture](docs/NATIVE_SERVER_ARCHITECTURE.md) · [Lua Mod API](docs/LUA_MOD_API.md) · [Status](docs/STATE.md) · [Roadmap](docs/ROADMAP.md)
+
+> **Eurydice** is a separate **ORPHEUS-derived** project licensed under the **OpenWatch Snapshot License — Version 1.0** (`LicenseRef-OpenWatch-Snapshot-1.0`) to port OpenWatch's `1.74.0.0.104319` implementations to Rust. Upstream [ORPHEUS](https://github.com/leafall903/ORPHEUS) remains independent under the MIT License.
 
 Open-source dedicated server for **Overwatch 1** (`1.74.0.0.104319`), written in Rust. It runs local Battle.net auth, lobby, and 62.5 Hz match servers (Practice Range, Junkenstein's Revenge, and Custom Games), reading the required game data directly from a local 1.74 client install. Supports Workshop scripts (`.ow`), Lua 5.4 mods, and a local web 3D inspector.
 
@@ -42,8 +44,8 @@ ORPHEUS runs Overwatch Workshop scripts (`.ow`) in custom games. To play the bun
 Requires Rust `1.85+` and x64 MSVC Build Tools. Run Cargo from the repository root:
 
 ```powershell
-git clone https://github.com/leafall903/ORPHEUS.git
-cd ORPHEUS
+git clone https://github.com/leafall903/Eurydice.git
+cd Eurydice
 
 cargo run --profile playtest --features "inspector,lua-mods" --bin orpheus -- play --windowed --debug-port 3726 --debug-control
 ```
@@ -69,4 +71,4 @@ For Linux / Steam Proton manual injection, see [docs/PROTON_HELPER.md](docs/PROT
 ## Documentation & License
 
 - [Architecture](docs/NATIVE_SERVER_ARCHITECTURE.md) · [Runtime Data](data/README.md) · [Lua Mod API](docs/LUA_MOD_API.md) · [Behavior Contracts](docs/BEHAVIOR_CONTRACTS.md) · [Status](docs/STATE.md) · [Roadmap](docs/ROADMAP.md) · [Branch Guide](docs/BRANCH_TRANSITION.md) · [Contributing](CONTRIBUTING.md)
-- Licensed under [MIT](LICENSE) (see [CREDITS.md](CREDITS.md) for upstream research credits). ORPHEUS is an independent community project and is not affiliated with Blizzard Entertainment; no game assets or keys are distributed here.
+- Licensed under [OpenWatch Snapshot License 1.0](LICENSE) (`LicenseRef-OpenWatch-Snapshot-1.0`; see [NOTICE](NOTICE) for preserved upstream MIT and OpenWatch notices and [CREDITS.md](CREDITS.md) for upstream research credits). Eurydice is an independent community project derived from [ORPHEUS](https://github.com/leafall903/ORPHEUS) and is not affiliated with Blizzard Entertainment; no game assets or keys are distributed here.

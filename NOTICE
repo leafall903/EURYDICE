@@ -1,0 +1,53 @@
+Eurydice
+ORPHEUS-derived Overwatch 1.74 Rust server
+
+This project is distributed under the OpenWatch Snapshot License — Version 1.0
+(SPDX-License-Identifier: LicenseRef-OpenWatch-Snapshot-1.0). See LICENSE and
+LICENSES/LicenseRef-OpenWatch-Snapshot-1.0.txt for complete terms, including
+mandatory Corresponding Source for public servers (Section 2) and the
+prohibition on monetization and paywalls (Section 3).
+
+Copyright (C) 2026 leafall903 and Eurydice contributors
+Copyright (C) 2026 OpenWatch Team and contributors (for OpenWatch-derived work
+and the OpenWatch Snapshot License 1.0)
+
+NON-AFFILIATION AND TRADEMARK NOTICE:
+Eurydice is an independent community project derived from ORPHEUS. It is NOT
+affiliated with, endorsed by, sponsored by, or connected to Blizzard
+Entertainment, Inc. or the OpenWatch Team. "Overwatch", "Battle.net", and
+"Blizzard" are trademarks or registered trademarks of Blizzard Entertainment,
+Inc. Eurydice distributes no proprietary Blizzard game files, assets, audio,
+or keys; users must supply their own lawful local client installation.
+
+------------------------------------------------------------------------
+Preserved Upstream MIT Notices (ORPHEUS & Upstreams)
+------------------------------------------------------------------------
+
+Portions of Eurydice originate from ORPHEUS
+(https://github.com/leafall903/ORPHEUS) and its MIT-licensed upstreams (see
+CREDITS.md for detailed attributions, including Boi-027 & Arlecchino's 1.74
+lobby research, overtools/OWLib & TACTLib, and imunproductive/lucy):
+
+MIT License
+
+Copyright (c) 2016-2022 overtools
+Copyright (c) 2026 Arlecchino
+Copyright (c) 2026 leafall903 and ORPHEUS contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

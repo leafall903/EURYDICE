@@ -3,7 +3,7 @@ name = "orpheus-core"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 publish.workspace = true
 description = "Foundational shared primitives, GUID formatting, TCP peer streams, and motion data types for ORPHEUS"
 

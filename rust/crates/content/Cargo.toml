@@ -3,7 +3,7 @@ name = "orpheus-content"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 publish.workspace = true
 description = "Static and runtime catalogs, hero definitions, progression, career stats, and lobby templates for ORPHEUS 104319"
 

@@ -3,7 +3,7 @@ name = "orpheus-lobby"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 publish.workspace = true
 description = "Decoupled lobby session, accounts, collection, parties, ranked, custom rooms, and match handoff for ORPHEUS 104319"
 

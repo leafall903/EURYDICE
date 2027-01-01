@@ -3,7 +3,7 @@ name = "orpheus-physics"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 publish.workspace = true
 description = "Unified collision, character mover, ground/posture kinematics, and 0x12 navigation data for ORPHEUS 104319"
 
