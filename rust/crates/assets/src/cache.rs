@@ -463,6 +463,79 @@ where
     Ok(())
 }
 
+/// Issue reported by the read-only pre-launch client identity check.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ClientPreflightIssue {
+    MissingExecutable,
+    InvalidBuildIdentity(String),
+    ArchitectureMismatch { machine: u16 },
+}
+
+/// Read-only report produced before launching a local client install.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ClientPreflightReport {
+    pub executable: PathBuf,
+    pub version: Option<String>,
+    pub build_key: Option<String>,
+    pub pe_machine: Option<u16>,
+    pub issues: Vec<ClientPreflightIssue>,
+}
+
+impl ClientPreflightReport {
+    /// Returns `true` when the executable, build identity, and architecture checks all pass.
+    pub fn is_ok(&self) -> bool {
+        self.issues.is_empty()
+    }
+}
+
+fn read_pe_machine(path: &Path) -> Option<u16> {
+    let bytes = fs::read(path).ok()?;
+    if bytes.len() < 0x40 || &bytes[0..2] != b"MZ" {
+        return None;
+    }
+    let pe_offset = u32::from_le_bytes(bytes[0x3c..0x40].try_into().ok()?) as usize;
+    let end = pe_offset.checked_add(6)?;
+    if end > bytes.len() || &bytes[pe_offset..pe_offset + 4] != b"PE\0\0" {
+        return None;
+    }
+    Some(u16::from_le_bytes(
+        bytes[pe_offset + 4..pe_offset + 6].try_into().ok()?,
+    ))
+}
+
+/// Run read-only path, build identity, and PE architecture checks on `install` without writing to disk.
+pub fn check_client_preflight(install: &Path) -> ClientPreflightReport {
+    const PE_MACHINE_AMD64: u16 = 0x8664;
+    let executable = locate_client_program(install);
+    let mut issues = Vec::new();
+    let pe_machine = if executable.is_file() {
+        let machine = read_pe_machine(&executable);
+        if let Some(m) = machine {
+            if m != PE_MACHINE_AMD64 {
+                issues.push(ClientPreflightIssue::ArchitectureMismatch { machine: m });
+            }
+        }
+        machine
+    } else {
+        issues.push(ClientPreflightIssue::MissingExecutable);
+        None
+    };
+    let (version, build_key) = match read_build_identity(install) {
+        Ok((v, k)) => (Some(v), Some(k)),
+        Err(err) => {
+            issues.push(ClientPreflightIssue::InvalidBuildIdentity(err.to_string()));
+            (None, None)
+        }
+    };
+    ClientPreflightReport {
+        executable,
+        version,
+        build_key,
+        pe_machine,
+        issues,
+    }
+}
+
 /// Check whether `pack/derived.txt` and `pack/manifest.json` already match the
 /// current install and `ORPHEUS_DERIVATIONS_KEY`.
 pub fn is_pack_current(
@@ -935,6 +1008,88 @@ mod tests {
                     assert_eq!(fs::read_to_string(pack.join(STAMP)).unwrap(), backup_stamp);
                 }
                 other => panic!("unexpected scenario expectation {other}"),
+            }
+        }
+    }
+
+    #[test]
+    fn client_preflight_fixture_classifies_path_identity_and_architecture() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            id: String,
+            write_exe: bool,
+            pe_machine: Option<u16>,
+            version: String,
+            build_key: String,
+            expect_ok: bool,
+            expect_issue: Option<String>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Fixture {
+            schema_version: u8,
+            cases: Vec<Case>,
+        }
+        let fixture: Fixture = serde_json::from_str(include_str!(
+            "../../../../fixtures/behavior/client-preflight-v1.json"
+        ))
+        .expect("client preflight fixture");
+        assert_eq!(fixture.schema_version, 1);
+
+        let make_pe = |machine: u16| {
+            let mut buf = vec![0u8; 0x50];
+            buf[0..2].copy_from_slice(b"MZ");
+            buf[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+            buf[0x40..0x44].copy_from_slice(b"PE\0\0");
+            buf[0x44..0x46].copy_from_slice(&machine.to_le_bytes());
+            buf
+        };
+
+        for case in fixture.cases {
+            let root = tempfile::tempdir().unwrap();
+            let retail = root.path().join("_retail_");
+            fs::create_dir_all(&retail).unwrap();
+            let build_info = format!(
+                "Branch!STRING:0|Active!DEC:1|Build Key!HEX:16|Version!STRING:0\n\
+                 us|1|{}|{}\n",
+                case.build_key, case.version
+            );
+            fs::write(root.path().join(".build.info"), build_info).unwrap();
+            if case.write_exe {
+                let machine = case.pe_machine.unwrap_or(0x8664);
+                fs::write(retail.join("Overwatch.exe"), make_pe(machine)).unwrap();
+            }
+            let report = check_client_preflight(root.path());
+            assert_eq!(report.is_ok(), case.expect_ok, "case {}", case.id);
+            match case.expect_issue.as_deref() {
+                None => assert!(report.issues.is_empty(), "case {}", case.id),
+                Some("missing_executable") => assert!(
+                    report
+                        .issues
+                        .contains(&ClientPreflightIssue::MissingExecutable),
+                    "case {}: {:?}",
+                    case.id,
+                    report.issues
+                ),
+                Some("invalid_build_identity") => assert!(
+                    report
+                        .issues
+                        .iter()
+                        .any(|i| matches!(i, ClientPreflightIssue::InvalidBuildIdentity(_))),
+                    "case {}: {:?}",
+                    case.id,
+                    report.issues
+                ),
+                Some("architecture_mismatch") => assert!(
+                    report.issues.iter().any(|i| matches!(
+                        i,
+                        ClientPreflightIssue::ArchitectureMismatch { machine }
+                            if Some(*machine) == case.pe_machine
+                    )),
+                    "case {}: {:?}",
+                    case.id,
+                    report.issues
+                ),
+                Some(other) => panic!("unexpected issue expectation {other}"),
             }
         }
     }
