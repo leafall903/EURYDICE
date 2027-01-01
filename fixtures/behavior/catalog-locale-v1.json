@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "case_id": "catalog-locale",
+  "target_build": 104319,
+  "evidence": "synthetic-rust",
+  "client_acceptance": "pending",
+  "scope": "The same two mode keys must resolve regardless of the first mode's labels.",
+  "cases": [
+    {
+      "id": "enUS",
+      "mode": {"name": "Hybrid", "en_name": "Hybrid"},
+      "display": "Hybrid",
+      "english": "Hybrid"
+    },
+    {
+      "id": "zhCN",
+      "mode": {"name": "混合", "en_name": "Hybrid"},
+      "display": "混合",
+      "english": "Hybrid"
+    },
+    {
+      "id": "pseudo",
+      "mode": {"name": "__LOCALE_STRESS_001__", "en_name": "__LOCALE_STRESS_002__"},
+      "display": "__LOCALE_STRESS_001__",
+      "english": "__LOCALE_STRESS_002__"
+    },
+    {
+      "id": "empty",
+      "mode": {"name": "", "en_name": "Hybrid"},
+      "display": null,
+      "english": "Hybrid"
+    },
+    {
+      "id": "whitespace",
+      "mode": {"name": " \t\u3000"},
+      "display": null,
+      "english": null
+    },
+    {
+      "id": "both-blank",
+      "mode": {"name": "   ", "en_name": ""},
+      "display": null,
+      "english": null
+    },
+    {
+      "id": "padded",
+      "mode": {"name": "  混合  "},
+      "display": "  混合  ",
+      "english": "  混合  "
+    }
+  ],
+  "invalid_keys": ["1", "0x", "0xZZ", "0x10000000000000000"]
+}
