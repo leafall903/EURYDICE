@@ -647,3 +647,159 @@ fn dual_endpoint_beam_lifecycle_fixture_preserves_ids_and_retires_cleanly() {
         "departed target must retire dual-endpoint beam"
     );
 }
+
+#[test]
+fn workshop_icons_fixture_covers_audience_swap_movement_and_teardown() {
+    #[derive(serde::Deserialize)]
+    struct Fixture {
+        schema_version: u8,
+        script: Vec<String>,
+        static_point: [f64; 3],
+        moved_target: [f64; 3],
+        dynamic_kind: String,
+        static_kind: String,
+        dynamic_color: [u8; 4],
+        static_color: [u8; 4],
+        preserved_text: String,
+    }
+    let case: Fixture = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/workshop-icons-v1.json"
+    ))
+    .expect("workshop icons fixture");
+    assert_eq!(case.schema_version, 1);
+
+    let en = case.script.join("\n");
+    use ScriptNameUse::{Call, Plain};
+    let zh = localized(
+        &en,
+        &[
+            ("创建图标", "Create Icon", Call),
+            ("消除图标", "Destroy Icon", Call),
+            ("消除所有图标", "Destroy All Icons", Plain),
+            ("箭头：向下", "Arrow: Down", Plain),
+            ("剧毒2", "Poison 2", Plain),
+        ],
+    );
+    let pseudo_label = "[äñçhøř-ŧëxŧ]";
+    let pseudo = en.replace(&case.preserved_text, pseudo_label);
+
+    for (label, script, expected_text) in [
+        ("en", en.as_str(), case.preserved_text.as_str()),
+        ("zhCN", zh.as_str(), case.preserved_text.as_str()),
+        ("pseudo", pseudo.as_str(), pseudo_label),
+    ] {
+        let mut room = room_with_script(script);
+        // Tick 6: sphere, world text, dynamic icon, static icon created; cross-class destroys are no-ops.
+        room.step_workshop_tick(6);
+        let initial = room.workshop_hud_for(71);
+        assert_eq!(
+            initial.marks.len(),
+            4,
+            "{label}: expected 4 marks initially"
+        );
+        let sphere_id = match room.workshop_vm().unwrap().global_var("SphereId") {
+            Some(WorkshopValue::Entity(id)) => *id,
+            other => panic!("{label}: expected SphereId entity, got {other:?}"),
+        };
+        let dyn_id = match room.workshop_vm().unwrap().global_var("DynIconId") {
+            Some(WorkshopValue::Entity(id)) => *id,
+            other => panic!("{label}: expected DynIconId entity, got {other:?}"),
+        };
+        let static_id = match room.workshop_vm().unwrap().global_var("StaticIconId") {
+            Some(WorkshopValue::Entity(id)) => *id,
+            other => panic!("{label}: expected StaticIconId entity, got {other:?}"),
+        };
+        assert_ne!(sphere_id, dyn_id);
+        assert_ne!(dyn_id, static_id);
+
+        let dyn_icon = initial
+            .marks
+            .iter()
+            .find(|m| m.id == dyn_id)
+            .expect("dynamic icon");
+        assert_eq!(dyn_icon.icon.as_deref(), Some(case.dynamic_kind.as_str()));
+        assert_eq!(dyn_icon.position, [1.0, 0.0, 0.0]);
+        assert_eq!(dyn_icon.color, case.dynamic_color);
+        assert!(dyn_icon.offscreen);
+
+        let static_icon = initial
+            .marks
+            .iter()
+            .find(|m| m.id == static_id)
+            .expect("static icon");
+        assert_eq!(static_icon.icon.as_deref(), Some(case.static_kind.as_str()));
+        assert_eq!(static_icon.position, case.static_point);
+        assert_eq!(static_icon.color, case.static_color);
+        assert!(!static_icon.offscreen);
+
+        // Swap player 71 to Team 2 (loses Team 1 icon audience) and move player 72.
+        room.player_body_by_owner_mut(71).unwrap().team = 1;
+        room.player_body_by_owner_mut(72).unwrap().mover = Mover::new(
+            MoverSettings::default(),
+            Arc::new(ContactWorld::new(Vec::new()).expect("contact world")),
+            case.moved_target,
+            0,
+            8,
+        )
+        .expect("moved target");
+        // Late-join viewer 73 on Team 1 sees both icons after the tick update.
+        add_player(&mut room, 73, 2, 1);
+
+        room.step_workshop_tick(7);
+        let viewer_hidden = room.workshop_hud_for(71);
+        assert!(
+            viewer_hidden.marks.iter().all(|m| m.icon.is_none()),
+            "{label}: swapped audience player 71 must not see Team 1 icons"
+        );
+        for owner in [72, 73] {
+            let view = room.workshop_hud_for(owner);
+            let moved_dyn = view
+                .marks
+                .iter()
+                .find(|m| m.id == dyn_id)
+                .expect("dynamic icon visible to eligible viewer");
+            assert_eq!(moved_dyn.position, case.moved_target, "{label}");
+            let kept_static = view
+                .marks
+                .iter()
+                .find(|m| m.id == static_id)
+                .expect("static icon visible to eligible viewer");
+            assert_eq!(kept_static.position, case.static_point, "{label}");
+        }
+
+        // Tick 8: Destroy Icon(DynIconId) removes only the dynamic icon.
+        room.step_workshop_tick(8);
+        let after_single = room.workshop_hud_for(72);
+        assert!(after_single.marks.iter().all(|m| m.id != dyn_id));
+        assert!(after_single.marks.iter().any(|m| m.id == static_id));
+        assert!(after_single.marks.iter().any(|m| m.id == sphere_id));
+
+        // Tick 9: Destroy All Icons removes static icon while preserving sphere and world text.
+        room.step_workshop_tick(9);
+        let after_all = room.workshop_hud_for(72);
+        assert_eq!(after_all.marks.len(), 2, "{label}: sphere + text kept");
+        assert!(after_all.marks.iter().all(|m| m.icon.is_none()));
+        assert!(after_all.marks.iter().any(|m| m.effect == "sphere"));
+        assert!(after_all.marks.iter().any(|m| m.text == expected_text));
+
+        // Retire and reuse seat 72; no stale icons reappear.
+        assert!(room.retire_player_owner(72).is_some());
+        add_player(&mut room, 72, 1, 2);
+        room.step_workshop_tick(10);
+        assert!(
+            room.workshop_hud_for(72)
+                .marks
+                .iter()
+                .all(|m| m.icon.is_none())
+        );
+
+        // Program restart clears all marks and texts cleanly.
+        room.attach_workshop_program(
+            parse_workshop("rule(\"empty\") { event { Ongoing - Global; } actions { } }")
+                .expect("empty program"),
+        );
+        room.step_workshop_tick(11);
+        let restarted = room.workshop_hud_for(73);
+        assert!(restarted.marks.is_empty() && restarted.texts.is_empty());
+    }
+}
