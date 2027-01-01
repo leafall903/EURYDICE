@@ -2,6 +2,8 @@
 //!
 //! Ported from `ow174/jam/codec.py` and `ow174/jam/values.py`. The inherited
 //! MIT notice and protocol research credits remain in `NOTICE` and `CREDITS.md`.
+//! Per-message accounting design informed by OpenWatch internal/jamcodec/decode.go
+//! (Copyright (C) 2026 OpenWatch Team, LicenseRef-OpenWatch-Snapshot-1.0).
 
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -112,6 +114,8 @@ pub enum CodecError {
     UnterminatedString,
     TrailingBytes(usize),
     ArrayTooLarge(usize),
+    NodeBudgetExceeded,
+    AllocationBudgetExceeded,
     WrongType { offset: u32, expected: &'static str },
     OutOfRange { offset: u32 },
 }
@@ -134,6 +138,8 @@ impl fmt::Display for CodecError {
             Self::UnterminatedString => f.write_str("unterminated string"),
             Self::TrailingBytes(bytes) => write!(f, "{bytes} bytes left over"),
             Self::ArrayTooLarge(count) => write!(f, "array count {count} too large"),
+            Self::NodeBudgetExceeded => f.write_str("JAM decode node budget exceeded"),
+            Self::AllocationBudgetExceeded => f.write_str("JAM decode allocation budget exceeded"),
             Self::WrongType { offset, expected } => {
                 write!(f, "field +0x{offset:X} expects {expected}")
             }
@@ -182,6 +188,61 @@ impl Field {
         CodecError::OutOfRange {
             offset: self.offset,
         }
+    }
+}
+
+/// Per-body limits on field/element count and estimated allocation bytes.
+/// The decoder takes a copy. Zero is a hard limit on the corresponding resource.
+#[derive(Clone, Copy, Debug)]
+pub struct DecodeBudget {
+    nodes: usize,
+    allocation_bytes: usize,
+}
+
+impl DecodeBudget {
+    pub const fn new(nodes: usize, allocation_bytes: usize) -> Self {
+        Self {
+            nodes,
+            allocation_bytes,
+        }
+    }
+
+    fn charge_bytes(&mut self, bytes: usize) -> Result<(), CodecError> {
+        self.allocation_bytes = self
+            .allocation_bytes
+            .checked_sub(bytes)
+            .ok_or(CodecError::AllocationBudgetExceeded)?;
+        Ok(())
+    }
+
+    fn charge_slots(
+        &mut self,
+        count: usize,
+        slot_size: usize,
+        minimum: usize,
+    ) -> Result<(), CodecError> {
+        if count == 0 {
+            return Ok(());
+        }
+        self.nodes = self
+            .nodes
+            .checked_sub(count)
+            .ok_or(CodecError::NodeBudgetExceeded)?;
+        // Account for small containers too, especially arrays of single-field maps.
+        // This models storage, not allocator-specific metadata or exact heap usage.
+        let bytes = count
+            .max(minimum)
+            .checked_mul(slot_size)
+            .ok_or(CodecError::AllocationBudgetExceeded)?;
+        self.charge_bytes(bytes)
+    }
+}
+
+impl Default for DecodeBudget {
+    fn default() -> Self {
+        // Allow several full collection arrays in one settings message. On 64-bit
+        // targets 1M Value slots plus a full u24 text/blob payload fit in 64 MiB.
+        Self::new(4 * MAX_ARRAY_COUNT, 64 * 1024 * 1024)
     }
 }
 
@@ -312,7 +373,20 @@ impl Schemas {
         body: &[u8],
         strict: bool,
     ) -> Result<Fields, CodecError> {
-        let (fields, end) = self.read(crc, id, body, 0)?;
+        self.decode_with_budget(crc, id, body, strict, DecodeBudget::default())
+    }
+
+    /// Decode one complete body with a shared budget for all siblings and descendants.
+    pub fn decode_with_budget(
+        &self,
+        crc: u32,
+        id: u32,
+        body: &[u8],
+        strict: bool,
+        budget: DecodeBudget,
+    ) -> Result<Fields, CodecError> {
+        let (fields, end_bit) = self.read_with_budget(crc, id, body, 0, budget)?;
+        let end = end_bit.div_ceil(8);
         if strict && end != body.len() {
             return Err(CodecError::TrailingBytes(body.len() - end));
         }
@@ -339,10 +413,22 @@ impl Schemas {
         data: &[u8],
         pos: usize,
     ) -> Result<(Fields, usize), CodecError> {
+        self.read_with_budget(crc, id, data, pos, DecodeBudget::default())
+    }
+
+    fn read_with_budget(
+        &self,
+        crc: u32,
+        id: u32,
+        data: &[u8],
+        pos: usize,
+        budget: DecodeBudget,
+    ) -> Result<(Fields, usize), CodecError> {
         if pos > data.len() {
             return Err(CodecError::Truncated("message body"));
         }
         let mut decoder = Decoder {
+            budget,
             data,
             pos,
             bit: 8,
@@ -381,6 +467,7 @@ impl Schemas {
 }
 
 struct Decoder<'a> {
+    budget: DecodeBudget,
     data: &'a [u8],
     pos: usize,
     bit: u8,
@@ -409,6 +496,10 @@ impl<'a> Decoder<'a> {
     }
 
     fn fields(&mut self, schema: &[Field]) -> Result<Fields, CodecError> {
+        // Each entry includes its Value (including the array or struct wrapper).
+        // Charge at least one leaf-sized block for any non-empty BTreeMap.
+        self.budget
+            .charge_slots(schema.len(), size_of::<(u32, Value)>(), 12)?;
         let mut fields = Fields::new();
         for field in schema {
             let value = if field.counted() {
@@ -436,7 +527,9 @@ impl<'a> Decoder<'a> {
     }
 
     fn array(&mut self, field: &Field, count: usize) -> Result<Value, CodecError> {
-        // The peer controls variable counts. Allocate only as elements are read.
+        // Both fixed and counted elements draw from the same pool. Keep incremental
+        // allocation even after checking the count, as the body may be truncated.
+        self.budget.charge_slots(count, size_of::<Value>(), 4)?;
         let mut values = Vec::new();
         for _ in 0..count {
             values.push(self.value(field)?);
@@ -478,11 +571,27 @@ impl<'a> Decoder<'a> {
                     .position(|byte| *byte == 0)
                     .ok_or(CodecError::UnterminatedString)?;
                 self.pos += length + 1;
-                Value::String(String::from_utf8_lossy(&tail[..length]).into_owned())
+                let text = &tail[..length];
+                // Lossy conversion may expand invalid input to three bytes per
+                // replacement character. Measure the decoded size before allocating.
+                self.budget.charge_bytes(length)?;
+                if let Ok(valid) = std::str::from_utf8(text) {
+                    return Ok(Value::String(valid.to_owned()));
+                }
+                for chunk in text.utf8_chunks() {
+                    if !chunk.invalid().is_empty() {
+                        self.budget.charge_bytes(
+                            char::REPLACEMENT_CHARACTER.len_utf8() - chunk.invalid().len(),
+                        )?;
+                    }
+                }
+                Value::String(String::from_utf8_lossy(text).into_owned())
             }
             15 => {
                 let length = self.number(u32::from_le_bytes, "blob length")? as usize;
-                Value::Blob(self.bytes(length, "blob")?.to_vec())
+                let blob = self.bytes(length, "blob")?;
+                self.budget.charge_bytes(length)?;
+                Value::Blob(blob.to_vec())
             }
             kind => return Err(CodecError::UnknownFieldType(kind)),
         })
@@ -813,6 +922,94 @@ mod tests {
         assert!(matches!(
             schemas.encode(CRC, 12, &fields),
             Err(CodecError::OutOfRange { offset: 4 })
+        ));
+    }
+
+    #[test]
+    fn nested_fields_and_arrays_share_exact_decode_budgets() {
+        #[derive(Deserialize)]
+        struct Expected {
+            nodes: usize,
+            map_slots: usize,
+            array_slots: usize,
+            payload_bytes: usize,
+            flags: Vec<Vec<bool>>,
+            text: String,
+            blob: Vec<u8>,
+        }
+
+        let contract: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../fixtures/behavior/lobby-decode-budget-v1.json"
+        ))
+        .unwrap();
+        let case = &contract["nested"];
+        let schemas = synthetic(&case["fields"].to_string());
+        let body: Vec<u8> = serde_json::from_value(case["body"].clone()).unwrap();
+        let expected: Expected = serde_json::from_value(case["expected"].clone()).unwrap();
+        let bytes = expected.map_slots * size_of::<(u32, Value)>()
+            + expected.array_slots * size_of::<Value>()
+            + expected.payload_bytes;
+        let decode = |nodes, bytes| {
+            schemas.decode_with_budget(CRC, 12, &body, true, DecodeBudget::new(nodes, bytes))
+        };
+        // Changing just one expected limit must fail on the second nested array
+        // or the last blob, including the expansion of the invalid UTF-8 byte.
+        assert!(matches!(
+            decode(expected.nodes - 1, bytes),
+            Err(CodecError::NodeBudgetExceeded)
+        ));
+        assert!(matches!(
+            decode(expected.nodes, bytes - 1),
+            Err(CodecError::AllocationBudgetExceeded)
+        ));
+        let flags = expected
+            .flags
+            .into_iter()
+            .map(|row| {
+                let values = row.into_iter().map(Value::Bool).collect();
+                Value::Struct(Fields::from([(5, Value::Array(values))]))
+            })
+            .collect();
+        let fields = Fields::from([
+            (1, Value::Array(flags)),
+            (2, Value::String(expected.text)),
+            (3, Value::Blob(expected.blob)),
+        ]);
+        assert_eq!(decode(expected.nodes, bytes).unwrap(), fields);
+        assert_eq!(schemas.decode(CRC, 12, &body, true).unwrap(), fields);
+    }
+
+    #[test]
+    fn budget_checks_precede_array_expansion_but_preserve_count_and_tail_errors() {
+        let schema = synthetic(r#"[{"type":0,"off":1,"count":-1,"array":true}]"#);
+        let budget = DecodeBudget::new(2, 1024);
+        let decode = |body: &[u8]| schema.decode_with_budget(CRC, 12, body, true, budget);
+        assert!(matches!(
+            decode(&[9, 0, 0, 0, 1]),
+            Err(CodecError::Truncated("bool"))
+        ));
+        assert!(matches!(
+            decode(&[2, 0, 0, 0, 1]),
+            Err(CodecError::NodeBudgetExceeded)
+        ));
+        assert!(matches!(
+            decode(&[1, 0, 0, 0, 1, 0]),
+            Err(CodecError::TrailingBytes(1))
+        ));
+        assert_eq!(
+            decode(&[1, 0, 0, 0, 1]).unwrap()[&1],
+            Value::Array(vec![Value::Bool(true)])
+        );
+        // A struct with no wire fields still costs one node per element.
+        let empty = synthetic(r#"[{"type":14,"off":1,"count":-1,"array":true}]"#);
+        assert!(matches!(
+            empty.decode_with_budget(CRC, 12, &[2, 0, 0, 0], true, budget),
+            Err(CodecError::NodeBudgetExceeded)
+        ));
+        let scalar = synthetic(r#"[{"type":2,"off":1,"count":0,"array":false}]"#);
+        assert!(matches!(
+            scalar.decode_with_budget(CRC, 12, &[7], true, DecodeBudget::new(1, 0)),
+            Err(CodecError::AllocationBudgetExceeded)
         ));
     }
 
