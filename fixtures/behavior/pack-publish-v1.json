@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "case_id": "pack-publish-v1",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "Pending live-client verification of derived pack generation cutover and recovery.",
+  "source": "Synthetic pack publication scenarios covering valid cutover, invalid staged rejection, rename-failure rollback, and interrupted cutover recovery.",
+  "scenarios": [
+    {
+      "id": "normal_cutover",
+      "expect": "committed",
+      "live_version": "gen1",
+      "staged_version": "gen2",
+      "inject_rename_error": false
+    },
+    {
+      "id": "invalid_staged_rejected",
+      "expect": "kept_live",
+      "live_version": "gen1",
+      "staged_stamp_mismatch": true,
+      "inject_rename_error": false
+    },
+    {
+      "id": "rename_failure_rolls_back",
+      "expect": "rolled_back",
+      "live_version": "gen1",
+      "staged_version": "gen2",
+      "inject_rename_error": true
+    },
+    {
+      "id": "interrupted_cutover_recovered",
+      "expect": "recovered",
+      "backup_version": "gen1",
+      "backup_suffix": "prev.999"
+    }
+  ]
+}
