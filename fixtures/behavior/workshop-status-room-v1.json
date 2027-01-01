@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "case_id": "workshop-status-room-v1",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "Pending live-client comparison of Workshop status effects applied to room actors.",
+  "source": "Synthetic Workshop script verifying authoritative room status grant, selective clear, unrelated non-Workshop status preservation, and expiry readback.",
+  "script": [
+    "rule(\"Workshop status room\") {",
+    "  event { Ongoing - Global; }",
+    "  actions {",
+    "    Create Dummy Bot(Hero(Dummy Alpha), Team 2, 0, Vector(0, 0, 5), Forward);",
+    "    Wait(0.016, Ignore Condition);",
+    "    Global.Bot = Players In Slot(0, Team 2);",
+    "    Set Status(Global.Bot, Null, Stunned, 0.5);",
+    "    Set Status(Global.Bot, Null, Hacked, 2.0);",
+    "    Wait(0.016, Ignore Condition);",
+    "    Global.BothStunned = Has Status(Global.Bot, Stunned);",
+    "    Global.BothHacked = Has Status(Global.Bot, Hacked);",
+    "    Clear Status(Global.Bot, Stunned);",
+    "    Clear Status(Global.Bot, Asleep);",
+    "    Wait(0.016, Ignore Condition);",
+    "    Global.AfterClearStunned = Has Status(Global.Bot, Stunned);",
+    "    Global.AfterClearHacked = Has Status(Global.Bot, Hacked);",
+    "    Global.AfterClearAsleep = Has Status(Global.Bot, Asleep);",
+    "  }",
+    "}"
+  ]
+}
