@@ -98,10 +98,6 @@
     "AtanNegYDeg": -90.0,
     "AtanPosXDeg": 0.0,
     "AtanNegXDeg": 180.0,
-    "OodAsinDeg": 0.0,
-    "OodAsinRad": 0.0,
-    "OodAcosDeg": 0.0,
-    "OodAcosRad": 0.0,
     "AfterOod": 42.0,
     "InfAsin": 0.0,
     "InfAcos": 1.5707964,
@@ -113,6 +109,12 @@
     "CosCheck": 0.5,
     "TanCheck": -1.0
   },
+  "expected_nans": [
+    "OodAsinDeg",
+    "OodAsinRad",
+    "OodAcosDeg",
+    "OodAcosRad"
+  ],
   "expected_nulls": [
     "MissingAsin",
     "MissingAcos",

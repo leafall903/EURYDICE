@@ -193,14 +193,6 @@ fn transform_local_vector(
     ]
 }
 
-fn finite_single(value: f64) -> f64 {
-    if !value.is_finite() {
-        return 0.0;
-    }
-    let rounded = single(value);
-    if rounded.is_finite() { rounded } else { 0.0 }
-}
-
 fn round_to_integer(value: f64, mode_lower: &str) -> f64 {
     if !value.is_finite() {
         return 0.0;
@@ -302,20 +294,8 @@ impl WorkshopVm {
                     "modulo" => modulo(a, b),
                     "raise to power" => power(a, b),
                     "angle difference" => single(angle_difference(a, b)),
-                    "arctangent in degrees" => {
-                        if !a.is_finite() || !b.is_finite() {
-                            0.0
-                        } else {
-                            finite_single(a.atan2(b).to_degrees())
-                        }
-                    }
-                    _ => {
-                        if !a.is_finite() || !b.is_finite() {
-                            0.0
-                        } else {
-                            finite_single(a.atan2(b))
-                        }
-                    }
+                    "arctangent in degrees" => single(a.atan2(b).to_degrees()),
+                    _ => single(a.atan2(b)),
                 })
             }
             "tangent from degrees"
@@ -328,38 +308,14 @@ impl WorkshopVm {
                     return WorkshopValue::Null;
                 };
                 let x = self.eval_expr(arg, ctx).as_f64();
-                WorkshopValue::Number(match name {
-                    "tangent from degrees" => single(x.to_radians().tan()),
-                    "tangent from radians" => single(x.tan()),
-                    "arcsine in degrees" => {
-                        if !x.is_finite() || !(-1.0..=1.0).contains(&x) {
-                            0.0
-                        } else {
-                            finite_single(x.asin().to_degrees())
-                        }
-                    }
-                    "arcsine in radians" => {
-                        if !x.is_finite() || !(-1.0..=1.0).contains(&x) {
-                            0.0
-                        } else {
-                            finite_single(x.asin())
-                        }
-                    }
-                    "arccosine in degrees" => {
-                        if !x.is_finite() || !(-1.0..=1.0).contains(&x) {
-                            0.0
-                        } else {
-                            finite_single(x.acos().to_degrees())
-                        }
-                    }
-                    _ => {
-                        if !x.is_finite() || !(-1.0..=1.0).contains(&x) {
-                            0.0
-                        } else {
-                            finite_single(x.acos())
-                        }
-                    }
-                })
+                WorkshopValue::Number(single(match name {
+                    "tangent from degrees" => x.to_radians().tan(),
+                    "tangent from radians" => x.tan(),
+                    "arcsine in degrees" => x.asin().to_degrees(),
+                    "arcsine in radians" => x.asin(),
+                    "arccosine in degrees" => x.acos().to_degrees(),
+                    _ => x.acos(),
+                }))
             }
             // --- Deterministic RNG & evaluation control ---
             "random real" => {

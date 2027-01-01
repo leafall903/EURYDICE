@@ -306,7 +306,28 @@ fn inverse_trig_fixture_guards_domain_non_finite_and_missing_args() {
         );
         checked_numbers += 1;
     }
-    assert!(checked_numbers >= 40, "expected >= 40 checked numbers");
+    assert!(checked_numbers >= 36, "expected >= 36 checked numbers");
+
+    let mut checked_nans = 0usize;
+    for line in extract_section("expected_nans", '[', ']').lines() {
+        let trimmed = line.trim().trim_end_matches(',');
+        if trimmed.is_empty() {
+            continue;
+        }
+        let name = unquote(trimmed);
+        let value = vm.global_var(&name).expect("nan value present");
+        assert!(
+            matches!(value, WorkshopValue::Number(n) if n.is_nan()),
+            "expected NaN for {name}, got {value:?}"
+        );
+        assert_eq!(
+            value.as_f64(),
+            0.0,
+            "{name}.as_f64() must isolate NaN to 0.0"
+        );
+        checked_nans += 1;
+    }
+    assert!(checked_nans >= 4, "expected >= 4 checked NaNs");
 
     let mut checked_nulls = 0usize;
     for line in extract_section("expected_nulls", '[', ']').lines() {
