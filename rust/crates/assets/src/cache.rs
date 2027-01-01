@@ -182,6 +182,7 @@ pub fn ensure_pack_with_progress(
     let name = name.to_string_lossy();
     fs::create_dir_all(parent)?;
     let _lock = LockGuard::acquire(parent.join(format!("{name}.lock")))?;
+    let _ = recover_interrupted_cutover(parent, &name, pack)?;
     // The active installation can change while another process derives a pack.
     let expected = stamp(install, locale)?;
     if is_current(pack, &expected) {
@@ -251,6 +252,7 @@ pub fn ensure_pack_auto_with_progress(
     let name = name.to_string_lossy();
     fs::create_dir_all(parent)?;
     let _lock = LockGuard::acquire(parent.join(format!("{name}.lock")))?;
+    let _ = recover_interrupted_cutover(parent, &name, pack)?;
     let (version, key) = read_build_identity(install)?;
     if let Some((locale, speech_locale)) =
         matches_current_stamp(pack, &version, &key, preferred_locale)
@@ -352,9 +354,113 @@ fn write_fresh_pack(
     );
     state::save_atomic(&fresh, &new_state)?;
     state::write_atomic_bytes(&fresh.join(STAMP), expected_stamp.as_bytes())?;
-    remove_folder(pack)?;
-    fs::rename(&fresh, pack)?;
+    commit_generation(parent, name, pack, &fresh, expected_stamp)?;
     Ok(summary.updated_derivations.len())
+}
+
+fn validate_staged_generation(staged: &Path, expected_stamp: &str) -> Result<()> {
+    if state::load(staged).is_none() {
+        return Err(asset_error(format!(
+            "staged pack {} is missing a valid manifest",
+            staged.display()
+        )));
+    }
+    let found = fs::read_to_string(staged.join(STAMP)).map_err(|err| {
+        asset_error(format!(
+            "staged pack {} is missing {STAMP}: {err}",
+            staged.display()
+        ))
+    })?;
+    if found != expected_stamp {
+        return Err(asset_error(format!(
+            "staged pack {} stamp mismatch before cutover",
+            staged.display()
+        )));
+    }
+    Ok(())
+}
+
+fn recover_interrupted_cutover(parent: &Path, name: &str, pack: &Path) -> Result<bool> {
+    if pack.exists() {
+        return Ok(false);
+    }
+    let prefix = format!("{name}.prev.");
+    for entry in fs::read_dir(parent)? {
+        let entry = entry?;
+        if !entry.file_name().to_string_lossy().starts_with(&prefix) {
+            continue;
+        }
+        let candidate = entry.path();
+        if candidate.is_dir()
+            && state::load(&candidate).is_some()
+            && candidate.join(STAMP).is_file()
+        {
+            fs::rename(&candidate, pack)?;
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn commit_generation(
+    parent: &Path,
+    name: &str,
+    pack: &Path,
+    staged: &Path,
+    expected_stamp: &str,
+) -> Result<()> {
+    commit_generation_with(parent, name, pack, staged, expected_stamp, |from, to| {
+        fs::rename(from, to)
+    })
+}
+
+fn commit_generation_with<F>(
+    parent: &Path,
+    name: &str,
+    pack: &Path,
+    staged: &Path,
+    expected_stamp: &str,
+    mut rename_fn: F,
+) -> Result<()>
+where
+    F: FnMut(&Path, &Path) -> io::Result<()>,
+{
+    validate_staged_generation(staged, expected_stamp)?;
+    let prev_prefix = format!("{name}.prev.");
+    for entry in fs::read_dir(parent)? {
+        let entry = entry?;
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(&prev_prefix)
+            && pack.exists()
+        {
+            remove_folder(&entry.path())?;
+        }
+    }
+    let backup = if pack.exists() {
+        let path = parent.join(format!("{prev_prefix}{}", std::process::id()));
+        fs::rename(pack, &path)?;
+        Some(path)
+    } else {
+        None
+    };
+    if let Err(err) = rename_fn(staged, pack) {
+        if let Some(backup_path) = backup {
+            if let Err(rollback_err) = fs::rename(&backup_path, pack) {
+                return Err(asset_error(format!(
+                    "pack cutover failed ({err}) and rollback failed ({rollback_err})"
+                )));
+            }
+        }
+        return Err(asset_error(format!(
+            "pack cutover failed and previous generation was restored: {err}"
+        )));
+    }
+    if let Some(backup_path) = backup {
+        remove_folder(&backup_path)?;
+    }
+    Ok(())
 }
 
 /// Check whether `pack/derived.txt` and `pack/manifest.json` already match the
@@ -711,5 +817,125 @@ mod tests {
         )
         .unwrap();
         assert_eq!(check_derived_stamp_current(&pack), Some(true));
+    }
+
+    #[test]
+    fn pack_publish_fixture_validates_rolls_back_and_recovers_cutovers() {
+        #[derive(serde::Deserialize)]
+        struct Scenario {
+            id: String,
+            expect: String,
+            live_version: Option<String>,
+            staged_version: Option<String>,
+            staged_stamp_mismatch: Option<bool>,
+            inject_rename_error: Option<bool>,
+            backup_version: Option<String>,
+            backup_suffix: Option<String>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Fixture {
+            schema_version: u8,
+            scenarios: Vec<Scenario>,
+        }
+        let fixture: Fixture = serde_json::from_str(include_str!(
+            "../../../../fixtures/behavior/pack-publish-v1.json"
+        ))
+        .expect("pack publish fixture");
+        assert_eq!(fixture.schema_version, 1);
+
+        let stamp_for = |ver: &str| {
+            format!("version {ver}\ncode {DERIVATIONS_KEY}\nderivations {DERIVATIONS_VERSION}\n")
+        };
+        let write_gen = |dir: &Path, ver: &str, stamp: &str| {
+            fs::create_dir_all(dir).unwrap();
+            let st = DerivedState::new(
+                ver,
+                "0123456789abcdef0123456789abcdef",
+                "enUS",
+                "enUS",
+                DERIVATIONS_VERSION,
+                Default::default(),
+            );
+            state::save_atomic(dir, &st).unwrap();
+            state::write_atomic_bytes(&dir.join(STAMP), stamp.as_bytes()).unwrap();
+        };
+
+        for scenario in fixture.scenarios {
+            let root = tempfile::tempdir().unwrap();
+            let name = "runtime-pack";
+            let pack = root.path().join(name);
+            let staged = root.path().join(format!("{name}.new.1"));
+            match scenario.expect.as_str() {
+                "committed" => {
+                    let live = scenario.live_version.as_deref().unwrap();
+                    let next = scenario.staged_version.as_deref().unwrap();
+                    let next_stamp = stamp_for(next);
+                    write_gen(&pack, live, &stamp_for(live));
+                    write_gen(&staged, next, &next_stamp);
+                    commit_generation(root.path(), name, &pack, &staged, &next_stamp)
+                        .expect("normal cutover succeeds");
+                    assert_eq!(fs::read_to_string(pack.join(STAMP)).unwrap(), next_stamp);
+                    assert!(!staged.exists());
+                }
+                "kept_live" => {
+                    let live = scenario.live_version.as_deref().unwrap();
+                    let live_stamp = stamp_for(live);
+                    write_gen(&pack, live, &live_stamp);
+                    let bad_stamp = if scenario.staged_stamp_mismatch.unwrap_or(false) {
+                        "version bad\n"
+                    } else {
+                        &live_stamp
+                    };
+                    write_gen(&staged, "bad", bad_stamp);
+                    assert!(
+                        commit_generation(root.path(), name, &pack, &staged, &stamp_for("gen2"))
+                            .is_err(),
+                        "{}",
+                        scenario.id
+                    );
+                    assert_eq!(fs::read_to_string(pack.join(STAMP)).unwrap(), live_stamp);
+                }
+                "rolled_back" => {
+                    let live = scenario.live_version.as_deref().unwrap();
+                    let next = scenario.staged_version.as_deref().unwrap();
+                    let live_stamp = stamp_for(live);
+                    let next_stamp = stamp_for(next);
+                    write_gen(&pack, live, &live_stamp);
+                    write_gen(&staged, next, &next_stamp);
+                    let fail = scenario.inject_rename_error.unwrap_or(false);
+                    let res = commit_generation_with(
+                        root.path(),
+                        name,
+                        &pack,
+                        &staged,
+                        &next_stamp,
+                        |_, _| {
+                            if fail {
+                                Err(io::Error::other("simulated rename failure"))
+                            } else {
+                                Ok(())
+                            }
+                        },
+                    );
+                    assert!(res.is_err(), "{}", scenario.id);
+                    assert!(pack.exists(), "live pack must be rolled back");
+                    assert_eq!(fs::read_to_string(pack.join(STAMP)).unwrap(), live_stamp);
+                }
+                "recovered" => {
+                    let backup_ver = scenario.backup_version.as_deref().unwrap();
+                    let backup_stamp = stamp_for(backup_ver);
+                    let backup = root.path().join(format!(
+                        "{name}.{}",
+                        scenario.backup_suffix.as_deref().unwrap()
+                    ));
+                    write_gen(&backup, backup_ver, &backup_stamp);
+                    assert!(!pack.exists());
+                    let recovered = recover_interrupted_cutover(root.path(), name, &pack).unwrap();
+                    assert!(recovered, "{}", scenario.id);
+                    assert_eq!(fs::read_to_string(pack.join(STAMP)).unwrap(), backup_stamp);
+                }
+                other => panic!("unexpected scenario expectation {other}"),
+            }
+        }
     }
 }
