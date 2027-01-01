@@ -1,17 +1,17 @@
 name: Project Board Sync
 
 on:
-  pull_request_target:
-    types: [closed]
+  push:
+    branches: [main]
   issues:
     types: [closed]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   sync:
-    if: github.event_name == 'issues' || github.event.pull_request.merged == true
     runs-on: ubuntu-latest
     steps:
       - name: Check PROJECT_SYNC_TOKEN
@@ -37,7 +37,7 @@ jobs:
             const repoOwner = context.repo.owner;
             const repoName = context.repo.repo;
 
-            // Never checks out PR code; operates strictly on GitHub event metadata.
+            // Operates strictly on GitHub event metadata; never checks out PR code.
             const projectQuery = `
               query($owner: String!, $number: Int!, $cursor: String) {
                 user(login: $owner) {
@@ -100,7 +100,7 @@ jobs:
             `;
 
             let projectId = null;
-            let fields = new Map();
+            const fields = new Map();
             const items = [];
             let cursor = null;
 
@@ -193,48 +193,58 @@ jobs:
               }
             };
 
-            if (context.eventName === "pull_request_target") {
-              const pr = context.payload.pull_request;
-              const text = `${pr.title || ""}\n${pr.body || ""}`;
-              const matched = new Set();
-
-              const issueRe = /(?:Refs?|Fixes?|Closes?|Resolves?|Part of)\s+(?:leafall903\/EURYDICE)?#(\d+)/gi;
-              for (const m of text.matchAll(issueRe)) {
-                const num = Number(m[1]);
-                const item = byIssue.get(num);
-                if (item) matched.add(item);
-              }
-              const fidRe = /\b(F-[A-Z]\d{2})\b/g;
-              for (const m of text.matchAll(fidRe)) {
-                const item = byFid.get(m[1]);
-                if (item) matched.add(item);
-              }
-
+            if (context.eventName === "push") {
+              const { data: prs } = await github.rest.repos.listPullRequestsAssociatedWithCommit({
+                owner: repoOwner,
+                repo: repoName,
+                commit_sha: context.sha,
+              });
+              const mergedPrs = prs.filter((pr) => Boolean(pr.merged_at));
               const newlySatisfied = new Set();
-              for (const item of matched) {
-                if (item.content.state !== "OPEN") continue;
-                const num = item.content.number;
-                await setSelect(item.id, statusField, "REVIEW");
-                await setSelect(item.id, gateField, "Code Merged - Awaiting Live 104319");
-                await github.rest.issues.addLabels({
-                  owner: repoOwner,
-                  repo: repoName,
-                  issue_number: num,
-                  labels: ["evidence/live-pending"],
-                });
-                await github.rest.issues.createComment({
-                  owner: repoOwner,
-                  repo: repoName,
-                  issue_number: num,
-                  body: `Merged in #${pr.number}. Moved to \`REVIEW\` (\`evidence/live-pending\`) pending live verification.`,
-                });
-                newlySatisfied.add(num);
-                core.info(`Advanced #${num} to REVIEW from PR #${pr.number}`);
+
+              for (const pr of mergedPrs) {
+                const text = `${pr.title || ""}\n${pr.body || ""}`;
+                const matched = new Set();
+
+                const issueRe = /(?:Refs?|Fixes?|Closes?|Resolves?|Part of)\s+(?:leafall903\/EURYDICE)?#(\d+)/gi;
+                for (const m of text.matchAll(issueRe)) {
+                  const num = Number(m[1]);
+                  const item = byIssue.get(num);
+                  if (item) matched.add(item);
+                }
+                const fidRe = /\b(F-[A-Z]\d{2})\b/g;
+                for (const m of text.matchAll(fidRe)) {
+                  const item = byFid.get(m[1]);
+                  if (item) matched.add(item);
+                }
+
+                for (const item of matched) {
+                  if (item.content.state !== "OPEN") continue;
+                  const num = item.content.number;
+                  const currentStatus = getSelect(item, "Status");
+                  if (currentStatus === "DONE") continue;
+                  await setSelect(item.id, statusField, "REVIEW");
+                  await setSelect(item.id, gateField, "Code Merged - Awaiting Live 104319");
+                  await github.rest.issues.addLabels({
+                    owner: repoOwner,
+                    repo: repoName,
+                    issue_number: num,
+                    labels: ["evidence/live-pending"],
+                  });
+                  if (currentStatus !== "REVIEW") {
+                    await github.rest.issues.createComment({
+                      owner: repoOwner,
+                      repo: repoName,
+                      issue_number: num,
+                      body: `Merged in #${pr.number}. Moved to \`REVIEW\` (\`evidence/live-pending\`) pending live verification.`,
+                    });
+                  }
+                  newlySatisfied.add(num);
+                  core.info(`Advanced #${num} to REVIEW from PR #${pr.number}`);
+                }
               }
 
-              if (newlySatisfied.size > 0) {
-                await unlockDependents(newlySatisfied);
-              }
+              await unlockDependents(newlySatisfied);
             } else if (context.eventName === "issues") {
               const num = context.payload.issue.number;
               const item = byIssue.get(num);
@@ -256,4 +266,6 @@ jobs:
               }
 
               await unlockDependents(new Set([num]));
+            } else if (context.eventName === "workflow_dispatch") {
+              await unlockDependents(new Set());
             }
