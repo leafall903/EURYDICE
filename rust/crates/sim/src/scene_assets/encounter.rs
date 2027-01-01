@@ -99,8 +99,21 @@ impl SceneAssets {
         if map.free_for_all || !matches!(map.team_sizes.as_slice(), [1..=u8::MAX, 0]) {
             return Err(invalid("encounter requires a single defending player team"));
         }
+        let mut variables = self.encounter_variables(&map, None)?;
+        rules.apply_mode_variables(&mut variables);
+        let Some(Value::Asset(difficulty)) = variables.shift_remove(&DIFFICULTY_SETTING) else {
+            return Err(invalid("missing custom encounter difficulty"));
+        };
+        self.prepare_encounter(map, Some(slot), variables, difficulty)
+    }
+
+    pub(super) fn encounter_variables(
+        &self,
+        map: &GameMap,
+        challenge: Option<u32>,
+    ) -> io::Result<Variables> {
         let mut variables = authored_mode_variables(&self.graphs, map.mode_guid)
-            .ok_or_else(|| invalid("missing authored custom encounter mode variables"))?;
+            .ok_or_else(|| invalid("missing authored encounter mode variables"))?;
         for id in [DIFFICULTY_SETTING, ENDLESS_SETTING] {
             if let Some(value) = self.graphs.mode_ruleset_value(map.mode_guid, 0, id) {
                 variables.entry(id).or_insert(value);
@@ -110,14 +123,17 @@ impl SceneAssets {
             let preset = self
                 .graphs
                 .preset_mode_variables(map.mode_guid, map.preset_guid)
-                .ok_or_else(|| invalid("missing authored custom encounter preset"))?;
+                .ok_or_else(|| invalid("encounter preset does not belong to this mode"))?;
+            if challenge.is_some_and(|flag| {
+                preset.get(&flag) != Some(&crate::script_graph::ModeValue::Bool(true))
+            }) {
+                return Err(invalid(
+                    "encounter preset does not enable the requested challenge",
+                ));
+            }
             variables.extend(preset.iter().map(|(&id, &value)| (id, Value::from(value))));
         }
-        rules.apply_mode_variables(&mut variables);
-        let Some(Value::Asset(difficulty)) = variables.shift_remove(&DIFFICULTY_SETTING) else {
-            return Err(invalid("missing custom encounter difficulty"));
-        };
-        self.prepare_encounter(map, Some(slot), variables, difficulty)
+        Ok(variables)
     }
 
     pub(super) fn encounter_roots(&self, mode_guid: u64) -> io::Result<(u32, u32)> {

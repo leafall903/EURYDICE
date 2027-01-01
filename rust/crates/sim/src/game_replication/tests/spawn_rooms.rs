@@ -8,6 +8,8 @@ use crate::{
     vitals::Death,
 };
 
+mod membership;
+
 macro_rules! prepared_room {
     ($name:ident, $map:expr, $mode:expr, $team:expr) => {
         #[test]
@@ -677,18 +679,20 @@ fn practice_range_target_console_prompt_picker_and_hero_swap_end_to_end() {
         Some(chosen_hero),
         "PickTargetHero must switch the target bot to the chosen hero"
     );
-    let retired = scene.simulation_mut().take_retired_enemies();
-    let created = scene.simulation_mut().take_created();
-    assert!(
-        retired.contains(&initial_bot),
-        "old target bot entity must be retired"
-    );
-    assert_eq!(created.len(), 1, "new target bot entity must be created");
-    let new_bot = created[0].entity;
+    let (sim, queries) = scene.bot_simulation();
+    let mut changes = sim.finish_tick(&queries, tick, now).unwrap();
+    assert_eq!(changes.len(), 1, "expected a single target replacement");
+    let change = changes.pop().unwrap();
+    assert_eq!(change.retired, initial_bot);
+    let new_bot = change.created.entity;
     assert_ne!(new_bot, initial_bot);
-    world.retire_enemy(initial_bot);
-    world.create_bot(created[0].clone());
-    world.created.insert(new_bot);
+    assert!(!sim.take_retired_enemies().contains(&initial_bot));
+    assert!(!sim.take_created().iter().any(|u| u.entity == new_bot));
+    world.replace_bot(change);
+    assert!(!world.identity_ready(new_bot));
+    flush(&mut world);
+    assert!(world.identity_ready(new_bot));
+    assert!(!world.identity_ready(initial_bot));
 
     for _ in 0..6 {
         world.present(&scene, tick).unwrap();
@@ -720,4 +724,68 @@ fn practice_range_target_console_prompt_picker_and_hero_swap_end_to_end() {
             .any(|state| state.possessed == Some(new_bot)),
         "target bot controller must update Component 123 possession to the swapped hero body"
     );
+
+    // A reply addressed to the persistent owner must not outlive the interaction.
+    let contract: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/target-picker-lifetime-v1.json"
+    ))
+    .unwrap();
+    let mut stale = vec![0; 4];
+    stale.extend_from_slice(&initial_target_hero.to_le_bytes());
+    stale.extend_from_slice(&[1, 1]);
+    stale.extend_from_slice(&[0; 8]);
+    let reply = make_msg(OWNER, PICK_TARGET_HERO, stale);
+    for key in ["closed_replacements", "departed_replacements"] {
+        if key == "departed_replacements" {
+            let params: Vec<u8> =
+                serde_json::from_value(contract["input"]["opener"].clone()).unwrap();
+            world
+                .game_message(
+                    &mut scene,
+                    &viewer,
+                    tick,
+                    now,
+                    RETAIL_QUANTA,
+                    &make_msg(OWNER, crate::game_parameters::OPEN_OR_CLOSE, params),
+                )
+                .unwrap();
+            assert!(world.practice_target_picker_open);
+            assert!(!world.select_open);
+            let mut far = near_pos;
+            far[0] += contract["input"]["departure_offset"].as_f64().unwrap();
+            let mover = scene.player_spawn_mover_at(hero.body, 0, far, 0).unwrap();
+            scene.simulation_mut().player_body_mut(body).unwrap().mover = mover;
+            assert!(!world.near_practice_console(&scene));
+        }
+        tick += 1;
+        now += Duration::from_millis(16);
+        world
+            .game_message(&mut scene, &viewer, tick, now, RETAIL_QUANTA, &reply)
+            .unwrap();
+        assert!(!world.practice_target_picker_open);
+        assert_eq!(
+            scene.simulation().practice_target_hero(),
+            Some(chosen_hero),
+            "{key}"
+        );
+        let (sim, queries) = scene.bot_simulation();
+        let changes = sim.finish_tick(&queries, tick, now).unwrap();
+        assert_eq!(
+            changes.len(),
+            contract["expected"][key].as_u64().unwrap() as usize,
+            "{key}"
+        );
+    }
+    for _ in 0..6 {
+        world.present(&scene, tick).unwrap();
+        world
+            .queue_custom_mode_presentation(&scene, tick, 0, now)
+            .unwrap();
+        world.prepare_body_updates(scene.simulation_mut());
+        flush(&mut world);
+    }
+    let closed = contract["expected"]["picker_body_after_departure"]
+        .as_u64()
+        .unwrap() as u32;
+    assert_eq!(world.controller_target_console, Some((closed, chosen_hero)));
 }

@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "case_id": "boundary-body-transfer-v1",
+  "target_build": 104319,
+  "source": "Synthetic lethal volume centered on a controlled body during a script-requested transfer. A paired safe run establishes the actual transfer frame.",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "pending",
+  "input": {
+    "half_extent": 0.5,
+    "respawn_delay_ms": 3000
+  },
+  "expected": {
+    "safe_detached_bodies": 1,
+    "boundary_deaths": 1,
+    "boundary_detached_bodies": 0
+  }
+}

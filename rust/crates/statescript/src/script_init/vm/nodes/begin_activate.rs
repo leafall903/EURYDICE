@@ -128,7 +128,12 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             StateKind::FreeFlight => self.begin_free_flight(key, node)?,
             StateKind::WallCollisionDetector => self.begin_wall_collision_detector(key, node)?,
             StateKind::DirectionalDash => self.begin_directional_dash(key, node)?,
-            StateKind::SurfaceTargetControl => self.refresh_surface_target_control(key, node)?,
+            StateKind::SurfaceTargetControl => {
+                self.refresh_surface_target_control(key, node)?;
+                // A sibling state can publish the minimum elevation after
+                // activation. Keep sampling even when the first read is null.
+                self.register_tick(key, self.machine.now_ms);
+            }
             StateKind::MotionCurveControl => {
                 self.tick_motion_curve_control(key, node)?;
                 self.register_tick(key, self.machine.now_ms);

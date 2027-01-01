@@ -56,6 +56,10 @@ impl WorldCombat for RoomScriptWorld<'_> {
         self.ecs_summoner_beam_damage(site, target, amount)
     }
 
+    fn supports_owner_beam_damage(&self, site: Site) -> bool {
+        self.npc_pair().is_none() && self.is_owner_site(site)
+    }
+
     fn can_break_breakables(&self, site: Site) -> bool {
         self.spatial_frame().is_some()
             && self.subject_comp().is_some_and(|s| site.entity == s.entity)

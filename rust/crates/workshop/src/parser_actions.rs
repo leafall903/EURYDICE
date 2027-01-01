@@ -18,7 +18,7 @@ pub(crate) fn parse_action_stmt(
     parser.skip_ws();
     let name_pos = parser.pos();
     let name = parser.parse_workshop_name()?;
-    let args = if parser.try_consume_str("(") {
+    let mut args = if parser.try_consume_str("(") {
         let parsed = parser.parse_arg_list()?;
         parser.skip_ws();
         if !parser.eof() {
@@ -41,6 +41,16 @@ pub(crate) fn parse_action_stmt(
         Vec::new()
     };
     let lower = name.to_ascii_lowercase();
+    match lower.as_str() {
+        "create effect" | "create beam effect" | "create in-world text" => {
+            join_reevaluation(&mut args, 5)
+        }
+        "create hud text" => join_reevaluation(&mut args, 9),
+        "create icon" => join_reevaluation(&mut args, 3),
+        "create progress bar hud text" => join_reevaluation(&mut args, 7),
+        "create progress bar in-world text" => join_reevaluation(&mut args, 8),
+        _ => {}
+    }
 
     match lower.as_str() {
         "start forcing dummy bot name"
@@ -51,7 +61,59 @@ pub(crate) fn parse_action_stmt(
         | "set match time"
         | "pause match time"
         | "unpause match time" => Ok(WorkshopAction::RoomAction { name: lower, args }),
-        "create effect"
+        "create progress bar hud text" if !(8..=9).contains(&args.len()) => Err(syntax_err(
+            src,
+            name_pos,
+            "Create Progress Bar HUD Text expects 8 or 9 arguments",
+        )),
+        "create progress bar in-world text" if !(9..=10).contains(&args.len()) => Err(syntax_err(
+            src,
+            name_pos,
+            "Create Progress Bar In-World Text expects 9 or 10 arguments",
+        )),
+        "destroy progress bar hud text" | "destroy progress bar in-world text"
+            if args.len() != 1 =>
+        {
+            Err(syntax_err(
+                src,
+                name_pos,
+                "Destroy Progress Bar expects one text ID",
+            ))
+        }
+        "destroy all progress bar hud text" | "destroy all progress bar in-world text"
+            if !args.is_empty() =>
+        {
+            Err(syntax_err(
+                src,
+                name_pos,
+                "Destroy All Progress Bar takes no arguments",
+            ))
+        }
+        "create icon" if !(5..=6).contains(&args.len()) => Err(syntax_err(
+            src,
+            name_pos,
+            "Create Icon expects 5 or 6 arguments",
+        )),
+        "destroy icon" if args.len() != 1 => Err(syntax_err(
+            src,
+            name_pos,
+            "Destroy Icon expects one argument",
+        )),
+        "destroy all icons" if !args.is_empty() => Err(syntax_err(
+            src,
+            name_pos,
+            "Destroy All Icons takes no arguments",
+        )),
+        "create progress bar hud text"
+        | "destroy progress bar hud text"
+        | "destroy all progress bar hud text"
+        | "create progress bar in-world text"
+        | "destroy progress bar in-world text"
+        | "destroy all progress bar in-world text"
+        | "create icon"
+        | "destroy icon"
+        | "destroy all icons"
+        | "create effect"
         | "create beam effect"
         | "create in-world text"
         | "destroy effect"
@@ -1033,13 +1095,15 @@ fn try_parse_assignment(
             b')' => paren_depth = paren_depth.saturating_sub(1),
             b'[' => bracket_depth += 1,
             b']' => bracket_depth = bracket_depth.saturating_sub(1),
-            b'+' | b'-' | b'*' | b'/'
+            b'+' | b'-' | b'*' | b'/' | b'%' | b'^'
                 if paren_depth == 0 && bracket_depth == 0 && bytes.get(i + 1) == Some(&b'=') =>
             {
                 let op = match b {
                     b'+' => WorkshopModifyOp::Add,
                     b'-' => WorkshopModifyOp::Subtract,
                     b'*' => WorkshopModifyOp::Multiply,
+                    b'%' => WorkshopModifyOp::Modulo,
+                    b'^' => WorkshopModifyOp::RaiseToPower,
                     _ => WorkshopModifyOp::Divide,
                 };
                 let value = parse_complete_expr(src, start + i + 2, end)?;
@@ -1123,6 +1187,8 @@ fn parse_modify_op(
         "subtract" => Ok(WorkshopModifyOp::Subtract),
         "multiply" => Ok(WorkshopModifyOp::Multiply),
         "divide" => Ok(WorkshopModifyOp::Divide),
+        "modulo" => Ok(WorkshopModifyOp::Modulo),
+        "raise to power" => Ok(WorkshopModifyOp::RaiseToPower),
         "min" => Ok(WorkshopModifyOp::Min),
         "max" => Ok(WorkshopModifyOp::Max),
         "append to array" => Ok(WorkshopModifyOp::AppendToArray),
@@ -1139,4 +1205,32 @@ fn parse_modify_op(
 /// `None` as a reevaluation choice. Some languages write it and `Null` with one word.
 fn is_none_label(expr: &WorkshopExpr) -> bool {
     matches!(expr, WorkshopExpr::Null) || expr_as_label(expr).eq_ignore_ascii_case("none")
+}
+
+// A localized reevaluation label can translate to a list with internal commas.
+// Only combine its descriptive words at the defined input, never other arguments.
+fn join_reevaluation(args: &mut Vec<WorkshopExpr>, index: usize) {
+    let Some(WorkshopExpr::Ident(first)) = args.get(index) else {
+        return;
+    };
+    let mut label = first.clone();
+    for (offset, item) in args[index + 1..].iter().enumerate() {
+        let WorkshopExpr::Ident(next) = item else {
+            return;
+        };
+        let lower = next.to_ascii_lowercase();
+        let field = lower.strip_prefix("and ").unwrap_or(&lower);
+        if !matches!(
+            field,
+            "position" | "radius" | "string" | "sort order" | "color" | "values"
+        ) {
+            return;
+        }
+        label.push(' ');
+        label.push_str(next);
+        if lower.starts_with("and ") {
+            args.splice(index..=index + 1 + offset, [WorkshopExpr::Ident(label)]);
+            return;
+        }
+    }
 }

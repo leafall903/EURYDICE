@@ -340,6 +340,7 @@ use self::encounter::SpawnAnchor;
 pub(crate) use self::encounter::SpawnAnchors;
 pub use self::prepared::PreparedScene;
 pub(crate) use self::queries::BotQueries;
+pub use self::queries::ReturnFrame;
 
 impl SceneAssets {
     /// Fail-fast completeness self-check confirming every playable hero can be
@@ -471,7 +472,7 @@ impl SceneAssets {
 
     pub fn prepare_junkenstein(
         &self,
-        map: GameMap,
+        mut map: GameMap,
         card: JunkensteinCard,
         admitted_team: u8,
     ) -> io::Result<PreparedScene> {
@@ -479,22 +480,25 @@ impl SceneAssets {
             .graphs
             .mode_scripts(map.mode_guid)
             .is_some_and(|s| s.is_pve_encounter())
-            || map.mode_guid != card.mode
-            || map.team_sizes.first() != Some(&card.players)
+            || map.mode_guid_typed() != orpheus_core::ModeGuid::new(card.mode)
+            || map.free_for_all
+            || map.team_sizes.as_slice() != [card.players, 0]
             || admitted_team != 0
         {
             return Err(invalid(
                 "Junkenstein queue does not match the admitted map and roster",
             ));
         }
-        let mut variables = authored_mode_variables(&self.graphs, card.mode)
-            .ok_or_else(|| invalid("Junkenstein mode variables are missing"))?;
-        if let Some(challenge) = card.challenge {
-            variables.insert(challenge, Value::Bool(true));
-            if challenge == 0x7d62 {
-                variables.insert(0x7e0f, Value::Float(1.0));
-            }
+        if let (0, Some(flag)) = (map.preset_guid, card.challenge) {
+            map.preset_guid = self
+                .graphs
+                .unique_preset_with_flag(card.mode, flag)
+                .ok_or_else(|| invalid("missing or ambiguous encounter selector"))?;
         }
+        let mut variables = self.encounter_variables(&map, card.challenge)?;
+        // Several queue cards share a preset but supply different difficulty
+        // values to the authored query. Leave the initial write to the graph.
+        variables.shift_remove(&encounter::DIFFICULTY_SETTING);
         let mut scene = self.prepare_encounter(map, None, variables, card.difficulty)?;
         scene.junkenstein_validation = self
             .junkenstein_validation
@@ -916,6 +920,19 @@ impl SceneAssets {
             .collect();
         map.placeables.retain(|id| !replaced.contains(id));
         simulation.set_environment(environment);
+        // Establish recipients before the mode publishes its startup messages.
+        let direct = simulation.mount_direct_placements(
+            &self.graphs,
+            crate::game_combat::placed_messages::direct::SceneBindings {
+                catalog: &self.maps,
+                map: &map,
+                areas: &receivers,
+                route_effects: &route_gate_effects,
+                packs: &health_packs,
+                gate: junkenstein_gate.as_ref(),
+            },
+            &variables,
+        )?;
         if let Some(pvp) = pvp {
             simulation.mount_pvp_objective(
                 &self.graphs,
@@ -962,7 +979,8 @@ impl SceneAssets {
         if let Some(membership) = membership {
             simulation.world.insert_resource(membership);
         }
-        if !receivers.is_empty()
+        if direct
+            || !receivers.is_empty()
             || routes_membership
             || !health_packs.is_empty()
             || self.graphs.uses_room_spatial_frame()
@@ -985,7 +1003,7 @@ impl SceneAssets {
             simulation.enable_movement_contacts(map.free_for_all, Arc::clone(&self.movers));
         }
         simulation.set_script_graphs(Arc::clone(&self.graphs), map.mode_guid);
-        if start_mode.is_some() && !receivers.is_empty() {
+        if (start_mode.is_some() || map.preset_guid != 0) && !receivers.is_empty() {
             crate::room_script_world::components::mount_area_rules(
                 &mut simulation.world,
                 &self.graphs,
@@ -1025,6 +1043,7 @@ impl SceneAssets {
         .ok()
         .map(Arc::new);
         let mut scene = PreparedScene {
+            return_budget: Default::default(),
             map,
             custom_slot,
             #[cfg(any(test, feature = "inspector", feature = "test-support"))]

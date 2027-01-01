@@ -1,0 +1,20 @@
+{
+  "source": "Owner confirmation leases for multiple reports in one activation.",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "Check each shot with delayed reports and independent definitions.",
+  "schema_version": 1,
+  "case_id": "projectile-primary-reservation-v1",
+  "target_build": 104319,
+  "scope": "Two ordinal shots in one activation and an independent projectile definition. Frame leases are unique per definition.",
+  "input": {
+    "first_frame": 120,
+    "second_frame": 124,
+    "second_ends": 130,
+    "first_ends": 139
+  },
+  "expected": {
+    "first_frames": [120],
+    "second_frames": [124],
+    "independent_frames": [120, 124]
+  }
+}

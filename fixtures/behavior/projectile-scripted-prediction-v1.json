@@ -1,0 +1,22 @@
+{
+  "source": "Scripted projectile introduction, frame aliases and owner confirmations.",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "Compare launch, delayed recognition and teardown in owner and observer views.",
+  "schema_version": 1,
+  "case_id": "projectile-scripted-prediction-v1",
+  "target_build": 104319,
+  "scope": "Synthetic owner reports and lease confirmations. Original-client rendering requires a separate check.",
+  "input": {
+    "shot_frame": 1000,
+    "lost_frame": 1002,
+    "introduction_frame": 1005,
+    "delayed_frame": 1009,
+    "end_tick": 1015
+  },
+  "expected": {
+    "scripted_confirm_frames": [1000],
+    "ordinary_confirm_frames": [1000, 1005],
+    "scripted_release_count": 1,
+    "disabled_lease_count": 0
+  }
+}

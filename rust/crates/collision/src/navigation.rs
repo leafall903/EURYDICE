@@ -397,7 +397,10 @@ pub fn walk_edge(
 
 type Address = (i32, i32, i32);
 
-#[derive(PartialEq)]
+mod grid;
+pub use grid::{GridProgress, GridSearch};
+
+#[derive(Debug, PartialEq)]
 struct QueueEntry {
     score: f64,
     cost: f64,
@@ -421,6 +424,7 @@ impl Ord for QueueEntry {
     }
 }
 
+#[derive(Debug)]
 struct Visit {
     point: Vec3,
     cost: f64,
@@ -539,177 +543,13 @@ pub fn find_path(
     goal: Vec3,
     options: &PathOptions,
 ) -> PathQuery {
-    if !agent.is_valid()
-        || !options.is_valid()
-        || !start.into_iter().chain(goal).all(f64::is_finite)
-    {
-        return PathQuery::Unknown;
-    }
-    let start_point = match snap_endpoint(scene, agent, start) {
-        GroundQuery::Walkable(hit) => [start[0], hit.y, start[2]],
-        GroundQuery::Unwalkable(_) | GroundQuery::NoSurface => return PathQuery::NoPath,
-        GroundQuery::Unknown => return PathQuery::Unknown,
-        GroundQuery::Error(err) => return PathQuery::Error(err),
-    };
-    let goal_point = match snap_endpoint(scene, agent, goal) {
-        GroundQuery::Walkable(hit) => [goal[0], hit.y, goal[2]],
-        GroundQuery::Unwalkable(_) | GroundQuery::NoSurface => return PathQuery::NoPath,
-        GroundQuery::Unknown => return PathQuery::Unknown,
-        GroundQuery::Error(err) => return PathQuery::Error(err),
-    };
-    match capsule_clearance(scene, contacts, agent, start_point, start_point) {
-        ClearanceQuery::Clear => {}
-        ClearanceQuery::Blocked => return PathQuery::NoPath,
-        ClearanceQuery::Unknown => return PathQuery::Unknown,
-        ClearanceQuery::Error(err) => return PathQuery::Error(err),
-    }
-    match capsule_clearance(scene, contacts, agent, goal_point, goal_point) {
-        ClearanceQuery::Clear => {}
-        ClearanceQuery::Blocked => return PathQuery::NoPath,
-        ClearanceQuery::Unknown => return PathQuery::Unknown,
-        ClearanceQuery::Error(err) => return PathQuery::Error(err),
-    }
-    let vertical_limit = agent.step_up + agent.step_down + 0.25;
-    let vertical_bucket = agent.edge_step();
-    if planar_distance(start_point, goal_point) <= options.goal_tolerance
-        && (start_point[1] - goal_point[1]).abs() <= vertical_limit
-    {
-        return PathQuery::Found(vec![start_point]);
-    }
-    let direct_limit = options.grid_step * 16.0;
-    if planar_distance(start_point, goal_point) <= direct_limit {
-        match walk_edge(
-            scene,
-            contacts,
-            agent,
-            start_point,
-            goal_point[0],
-            goal_point[2],
-        ) {
-            EdgeQuery::Walkable(landed) => {
-                if (landed[1] - goal_point[1]).abs() <= vertical_limit {
-                    return PathQuery::Found(vec![start_point, landed]);
-                }
-            }
-            EdgeQuery::Blocked => {}
-            EdgeQuery::Unknown => return PathQuery::Unknown,
-            EdgeQuery::Error(err) => return PathQuery::Error(err),
+    let mut search = GridSearch::new(*agent, start, goal, *options, 0);
+    match search.advance(scene, contacts, 0, options.max_visited.max(1)) {
+        GridProgress::Complete(outcome) => outcome,
+        GridProgress::Paused | GridProgress::Closed => {
+            unreachable!("fresh query with its full budget")
         }
     }
-
-    let origin = address(0, 0, start_point[1], vertical_bucket);
-    let mut frontier = BinaryHeap::from([Reverse(QueueEntry {
-        score: distance_3d(start_point, goal_point),
-        cost: 0.0,
-        address: origin,
-    })]);
-    let mut visits = HashMap::from([(
-        origin,
-        Visit {
-            point: start_point,
-            cost: 0.0,
-            parent: None,
-            visited: false,
-        },
-    )]);
-    let mut visited_count = 0_usize;
-
-    while let Some(Reverse(entry)) = frontier.pop() {
-        let point = {
-            let visit = visits
-                .get_mut(&entry.address)
-                .expect("queued navigation address");
-            if visit.visited || visit.cost != entry.cost {
-                continue;
-            }
-            visit.visited = true;
-            visit.point
-        };
-        visited_count += 1;
-
-        let planar_left = planar_distance(point, goal_point);
-        if planar_left <= options.goal_tolerance.max(options.grid_step * 1.5)
-            && (point[1] - goal_point[1]).abs() <= vertical_limit * 2.0
-        {
-            if planar_left <= 1e-4 && (point[1] - goal_point[1]).abs() <= vertical_limit {
-                let raw = reconstruct_path(&visits, entry.address, None);
-                return PathQuery::Found(smooth_path(scene, contacts, agent, options, &raw));
-            }
-            if let EdgeQuery::Walkable(landed) =
-                walk_edge(scene, contacts, agent, point, goal_point[0], goal_point[2])
-            {
-                if (landed[1] - goal_point[1]).abs() <= vertical_limit {
-                    let tail = (planar_distance(point, landed) > 1e-3).then_some(landed);
-                    let raw = reconstruct_path(&visits, entry.address, tail);
-                    return PathQuery::Found(smooth_path(scene, contacts, agent, options, &raw));
-                }
-            }
-            if planar_left <= options.goal_tolerance
-                && (point[1] - goal_point[1]).abs() <= vertical_limit
-            {
-                let raw = reconstruct_path(&visits, entry.address, None);
-                return PathQuery::Found(smooth_path(scene, contacts, agent, options, &raw));
-            }
-        }
-
-        if visited_count >= options.max_visited {
-            return if frontier.is_empty() {
-                PathQuery::NoPath
-            } else {
-                PathQuery::BudgetExhausted
-            };
-        }
-
-        for (dx, dz) in DIRECTIONS {
-            let (nx, nz) = (entry.address.0 + dx, entry.address.1 + dz);
-            if nx.abs() > options.max_grid_radius || nz.abs() > options.max_grid_radius {
-                continue;
-            }
-            let est_bucket = address(nx, nz, point[1], vertical_bucket).2;
-            if (-1..=1).any(|db| {
-                visits
-                    .get(&(nx, nz, est_bucket + db))
-                    .is_some_and(|old| old.visited)
-            }) {
-                continue;
-            }
-            let target_x = start_point[0] + f64::from(nx) * options.grid_step;
-            let target_z = start_point[2] + f64::from(nz) * options.grid_step;
-            let EdgeQuery::Walkable(neighbor) =
-                walk_edge(scene, contacts, agent, point, target_x, target_z)
-            else {
-                continue;
-            };
-            let step_cost = distance_3d(point, neighbor);
-            if step_cost <= 1e-6 {
-                continue;
-            }
-            let cost = entry.cost + step_cost;
-            let next = address(nx, nz, neighbor[1], vertical_bucket);
-            if visits
-                .get(&next)
-                .is_some_and(|old| old.visited || cost >= old.cost)
-            {
-                continue;
-            }
-            visits.insert(
-                next,
-                Visit {
-                    point: neighbor,
-                    cost,
-                    parent: Some(entry.address),
-                    visited: false,
-                },
-            );
-            frontier.push(Reverse(QueueEntry {
-                score: cost + distance_3d(neighbor, goal_point),
-                cost,
-                address: next,
-            }));
-        }
-    }
-
-    PathQuery::NoPath
 }
 
 fn reconstruct_path(
@@ -828,6 +668,9 @@ pub fn snap_spawn_points(
 }
 
 #[cfg(test)]
+mod resume_tests;
+
+#[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
 
@@ -838,7 +681,7 @@ mod tests {
 
     const TEST_NAV_CATEGORY: u16 = 0x18;
 
-    fn test_agent() -> NavAgent {
+    pub(super) fn test_agent() -> NavAgent {
         NavAgent {
             stand_radius: 0.5,
             stand_height: 2.0,
@@ -995,8 +838,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn find_path_routes_around_walls_climbs_ramps_and_reports_no_path_budget_and_unknown() {
+    pub(super) fn route_scene() -> (CollisionScene, ContactWorld) {
         // Main floor [-8..8, -2..12] at y=0, plus an elevated ramp at x in [2..6], z in [12..16] rising to y=1.5,
         // and an upper platform [2..6, 16..20] at y=1.5.
         let floor = quad_triangles(
@@ -1051,7 +893,12 @@ mod tests {
             TEST_NAV_CATEGORY,
             0,
         );
-        let (scene, world) = build_scene_and_world(vec![floor, ramp, upper, wall, island]);
+        build_scene_and_world(vec![floor, ramp, upper, wall, island])
+    }
+
+    #[test]
+    fn find_path_routes_around_walls_climbs_ramps_and_reports_no_path_budget_and_unknown() {
+        let (scene, world) = route_scene();
         let agent = test_agent();
         let options = PathOptions::default();
 

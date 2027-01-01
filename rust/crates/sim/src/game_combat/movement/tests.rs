@@ -15,6 +15,8 @@ use crate::{
     mover_settings::{MoverCatalog, MoverSettings},
 };
 
+mod stock_recovery;
+
 #[test]
 fn npc_sweep_blocks_against_the_pose_already_resolved_by_player_input() {
     let fixture: serde_json::Value = serde_json::from_str(include_str!(

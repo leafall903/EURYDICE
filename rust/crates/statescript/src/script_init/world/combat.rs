@@ -75,6 +75,12 @@ pub trait WorldCombat {
     #[must_use]
     fn summoner_beam_damage(&mut self, _site: Site, _target: u32, _amount: f64) -> bool;
 
+    /// An owner body can settle authored beam ticks through the ordinary
+    /// contact queue. NPC pairs instead validate their own ray and pause state.
+    fn supports_owner_beam_damage(&self, _site: Site) -> bool {
+        false
+    }
+
     #[must_use]
     fn emit_contact_effect(
         &mut self,

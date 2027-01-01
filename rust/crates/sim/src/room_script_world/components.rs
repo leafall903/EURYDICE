@@ -35,7 +35,7 @@ use crate::{
     script_graph::{GraphStore, ModelHardpoints},
     script_init::{
         AiControlOverride, AiFacing, AiWeaponOverride, BeamContact, CombatModEntry, DeflectState,
-        MovementSample, PlayScript, RoomMessage, ScriptedMotion, Site, SurfaceTargetMode,
+        MovementSample, PlayScript, RoomCue, RoomMessage, ScriptedMotion, Site, SurfaceTargetMode,
         TargetTagEffects,
     },
     script_wire::Variables,
@@ -414,7 +414,7 @@ pub(crate) struct ScriptTagsAndModsComponent {
     pub(crate) combat_mods: BTreeMap<Site, CombatModEntry>,
     pub(crate) deflect: BTreeMap<Site, DeflectState>,
     pub(crate) display_names: HashMap<Site, u64>,
-    pub(crate) active_auras: BTreeMap<Site, (Vec<u32>, u64, Option<f64>)>,
+    pub(crate) active_auras: BTreeMap<Site, crate::game_combat::AuraRecipients>,
     pub(crate) pet_positions: BTreeMap<u32, ([f64; 3], f64)>,
     pub(crate) bound_projectiles: BTreeSet<u32>,
     pub(crate) spawned_possessables: BTreeMap<u32, u64>,
@@ -528,6 +528,8 @@ pub(crate) struct ScriptAiControlComponent {
 #[derive(Component, Clone, Default)]
 pub(crate) struct ScriptRequestsOutboxComponent {
     pub(crate) script_requests: RoomScriptRequests,
+    /// Direct voice submissions awaiting the VM's duration lookup at the same site.
+    pub(crate) submitted_actor_voice: BTreeMap<Site, RoomCue>,
     pub(crate) projectile_amplification: Option<Arc<crate::game_hitscan::RayAmplification>>,
     pub(crate) projectile_combat_owner: Option<u32>,
 }

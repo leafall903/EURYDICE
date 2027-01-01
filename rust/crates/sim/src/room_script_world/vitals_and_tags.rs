@@ -206,6 +206,14 @@ impl RoomScriptWorld<'_> {
         queued
     }
 
+    pub(super) fn is_placement_source(source: u32) -> bool {
+        // Entity kind zero addresses authored placements. Actor IDs use
+        // the same high bit with a different wire kind.
+        const ENTITY_KIND_MASK: u32 = 0xe000_0000;
+        source & ENTITY_KIND_MASK == crate::room_primitives::MAP_ENTITY_BIT
+            && source != crate::room_primitives::MAP_ENTITY_BIT
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn ecs_queue_modify_health_with_instigator(
         &mut self,
@@ -232,6 +240,29 @@ impl RoomScriptWorld<'_> {
             } else {
                 false
             };
+        }
+        // A recipient script runs on the target, but the applying actor
+        // supplies the healing. Capture both generations before settlement.
+        if target == site.entity
+            && delta > 0.0
+            && impulse.is_none()
+            && self.publication_subject().is_none()
+            && self
+                .subject_comp()
+                .is_some_and(|s| s.entity == target && s.owner == 0 && !s.dead)
+        {
+            if let Some(source) =
+                instigator.filter(|&s| s != target && !Self::is_placement_source(s))
+            {
+                let frame = self.env().spatial_frame.clone();
+                return frame.as_deref().is_some_and(|frame| {
+                    self.requests_mut().is_some_and(|outbox| {
+                        outbox
+                            .script_requests
+                            .queue_recipient_heal(frame, target, delta, tags, source)
+                    })
+                });
+            }
         }
         if self.owner_input().is_some() {
             return self.owner_queue_modify_health_with_instigator(
@@ -764,64 +795,50 @@ impl RoomScriptWorld<'_> {
         if site.entity != sub.entity {
             return false;
         }
+        self.update_aura_recipients(site, targets, effect, parameters)
+    }
+
+    pub(super) fn update_aura_recipients(
+        &mut self,
+        site: Site,
+        targets: &[u32],
+        effect: u64,
+        parameters: &crate::script_wire::Variables,
+    ) -> bool {
+        use crate::game_combat::AuraRecipients;
         let frame = self.env().spatial_frame.clone();
-        if targets.is_empty() {
-            let removed = self
-                .tags_mods_mut()
-                .and_then(|t| t.active_auras.remove(&site));
-            if let (Some(frame), Some(outbox)) = (frame.as_deref(), self.requests_mut()) {
-                if let Some((prev, prev_effect, _)) = removed {
-                    for prev_target in prev {
-                        if crate::script_expr::valid_entity(prev_target) {
-                            outbox.script_requests.queue_detach_aura_status(
-                                frame,
-                                prev_target,
-                                site,
-                                prev_effect,
-                            );
-                        }
-                    }
-                }
-            }
+        if frame.is_none() && !targets.is_empty() {
+            // Startup precedes the first spatial sample. The running state
+            // refreshes every tick, so do not latch an unsent attachment.
             return true;
         }
-        let (previously_latched, prev_effect) = self
+        let previous = self
             .tags_mods()
-            .and_then(|t| t.active_auras.get(&site))
-            .map(|(prev, prev_eff, _)| (prev.clone(), *prev_eff))
-            .unwrap_or_else(|| (Vec::new(), effect));
-        let effect_changed = prev_effect != effect;
-        let Some(tags) = self.tags_mods_mut() else {
+            .and_then(|tags| tags.active_auras.get(&site))
+            .cloned()
+            .unwrap_or_default();
+        let next = AuraRecipients::sample(frame.as_deref(), targets, effect);
+        if previous == next || (previous.is_empty() && next.is_empty()) {
+            return true;
+        }
+        if self.tags_mods().is_none()
+            || !self.requests_mut().is_some_and(|outbox| {
+                outbox.script_requests.queue_aura_transition(
+                    frame.as_deref(),
+                    site,
+                    &previous,
+                    &next,
+                    parameters,
+                )
+            })
+        {
             return false;
-        };
-        tags.active_auras
-            .insert(site, (targets.to_vec(), effect, param));
-        if let (Some(frame), Some(outbox)) = (frame.as_deref(), self.requests_mut()) {
-            for &prev_target in &previously_latched {
-                if crate::script_expr::valid_entity(prev_target)
-                    && (effect_changed || !targets.contains(&prev_target))
-                {
-                    outbox.script_requests.queue_detach_aura_status(
-                        frame,
-                        prev_target,
-                        site,
-                        prev_effect,
-                    );
-                }
-            }
-            for &target in targets {
-                if crate::script_expr::valid_entity(target)
-                    && (effect_changed || !previously_latched.contains(&target))
-                {
-                    outbox.script_requests.queue_attach_aura_status(
-                        frame,
-                        target,
-                        site,
-                        effect,
-                        parameters.clone(),
-                    );
-                }
-            }
+        }
+        let tags = self.tags_mods_mut().expect("checked aura host");
+        if next.is_empty() {
+            tags.active_auras.remove(&site);
+        } else {
+            tags.active_auras.insert(site, next);
         }
         true
     }

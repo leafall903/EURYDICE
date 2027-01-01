@@ -110,6 +110,9 @@ impl WorldDelivery {
                 // `TemporaryControlDelivery::stream` drives it while possessed.
                 self.scene_views.remove(&lease.target);
                 self.observer_clean_identities.remove(&lease.target);
+                // Pet possession supersedes any camera update already in flight.
+                self.death_view_target = None;
+                self.death_view_revision = self.death_view_revision.wrapping_add(1);
                 self.temporary_control = Some(TemporaryControlDelivery {
                     source,
                     lease,
@@ -301,33 +304,53 @@ impl WorldDelivery {
         Ok(())
     }
 
+    pub(super) fn clear_death_spectate(&mut self) {
+        if self.death_started_at.take().is_some() {
+            self.death_view_target = None;
+            self.death_view_revision = self.death_view_revision.wrapping_add(1);
+            self.remove_stale();
+        }
+    }
+
+    pub(super) fn spectate_target_ready(&self, target: u32) -> bool {
+        self.actor_contact_ready(target)
+            && (self.tracks_current_bot(target)
+                || self
+                    .remote_players
+                    .get(&target)
+                    .is_some_and(|&(_, life)| life == BotLifetime::Live))
+    }
+
     pub fn advance_death_spectate(
         &mut self,
         simulation: &crate::game_combat::RoomSimulation,
         now: Duration,
     ) {
-        let Some(body) = self.body else {
-            self.death_started_at = None;
-            self.death_view_target = None;
+        let Some(owner) = self
+            .active_body_id()
+            .and_then(|id| simulation.player_body(id))
+            .filter(|body| {
+                body.owner == self.owner
+                    && body.team == self.viewer_team
+                    && simulation.pending_player_respawn(body.id).is_some()
+            })
+        else {
+            self.clear_death_spectate();
             return;
         };
-        if simulation.pending_player_respawn(body.id).is_none() {
-            self.death_started_at = None;
-            self.death_view_target = None;
-            return;
-        }
         let started = *self.death_started_at.get_or_insert(now);
-        if now.saturating_sub(started) < Duration::from_millis(1500) {
+        if now.saturating_sub(started) < Duration::from_millis(1500)
+            || !self.identity_ready(self.owner)
+            || !self.owner_body_ready(owner.id)
+            || self.temporary_control.is_some()
+        {
             return;
         }
-        let own_pos = simulation
-            .player_body(body.id)
-            .map(|s| s.mover.pose().position)
-            .unwrap_or([0.0; 3]);
+        let own_pos = owner.mover.pose().position;
         let next_target = simulation
-            .living_allies_for_spectate(self.viewer_team, body.id.entity)
+            .living_allies_for_spectate(owner.team, owner.id.entity)
             .into_iter()
-            .filter(|(wire, _)| self.created.contains(wire))
+            .filter(|(wire, _)| self.spectate_target_ready(*wire))
             .min_by(|(wa, pa), (wb, pb)| {
                 let da = (pa[0] - own_pos[0])
                     .hypot(pa[2] - own_pos[2])
@@ -339,22 +362,26 @@ impl WorldDelivery {
             })
             .map(|(wire, _)| wire);
         if next_target != self.death_view_target {
-            let target_entity = next_target.unwrap_or(body.id.entity);
+            // A -> B -> A in one death must invalidate the first A's loss report.
+            self.death_view_revision = self.death_view_revision.wrapping_add(1);
+            self.death_view_target = next_target;
+            self.remove_stale();
+            let target_entity = next_target.unwrap_or(owner.id.entity);
             self.push(Record {
                 update: EntityUpdate {
                     entity: self.owner,
                     operation: Some(Operation::Update(vec![Possession::death_spectate(
-                        body.id.entity,
+                        owner.id.entity,
                         target_entity,
                     )])),
                     ..Default::default()
                 },
-                delivery: Delivery::TemporaryPossession {
-                    source: body.id,
+                delivery: Delivery::DeathSpectate {
+                    source: owner.id,
                     target: target_entity,
+                    revision: self.death_view_revision,
                 },
             });
-            self.death_view_target = next_target;
         }
     }
 }

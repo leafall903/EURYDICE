@@ -373,6 +373,29 @@ struct WalkRoute {
     waypoints: VecDeque<[f64; 3]>,
 }
 
+/// Owned by one body, never handed to a replacement with the same wire ID.
+pub(crate) struct ReturnSearch {
+    pub started: u32,
+    pub geometry: u64,
+    pub start: [f64; 3],
+    pub destination: [f64; 3],
+    pub agent: crate::navigation::NavAgent,
+    pub contacts: Option<Arc<ContactWorld>>,
+    pub grid: crate::navigation::GridSearch,
+}
+
+impl std::fmt::Debug for ReturnSearch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReturnSearch")
+            .field("started", &self.started)
+            .field("geometry", &self.geometry)
+            .field("start", &self.start)
+            .field("destination", &self.destination)
+            .field("expanded", &self.grid.expanded())
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug)]
 pub struct Bot {
     pub entity: u32,
@@ -393,6 +416,8 @@ pub struct Bot {
     waypoints: VecDeque<[f64; 3]>,
     walk_route: Option<WalkRoute>,
     patrol_rejoin: Option<[f64; 3]>,
+    pub(crate) return_search: Option<Box<ReturnSearch>>,
+    return_leg: Option<[f64; 3]>,
     collision: Option<PatrolCollision>,
     movement_blockers: Option<(u32, Arc<[CapsulePose]>)>,
     plans: Option<Arc<PatrolPlans>>,
@@ -555,6 +580,8 @@ impl Bot {
             waypoints: VecDeque::new(),
             walk_route: None,
             patrol_rejoin: None,
+            return_search: None,
+            return_leg: None,
             collision: None,
             movement_blockers: None,
             plans: None,
@@ -873,6 +900,7 @@ impl Bot {
                     }
                     self.position = after;
                     self.velocity = velocity;
+                    self.return_leg = None;
                     self.target = None;
                     self.waypoints.clear();
                     self.held = [0; 2];
@@ -939,7 +967,10 @@ impl Bot {
             }
             return Ok(());
         }
-        if self.is_stunned(tick) {
+        // An interrupted patrol retains its authored leg. Do not follow its
+        // obsolete waypoints while waiting for this frame's path allocation.
+        if self.is_stunned(tick) || (self.patrol_rejoin.is_some() && tick >= self.rejoin_retry_tick)
+        {
             self.last_tick = Some(tick);
             self.stop_objective(tick);
             return Ok(());
@@ -1162,6 +1193,7 @@ impl Bot {
     }
 
     pub(in crate::game_bots) fn stand(&mut self) {
+        self.return_leg = None;
         self.pace = 0.0;
         self.velocity = [0.0; 3];
         self.target = None;
@@ -1324,6 +1356,7 @@ impl Bot {
         self.dead = true;
         self.walk_route = None;
         self.patrol_rejoin = None;
+        self.return_search = None;
         self.anchor_return = None;
         self.rejoin_retry_tick = 0;
         self.rejoin_failures = 0;

@@ -1,6 +1,26 @@
 use super::*;
 
 #[test]
+fn selector_requires_one_enabled_boolean_in_the_requested_mode() {
+    let contract: Value = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/queue-encounter-preset-v1.json"
+    ))
+    .unwrap();
+    let mut bundle = fixture();
+    bundle["preset_mode_variables"] = contract["input"]["presets"].clone();
+    let store = GraphStore::from_json(&serde_json::to_vec(&bundle).unwrap()).unwrap();
+    let mode = asset_guid(&contract["input"]["mode"]).unwrap();
+    for row in contract["expected"].as_array().unwrap() {
+        let flag = u32::try_from(row["flag"].as_u64().unwrap()).unwrap();
+        assert_eq!(
+            store.unique_preset_with_flag(mode, flag),
+            asset_guid(&row["expected"])
+        );
+        assert_eq!(store.unique_preset_with_flag(0, flag), None);
+    }
+}
+
+#[test]
 fn mode_seed_preserves_scope_precedence_and_unknown_sources() {
     let contract: Value = serde_json::from_str(include_str!(
         "../../../../../../fixtures/behavior/statescript-area-mode-rules-v1.json"

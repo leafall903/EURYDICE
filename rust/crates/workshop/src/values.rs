@@ -3,6 +3,7 @@
 use crate::{
     ast::{WorkshopBinOp, WorkshopExpr},
     control_flow::parse_team_index,
+    math::{angle_difference, modulo, power, single},
     vm::{
         EvalContext, MAX_ACTIONS_PER_STEP, MAX_ARRAY_LEN, WorkshopPlayerState, WorkshopValue,
         WorkshopVm, bounded_array, values_equal, workshop_button_mask,
@@ -79,16 +80,40 @@ impl WorkshopRng {
     }
 }
 
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn displacement(from: [f64; 3], to: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|i| to[i] - from[i])
+}
+
 pub(crate) fn normalize_vec3(v: [f64; 3]) -> [f64; 3] {
     if !v.iter().all(|c| c.is_finite()) {
         return [0.0; 3];
     }
-    let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    if len > 1e-9 {
+    let len = dot(v, v).sqrt();
+    if len > 0.0 {
         [v[0] / len, v[1] / len, v[2] / len]
     } else {
         [0.0; 3]
     }
+}
+
+// Workshop measures yaw from +Z towards +X and positive pitch downwards.
+fn horizontal_angle([x, _, z]: [f64; 3]) -> f64 {
+    if x == 0.0 && z == 0.0 {
+        0.0
+    } else {
+        x.atan2(z).to_degrees()
+    }
+}
+
+fn vertical_angle(direction: [f64; 3]) -> f64 {
+    -normalize_vec3(direction)[1]
+        .clamp(-1.0, 1.0)
+        .asin()
+        .to_degrees()
 }
 
 /// Maps a Workshop team expression to `None` (All Teams), `Some(0)` (Team 1), or `Some(1)` (Team 2).
@@ -225,7 +250,7 @@ impl WorkshopVm {
         expr: Option<&WorkshopExpr>,
         ctx: &EvalContext<'a>,
     ) -> Option<&'a WorkshopPlayerState> {
-        let entity = expr.and_then(|e| self.eval_expr(e, ctx).as_entity())?;
+        let entity = self.eval_expr(expr?, ctx).first_value().as_entity()?;
         ctx.world.player(entity)
     }
 
@@ -254,6 +279,43 @@ impl WorkshopVm {
                     },
                     ctx,
                 )
+            }
+            "modulo"
+            | "raise to power"
+            | "angle difference"
+            | "arctangent in degrees"
+            | "arctangent in radians" => {
+                let [left, right] = args else {
+                    return WorkshopValue::Null;
+                };
+                let a = self.eval_expr(left, ctx).as_f64();
+                let b = self.eval_expr(right, ctx).as_f64();
+                WorkshopValue::Number(match name {
+                    "modulo" => modulo(a, b),
+                    "raise to power" => power(a, b),
+                    "angle difference" => single(angle_difference(a, b)),
+                    "arctangent in degrees" => single(a.atan2(b).to_degrees()),
+                    _ => single(a.atan2(b)),
+                })
+            }
+            "tangent from degrees"
+            | "tangent from radians"
+            | "arcsine in degrees"
+            | "arcsine in radians"
+            | "arccosine in degrees"
+            | "arccosine in radians" => {
+                let [arg] = args else {
+                    return WorkshopValue::Null;
+                };
+                let x = self.eval_expr(arg, ctx).as_f64();
+                WorkshopValue::Number(single(match name {
+                    "tangent from degrees" => x.to_radians().tan(),
+                    "tangent from radians" => x.tan(),
+                    "arcsine in degrees" => x.asin().to_degrees(),
+                    "arcsine in radians" => x.asin(),
+                    "arccosine in degrees" => x.acos().to_degrees(),
+                    _ => x.acos(),
+                }))
             }
             // --- Deterministic RNG & evaluation control ---
             "random real" => {
@@ -321,6 +383,40 @@ impl WorkshopVm {
                 .map_or(WorkshopValue::Vector([0.0; 3]), |p| {
                     WorkshopValue::Vector(p.velocity)
                 }),
+            "horizontal facing angle of" | "vertical facing angle of" | "horizontal speed of" => {
+                let [player] = args else {
+                    return WorkshopValue::Null;
+                };
+                let Some(p) = self.eval_player(Some(player), ctx) else {
+                    return WorkshopValue::Number(0.0);
+                };
+                WorkshopValue::Number(single(match name {
+                    "horizontal facing angle of" => horizontal_angle(p.facing),
+                    "vertical facing angle of" => vertical_angle(p.facing),
+                    _ => p.velocity[0].hypot(p.velocity[2]),
+                }))
+            }
+            "horizontal angle towards" | "vertical angle towards" | "speed of in direction" => {
+                let [player, target] = args else {
+                    return WorkshopValue::Null;
+                };
+                let player = self.eval_player(Some(player), ctx);
+                let target = self.resolve_point(target, ctx);
+                let Some(p) = player else {
+                    return WorkshopValue::Number(0.0);
+                };
+                WorkshopValue::Number(single(match name {
+                    "horizontal angle towards" => angle_difference(
+                        horizontal_angle(p.facing),
+                        horizontal_angle(displacement(p.position, target)),
+                    ),
+                    "vertical angle towards" => {
+                        vertical_angle(displacement(p.eye_position, target))
+                            - vertical_angle(p.facing)
+                    }
+                    _ => dot(p.velocity, normalize_vec3(target)),
+                }))
+            }
             "speed of" => {
                 self.eval_player(args.first(), ctx)
                     .map_or(WorkshopValue::Number(0.0), |p| {
@@ -695,30 +791,61 @@ impl WorkshopVm {
                 let b = self.resolve_point(&args[1], ctx);
                 WorkshopValue::Number(dist_sq(a, b).sqrt())
             }
-            "direction towards" => {
+            "direction from angles" => {
+                let [yaw, pitch] = args else {
+                    return WorkshopValue::Null;
+                };
+                let (sy, cy) = self.eval_expr(yaw, ctx).as_f64().to_radians().sin_cos();
+                let (sp, cp) = self.eval_expr(pitch, ctx).as_f64().to_radians().sin_cos();
+                WorkshopValue::Vector([sy * cp, -sp, cy * cp].map(single))
+            }
+            "horizontal angle from direction"
+            | "vertical angle from direction"
+            | "magnitude of" => {
+                let [arg] = args else {
+                    return WorkshopValue::Null;
+                };
+                let v = self.resolve_point(arg, ctx);
+                WorkshopValue::Number(single(match name {
+                    "horizontal angle from direction" => horizontal_angle(v),
+                    "vertical angle from direction" => vertical_angle(v),
+                    _ => dot(v, v).sqrt(),
+                }))
+            }
+            "angle between vectors" => {
+                let [first, second] = args else {
+                    return WorkshopValue::Null;
+                };
+                let a = normalize_vec3(self.resolve_point(first, ctx));
+                let b = normalize_vec3(self.resolve_point(second, ctx));
+                WorkshopValue::Number(single(dot(a, b).clamp(-1.0, 1.0).acos().to_degrees()))
+            }
+            "vector towards" if args.len() != 2 => WorkshopValue::Null,
+            "direction towards" | "vector towards" => {
                 if args.len() < 2 {
                     return WorkshopValue::Vector([0.0; 3]);
                 }
                 let a = self.resolve_point(&args[0], ctx);
                 let b = self.resolve_point(&args[1], ctx);
-                WorkshopValue::Vector(normalize_vec3([b[0] - a[0], b[1] - a[1], b[2] - a[2]]))
+                let delta = displacement(a, b);
+                WorkshopValue::Vector(if name == "vector towards" {
+                    delta.map(single)
+                } else {
+                    normalize_vec3(delta)
+                })
             }
             "dot product" => {
                 let a = args
                     .first()
-                    .map_or([0.0; 3], |e| self.eval_expr(e, ctx).as_vec3());
-                let b = args
-                    .get(1)
-                    .map_or([0.0; 3], |e| self.eval_expr(e, ctx).as_vec3());
-                WorkshopValue::Number(a[0] * b[0] + a[1] * b[1] + a[2] * b[2])
+                    .map_or([0.0; 3], |e| self.resolve_point(e, ctx));
+                let b = args.get(1).map_or([0.0; 3], |e| self.resolve_point(e, ctx));
+                WorkshopValue::Number(dot(a, b))
             }
             "cross product" => {
                 let a = args
                     .first()
-                    .map_or([0.0; 3], |e| self.eval_expr(e, ctx).as_vec3());
-                let b = args
-                    .get(1)
-                    .map_or([0.0; 3], |e| self.eval_expr(e, ctx).as_vec3());
+                    .map_or([0.0; 3], |e| self.resolve_point(e, ctx));
+                let b = args.get(1).map_or([0.0; 3], |e| self.resolve_point(e, ctx));
                 WorkshopValue::Vector([
                     a[1] * b[2] - a[2] * b[1],
                     a[2] * b[0] - a[0] * b[2],
@@ -728,7 +855,7 @@ impl WorkshopVm {
             "normalize" => {
                 let v = args
                     .first()
-                    .map_or([0.0; 3], |e| self.eval_expr(e, ctx).as_vec3());
+                    .map_or([0.0; 3], |e| self.resolve_point(e, ctx));
                 WorkshopValue::Vector(normalize_vec3(v))
             }
             "square root" => {

@@ -11,6 +11,142 @@ use crate::{
 };
 
 #[test]
+fn padded_layer_lip_does_not_hide_the_face_below_the_centre() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../fixtures/behavior/finite-layer-faces-v1.json"
+    ))
+    .unwrap();
+    assert_eq!(fixture["case_id"], "finite-layer-faces.synthetic.v1");
+    let input = &fixture["input"];
+    let expected = &fixture["expected"];
+    let offset = input["offset"].as_f64().unwrap();
+    let translation: Vec3 = serde_json::from_value(input["translation"].clone()).unwrap();
+    let vertices: Vec<Vec3> = serde_json::from_value(input["vertices"].clone()).unwrap();
+    let face = |corners| Triangle {
+        corners,
+        wings: [-1; 3],
+        mask: MOVER,
+        surface: 0,
+    };
+    let shape = |triangles| {
+        let mesh = Mesh {
+            vertices: vertices.clone(),
+            triangles,
+        };
+        StaticShape::new(
+            StaticGeometry::Mesh(Arc::new(ContactMesh::new(mesh, [1.0; 3], MOVER).unwrap())),
+            Some(ContactFrame {
+                translation,
+                ..ContactFrame::IDENTITY
+            }),
+        )
+        .unwrap()
+    };
+    let upper = face([0, 1, 2]);
+    let lower = face([3, 4, 5]);
+    let up: [f64; 3] = serde_json::from_value(expected["normal"].clone()).unwrap();
+    let assert_up = |normal: [f64; 3]| {
+        for (lane, expected) in normal.into_iter().zip(up) {
+            assert!((lane - expected).abs() < 1e-6);
+        }
+    };
+    let settings = MoverSettings::default();
+    let ground = GroundProbe::new(&settings).unwrap();
+    let rays = TriangleIndex::new([]).unwrap();
+    let base = Arc::new(ContactWorld::new(Vec::new()).unwrap());
+    for shapes in [
+        vec![shape(vec![upper, lower])],
+        vec![shape(vec![upper]), shape(vec![lower])],
+    ] {
+        let last = (shapes.len() - 1) as u32;
+        let world = ContactWorld::with_layer(Arc::clone(&base), shapes).unwrap();
+        for (dx, side, supporting_shape) in
+            [(-offset, "left_height", last), (offset, "right_height", 0)]
+        {
+            let x = f64::from(translation[0]) + dx;
+            let z = f64::from(translation[2]);
+            let height = expected[side].as_f64().unwrap();
+            let probe = MeshProbe {
+                points: &[[0.0; 3]],
+                radius: 0.0,
+                start: [x as f32, 1.0, z as f32],
+                end: [x as f32, 0.0, z as f32],
+                category: MOVER,
+            };
+            // Ordinary contact casts still include padding on both sides.
+            let first = world.scene_layer_sweep(probe, None).unwrap().unwrap();
+            assert_eq!(first.shape, 0);
+            assert_eq!(
+                first.triangle,
+                Some(expected["ordinary_first_triangle"].as_u64().unwrap() as u32)
+            );
+            // A projectile overlapping the lip by its own radius must still
+            // impact it even when the centre line passes just outside.
+            let projectile = world
+                .projectile_sweep(MeshProbe {
+                    radius: 0.05,
+                    ..probe
+                })
+                .unwrap()
+                .unwrap();
+            assert_eq!(projectile.shape, first.shape);
+            assert_eq!(projectile.triangle, first.triangle);
+            let pose = ProbePose {
+                feet: [x, height, z],
+                velocity: [0.0; 3],
+                spring: 0.0,
+                crouched: false,
+                airborne: false,
+            };
+            let result = ground
+                .probe(&rays, &world, &settings, pose, 0.016, MOVER)
+                .unwrap();
+            assert_eq!(result.supporting_shape, Some(supporting_shape));
+            assert_eq!(result.ground.unwrap().y, height);
+            assert_up(result.ground.unwrap().normal);
+        }
+    }
+
+    // Both faces cover the centre. Either a non-ground panel or a lip
+    // above the landing limit must leave the lower deck reachable.
+    let overlap = face(serde_json::from_value(input["overlapping_face"].clone()).unwrap());
+    let height = expected["left_height"].as_f64().unwrap();
+    let settings = MoverSettings {
+        ground_circle_rays: 0,
+        ..settings
+    };
+    let ground = GroundProbe::new(&settings).unwrap();
+    for (surface, airborne) in [(NOT_GROUND, false), (0, true)] {
+        let upper = Triangle { surface, ..overlap };
+        for shapes in [
+            vec![shape(vec![upper, lower])],
+            vec![shape(vec![upper]), shape(vec![lower])],
+        ] {
+            let last = (shapes.len() - 1) as u32;
+            let world = ContactWorld::with_layer(Arc::clone(&base), shapes).unwrap();
+            let pose = ProbePose {
+                feet: [
+                    f64::from(translation[0]) - 1.0,
+                    height,
+                    f64::from(translation[2]),
+                ],
+                velocity: [0.0; 3],
+                spring: 0.0,
+                crouched: false,
+                airborne,
+            };
+            let result = ground
+                .probe(&rays, &world, &settings, pose, 0.016, MOVER)
+                .unwrap();
+            let hit = result.ground.expect("lower deck under the centre");
+            assert_eq!(hit.y, height);
+            assert_up(hit.normal);
+            assert_eq!(result.supporting_shape, Some(last));
+        }
+    }
+}
+
+#[test]
 fn room_layer_centre_support_takes_precedence_over_the_street() {
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../../fixtures/behavior/room-layer-support-v1.json"

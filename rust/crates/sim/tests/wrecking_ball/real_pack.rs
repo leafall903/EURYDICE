@@ -272,4 +272,3 @@ fn real_pack_adaptive_shield_enforces_los_and_survives_owner_death() {
         "var[11] target count must clear to 0 when owner dies"
     );
 }
-

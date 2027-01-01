@@ -674,6 +674,7 @@ pub struct WorldDelivery {
     pub body_script: Option<BodyScript>,
     temporary_control: Option<TemporaryControlDelivery>,
     death_view_target: Option<u32>,
+    death_view_revision: u64,
     death_started_at: Option<Duration>,
     pending_swap_notices: std::collections::VecDeque<delivery::notices::HeroSwapNotice>,
     swap_notice_active: bool,

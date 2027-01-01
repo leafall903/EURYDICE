@@ -1,5 +1,7 @@
 use super::*;
 
+pub(super) mod npc_hitscan;
+
 impl RoomSimulation {
     /// One deployed-mine scan pass for the tick: owner guards, arming,
     /// the trigger volume and the poison accumulator. Returns the settled
@@ -31,9 +33,11 @@ impl RoomSimulation {
                 .map(|target| (target.wire, target.pose.clone()))
                 .collect()
         };
+        // Trigger and poison scans only test line of sight. A blocked scan
+        // must not open a path for the next target or tick.
         let wall = |origin, direction, reach, radius| {
             queries
-                .projectile_wall(origin, direction, reach, radius as f32)
+                .projectile_wall_readonly(origin, direction, reach, radius as f32)
                 .ok()
                 .flatten()
                 .map(|hit| hit.distance)
@@ -545,8 +549,6 @@ impl RoomSimulation {
         };
         let mut retired = Vec::new();
         let mut launched = Vec::new();
-        #[cfg(any(test, feature = "inspector", feature = "test-support"))]
-        let mut recorded_rays = Vec::new();
         let witch_present = states.iter().copied().any(|state| {
             !state.bot.dead
                 && state
@@ -611,6 +613,8 @@ impl RoomSimulation {
         let mut pending_diags: Vec<String> = Vec::new();
         for entity in bot_entities {
             let mut is_heal_beam_source = false;
+            let mut pending_hitscan = Vec::new();
+            let mut scripted_damage = Vec::new();
             {
                 let mut state = self
                     .world
@@ -761,108 +765,19 @@ impl RoomSimulation {
                         );
                         launched.extend(shots.projectiles);
                         for volley in shots.hitscan {
-                            for pellet in volley.pellets {
-                                let targets = npc_hitscan_targets.iter().filter_map(|target| {
-                                    target.hostile_to(
-                                        bot.entity,
-                                        enemy.binding.team,
-                                        queries.free_for_all(),
-                                    )
-                                });
-                                match pellet.resolve_combat(targets, |origin, direction, reach| {
-                                    queries.hitscan_wall(origin, direction, reach)
-                                }) {
-                                    Ok(Some(impact)) => {
-                                        #[cfg(any(
-                                            test,
-                                            feature = "inspector",
-                                            feature = "test-support"
-                                        ))]
-                                        recorded_rays.push(crate::game_debug::DebugRay {
-                                            tick,
-                                            source: bot.entity,
-                                            kind: "hitscan",
-                                            origin: pellet.origin,
-                                            end: crate::static_ray::along(
-                                                pellet.origin,
-                                                pellet.direction,
-                                                impact.distance,
-                                            ),
-                                            hit: "actor",
-                                            target: Some(impact.entity),
-                                            critical: impact.critical,
-                                            surface: None,
-                                            script: None,
-                                        });
-                                        enemy_damage.push(crate::script_enemy::EnemyDamage {
-                                            source: bot.entity,
-                                            target: impact.entity,
-                                            impact: Some(impact),
-                                            amount: enemy.scripts.outgoing_damage(
-                                                impact.damage,
-                                                &volley.damage_tags,
-                                            ),
-                                        });
-                                    }
-                                    Ok(None) => {
-                                        #[cfg(any(
-                                            test,
-                                            feature = "inspector",
-                                            feature = "test-support"
-                                        ))]
-                                        {
-                                            let (hit, end) = match queries
-                                                .hitscan_wall(
-                                                    pellet.origin,
-                                                    pellet.direction,
-                                                    pellet.reach,
-                                                )
-                                                .ok()
-                                                .flatten()
-                                            {
-                                                Some(distance) => (
-                                                    "world",
-                                                    crate::static_ray::along(
-                                                        pellet.origin,
-                                                        pellet.direction,
-                                                        distance,
-                                                    ),
-                                                ),
-                                                None => (
-                                                    "none",
-                                                    crate::static_ray::along(
-                                                        pellet.origin,
-                                                        pellet.direction,
-                                                        pellet.reach,
-                                                    ),
-                                                ),
-                                            };
-                                            recorded_rays.push(crate::game_debug::DebugRay {
-                                                tick,
-                                                source: bot.entity,
-                                                kind: "hitscan",
-                                                origin: pellet.origin,
-                                                end,
-                                                hit,
-                                                target: None,
-                                                critical: false,
-                                                surface: None,
-                                                script: None,
-                                            });
-                                        }
-                                    }
-                                    Err(error) => {
-                                        pending_diags.push(format!(
-                                            "enemy {} hitscan ray cast failed at tick {tick}: {error}",
-                                            bot.entity
-                                        ));
-                                    }
-                                }
-                            }
+                            let context = npc_hitscan::NpcRayContext {
+                                source: bot.entity,
+                                team: enemy.binding.team,
+                                tick,
+                                now,
+                                targets: &npc_hitscan_targets,
+                            };
+                            let adjust = enemy.scripts.outgoing_damage_for(&volley.damage_tags);
+                            pending_hitscan.push((context, volley.pellets, adjust));
                         }
                     }
                     pending_scene_messages.extend(enemy.scripts.take_scene_messages());
-                    enemy_damage.extend(enemy.scripts.take_scripted_damage());
+                    scripted_damage = enemy.scripts.take_scripted_damage();
                     if vitals.death().is_some() && !bot.dead {
                         bot.died(tick);
                         enemy.scripts.clear_pending_script_motion();
@@ -897,6 +812,21 @@ impl RoomSimulation {
                     }
                 }
             }
+            // Release the firing bot's ECS borrow before each pellet can
+            // change a shield. Later pellets see the resulting live geometry.
+            for (context, pellets, adjust) in pending_hitscan {
+                for pellet in pellets {
+                    match self.resolve_npc_hitscan(queries, &context, pellet, &adjust) {
+                        Ok(Some(hit)) => enemy_damage.push(hit),
+                        Ok(None) => {}
+                        Err(error) => pending_diags.push(format!(
+                            "enemy {} hitscan ray cast failed at tick {tick}: {error}",
+                            context.source
+                        )),
+                    }
+                }
+            }
+            enemy_damage.extend(scripted_damage);
             if is_heal_beam_source {
                 self.sync_witch_staff_links()?;
             }
@@ -905,10 +835,6 @@ impl RoomSimulation {
             let events = self.events_mut();
             events.scene_messages.extend(pending_scene_messages);
             events.scripted_health.extend(pending_scripted_health);
-        }
-        #[cfg(any(test, feature = "inspector", feature = "test-support"))]
-        for ray in recorded_rays {
-            self.record_debug_ray(ray);
         }
         self.collect_local_health_events();
         // +80 voice callbacks are a separate phase after all ordinary actor updates.
@@ -1073,6 +999,7 @@ impl RoomSimulation {
         tick: u32,
         damage: &mut Vec<crate::script_enemy::EnemyDamage>,
     ) -> Result<(), CombatError> {
+        use super::player_projectiles::walls::{FlightOrigin, ProjectileWalls};
         use crate::script_enemy::{EnemyDamage, EnemyProjectile};
 
         let pending = self.enemy_projectile_entities_ordered();
@@ -1084,7 +1011,7 @@ impl RoomSimulation {
         let mut impulses = Vec::new();
         let mut candidates = Vec::with_capacity(targets.len());
         for handle in pending {
-            let (prev_pos, seed_source, seed_team, incoming) = {
+            let (seed_source, seed_team, incoming, policy) = {
                 let seed = self
                     .world
                     .get::<EnemyProjectile>(handle)
@@ -1093,7 +1020,12 @@ impl RoomSimulation {
                     .flight
                     .combat_owner()
                     .unwrap_or((seed.source, seed.team));
-                (seed.flight.position(), source, team, seed.flight.velocity())
+                (
+                    source,
+                    team,
+                    seed.flight.velocity(),
+                    seed.flight.target_policy(),
+                )
             };
             let shooter_pose = self
                 .world
@@ -1123,66 +1055,65 @@ impl RoomSimulation {
                 queries.free_for_all(),
                 tick,
             );
-            let (blast_radius, advanced, barrier_damage, next_pos) = {
+            let barriers = if self.has_barrier_probe_targets() {
+                self.barrier_probe_entries()
+            } else {
+                Vec::new()
+            };
+            let absorption = if !policy.healing && policy.affects_enemies {
+                self.absorption_matrix_volumes()
+            } else {
+                Vec::new()
+            };
+            let mut walls = ProjectileWalls {
+                flight: FlightOrigin::Npc,
+                queries,
+                barriers: &barriers,
+                absorption: &absorption,
+                owner: seed_source,
+                team: seed_team,
+                ffa: queries.free_for_all(),
+                selected: None,
+            };
+            let (blast_radius, advanced, intercepted_actor, (barrier_damage, barrier_tags)) = {
                 let mut projectile = self
                     .world
                     .get_mut::<EnemyProjectile>(handle)
                     .expect("live enemy projectile");
                 projectile.flight.set_contact_interceptors(interceptors);
                 let blast_radius = projectile.flight.blast_radius();
-                let advanced = projectile.flight.advance_combat_amplified(
+                let advanced = projectile.flight.advance_with_wall_amplified(
                     tick,
                     &candidates,
                     shooter_pose,
-                    |origin, direction, reach, radius| {
-                        queries.projectile_wall_readonly(origin, direction, reach, radius)
-                    },
+                    &mut walls,
                     |origin, direction, reach| amp_surfaces.crossings(origin, direction, reach),
-                    |_| false,
+                    &|_| false,
                 );
-                let barrier_damage = projectile.flight.barrier_impact_damage();
-                let next_pos = advanced
-                    .as_ref()
-                    .ok()
-                    .and_then(|end| end.as_ref())
-                    .map_or_else(|| projectile.flight.position(), |end| end.point);
-                (blast_radius, advanced, barrier_damage, next_pos)
-            };
-            let step_delta = [
-                next_pos[0] - prev_pos[0],
-                next_pos[1] - prev_pos[1],
-                next_pos[2] - prev_pos[2],
-            ];
-            let step_dist = crate::static_ray::norm(step_delta);
-            let barrier_hit = if step_dist > 1e-5 && self.has_barrier_probe_targets() {
-                let dir = step_delta.map(|v| v / step_dist);
-                self.intercept_barrier_ray(
-                    Some(seed_team),
-                    queries.free_for_all(),
-                    prev_pos,
-                    dir,
-                    step_dist,
-                    barrier_damage,
-                    seed_source,
-                    tick,
-                    Duration::from_secs_f64(
-                        f64::from(tick) * crate::game_clock::TICK_PERIOD.as_secs_f64(),
-                    ),
+                (
+                    blast_radius,
+                    advanced,
+                    projectile.flight.intercepted_actor,
+                    projectile.flight.barrier_impact(),
                 )
-                .map(|(_, dist)| crate::static_ray::along(prev_pos, dir, dist))
-            } else {
-                None
             };
-            if let Some(hit_pt) = barrier_hit {
-                self.complete_observed_projectile(handle, tick, true, Some(hit_pt));
-                self.world.despawn(handle);
-                continue;
-            }
             if let Ok(Some(end)) = &advanced {
-                if let Some((deflector, (reflect, _eye, aim))) = end.contact.and_then(|wire| {
-                    self.check_player_deflect(wire, incoming)
-                        .map(|state| (wire, state))
-                }) {
+                if self.settle_npc_interception(
+                    &walls,
+                    handle,
+                    end,
+                    tick,
+                    barrier_damage,
+                    &barrier_tags,
+                ) {
+                    continue;
+                }
+                if let Some((deflector, (reflect, _eye, aim))) =
+                    intercepted_actor.and_then(|wire| {
+                        self.check_player_deflect(wire, incoming)
+                            .map(|state| (wire, state))
+                    })
+                {
                     let team = self.actor_team(deflector).unwrap_or(seed_team);
                     if reflect
                         && self.world.get_mut::<EnemyProjectile>(handle).is_some_and(
@@ -1324,9 +1255,7 @@ impl RoomSimulation {
             if !state.respawn_at.is_some_and(|deadline| deadline <= now) {
                 continue;
             }
-            if self.actors_index().by_wire.contains_key(&next_bot) {
-                return Err(CombatError::BotIdInUse(next_bot));
-            }
+            self.validate_bot_replacement_wire(next_bot)?;
             let resurrect = state.resurrect_pending;
             let fresh = match resurrect {
                 Some((pos, yaw, _)) => state.bot.respawned_at(
@@ -1367,7 +1296,10 @@ impl RoomSimulation {
                 resurrect.map(|(_, _, healer)| healer),
             ));
         }
-        let mut replacements = Vec::with_capacity(prepared.len());
+        // A body selected earlier in this tick may itself be due for replacement.
+        // Keep both edges in commit order for each peer's acknowledgement window.
+        let mut replacements = std::mem::take(&mut self.events_mut().bot_replacements);
+        replacements.reserve(prepared.len());
         for (
             slot,
             previous,
@@ -1390,35 +1322,8 @@ impl RoomSimulation {
                     entity: previous,
                 });
             }
-            let stale_anchors: Vec<Entity> = self
-                .world
-                .iter_entities()
-                .filter_map(|e| {
-                    e.get::<SoulAnchorComponent>()
-                        .is_some_and(|a| a.bot == Some(retired))
-                        .then_some(e.id())
-                })
-                .collect();
-            for entity in stale_anchors {
-                self.world.despawn(entity);
-            }
+            self.retire_bot_resurrection(retired);
             self.remove_actor_status(retired);
-            let stale_scripts: Vec<Entity> = self
-                .world
-                .iter_entities()
-                .filter_map(|e| {
-                    let is_ctrl = e
-                        .get::<status_scripts::ActiveStatusScriptComponent>()
-                        .is_some_and(|s| s.target_wire == retired);
-                    let is_aura = e
-                        .get::<status_scripts::ActiveAuraStatusComponent>()
-                        .is_some_and(|a| a.key.0 == retired || a.key.2 == retired);
-                    (is_ctrl || is_aura).then_some(e.id())
-                })
-                .collect();
-            for entity in stale_scripts {
-                self.world.despawn(entity);
-            }
             let mut next_state = BotState::new(fresh, Some(tick));
             next_state.base_target_tags = base_target_tags;
             if let Some(vitals) = target_vitals {
@@ -1476,6 +1381,7 @@ impl RoomSimulation {
                 }
             }
             self.rebind_workshop_bot(retired, fresh_wire, workshop_control);
+            self.retire_body_status_scripts(previous);
             replacements.push(BotReplacement {
                 retired,
                 created,

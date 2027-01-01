@@ -12,6 +12,8 @@ use crate::{
 use serde::Deserialize;
 use std::borrow::Borrow;
 
+mod announcements;
+
 #[derive(Deserialize)]
 struct Contract {
     input: Input,
@@ -41,6 +43,92 @@ struct Expected {
     selection_in_assembly: String,
     controller_deltas_with_selection: usize,
     retry_preserves_bytes: bool,
+    retain_body_after_confirmation: bool,
+}
+
+#[test]
+fn room_without_assembly_broadcast_retains_possession_across_late_loading() {
+    let contract: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/behavior/opening-possession-v1.json"
+    ))
+    .unwrap();
+    assert_eq!(contract["case_id"], "opening-possession");
+    let input = &contract["input"];
+    let samples: [u64; 5] = serde_json::from_value(input["samples_ms"].clone()).unwrap();
+    let heroes = crate::game_heroes::HeroCatalog::from_json(&input["catalog"].to_string()).unwrap();
+    let scene = PreparedScene::fixture_for_owner_admission(heroes);
+    let mut room = Room {
+        map: scene.map().clone(),
+        players: Vec::new(),
+        members: IndexMap::new(),
+        world: Some(RoomWorld {
+            scene: Box::new(scene),
+            cards: vec![PlayerCard::default(); 2],
+            patrol: PatrolScript::load().unwrap(),
+            patrol_generation: 0,
+        }),
+        debug_control: room::RoomDebugControl::new(FIRST_TICK, Duration::ZERO),
+        injection: None,
+    };
+    reserve_admission(&mut room, 0, 0, 0);
+    reserve_admission(&mut room, 1, 1, 0);
+    let mut loaded = Vec::new();
+    let mut sample = |room: &mut Room, ms| {
+        room.advance_custom_mode(Duration::from_millis(ms)).unwrap();
+        let world = room.world.as_mut().unwrap();
+        assert_eq!(world.scene.selected_phase(), None);
+        assert!(!world.scene.request_custom_mode_start());
+        loaded.push([room.member_loaded(0), room.member_loaded(1)]);
+    };
+    sample(&mut room, samples[0]);
+    let mut sequence = 0;
+    start_viewer_without_controller(&mut room, 0, &mut sequence);
+    room.with_peer(0, |room, peer, _| {
+        peer.world
+            .present(&room.world.as_ref().unwrap().scene, FIRST_TICK)?;
+        drain(peer, &mut sequence);
+        Ok(())
+    })
+    .unwrap();
+    let pick = |room: &mut Room, index: usize, sequence: &mut u32| {
+        let hero = orpheus_core::parse_guid(input["choices"][index].as_str().unwrap()).unwrap();
+        room.with_peer(0, |room, peer, slot| {
+            let world = room.world.as_mut().unwrap();
+            let viewer = PlayerAppearance {
+                entity: room.players[slot].entity,
+                slot: 0,
+                team: 0,
+                card: &world.cards[slot],
+            };
+            let body = pick_body(peer, &mut world.scene, &viewer, hero);
+            drain(peer, sequence);
+            Ok(body)
+        })
+        .unwrap()
+    };
+    let first = pick(&mut room, 0, &mut sequence);
+    sample(&mut room, samples[1]);
+    let mut late_sequence = 0;
+    start_viewer_without_controller(&mut room, 1, &mut late_sequence);
+    sample(&mut room, samples[2]);
+    assert_eq!(room_peer(&room, 0).world.active_body_id(), Some(first));
+    assert_eq!(room_peer(&room, 1).world.active_body_id(), None);
+    let second = pick(&mut room, 1, &mut sequence);
+    assert_ne!(first, second);
+    room.retire_member(1, Duration::from_millis(samples[3]).as_secs_f64())
+        .unwrap();
+    for ms in &samples[3..] {
+        sample(&mut room, *ms);
+        assert_eq!(room_peer(&room, 0).world.active_body_id(), Some(second));
+    }
+    let simulation = room.world.as_ref().unwrap().scene.simulation();
+    assert!(simulation.player_body(first).is_none());
+    assert!(simulation.player_body(second).is_some());
+    assert_eq!(serde_json::json!(loaded), contract["expected"]["loaded"]);
+    assert_eq!(
+        owned_chunks(room_peer(&room, 0)).len(),
+        contract["expected"]["selection_replays"].as_u64().unwrap() as usize
+    );
 }
 
 #[test]
@@ -218,8 +306,44 @@ fn prepared_first_assembly_clears_the_team_controller_choice_once() {
             );
             drain(peer, sequence);
         }
+        // Confirming the same hero after the reset must keep that possession.
+        // A later sample in Assemble must not replay the one-shot reset.
+        let owner = room.players[0].entity;
+        let body = room
+            .with_peer(0, |room, peer, slot| {
+                let world = room.world.as_mut().unwrap();
+                let viewer = PlayerAppearance {
+                    entity: owner,
+                    slot: 0,
+                    team: room.players[slot].info.team,
+                    card: &world.cards[slot],
+                };
+                let id = pick_body(peer, &mut world.scene, &viewer, preselected_hero);
+                let updates = selection_deltas(peer, owner, expected.selection_variable);
+                assert_eq!(
+                    updates.iter().map(|(hero, _)| *hero).collect::<Vec<_>>(),
+                    [preselected_hero]
+                );
+                drain(peer, &mut sequences[0]);
+                Ok(id)
+            })
+            .unwrap();
+        assert_eq!(body == bodies[0], expected.retain_body_after_confirmation);
         room.advance_custom_mode(now + Duration::from_millis(16))
             .unwrap();
+        queue_presentation(&mut room, 0, frame + 1, now + Duration::from_millis(16));
+        let peer = room_peer(&room, 0);
+        assert_eq!(peer.world.active_body_id(), Some(body));
+        assert!(selection_deltas(peer, owner, expected.selection_variable).is_empty());
+        assert!(
+            room.world
+                .as_ref()
+                .unwrap()
+                .scene
+                .simulation()
+                .player_body(body)
+                .is_some()
+        );
         let spectator = room.members.get(&2).unwrap().peer.as_ref().unwrap();
         assert!(
             selection_deltas(
@@ -413,8 +537,13 @@ fn prepared_assembly_seat_change_and_reconnect_clear_stale_selection() {
     }
     room.retire_member(0, now.as_secs_f64()).unwrap();
     reserve_admission(&mut room, 2, input.new_team, input.new_seat);
+    assert!(!room.member_loaded(0));
+    assert!(!room.member_loaded(2));
+    room.advance_custom_mode(now).unwrap();
     let mut readmitted_sequence = 0;
     start_viewer_without_controller(&mut room, 2, &mut readmitted_sequence);
+    assert!(room.member_loaded(2));
+    assert_eq!(room_peer(&room, 2).world.active_body_id(), None);
     queue_presentation(&mut room, 2, frame, now);
     assert!(owned_chunks(room_peer(&room, 2)).is_empty());
     wait_for_controller(&mut room, 2, &mut readmitted_sequence, frame, now);

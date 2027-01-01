@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "case_id": "message-command-tail-v1",
+  "target_build": 104319,
+  "source": {
+    "basis": "Synthetic LSB-first JAM channels and a two-command window. The mixed channel exercises bit framing only. The client wheel channel uses a u64 option, bool and entity."
+  },
+  "evidence": "rust-synthetic",
+  "client_acceptance": "pending",
+  "input": {
+    "mixed_channel": [35, 0, 0, 0, 0, 0, 0, 20, 65, 0, 1, 0, 20, 66, 0, 0],
+    "mixed_bits": 121,
+    "wheel_channel": [3, 0, 0, 0, 0, 0, 1, 8, 112, 1, 0, 0, 0, 0, 144, 10, 1, 52, 18, 0, 160],
+    "command_body": [0, 0, 0, 2, 255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    "command_bits": 147,
+    "two_bit_marker": 3,
+    "next_byte": 165
+  },
+  "expected": {
+    "frames": [4294967295, 0],
+    "command_end": 301,
+    "aligned_position": 304,
+    "wheel_action": "0x0a90000000000170",
+    "wheel_target": 2684359220
+  }
+}

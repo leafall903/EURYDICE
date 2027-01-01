@@ -327,7 +327,6 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         }) {
             self.report(site, Issue::UnsupportedField("surface target mode service"));
         }
-        self.register_tick(key, self.machine.now_ms);
         Ok(())
     }
 

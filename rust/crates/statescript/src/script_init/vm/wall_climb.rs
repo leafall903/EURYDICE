@@ -1,5 +1,6 @@
 //! Native wall-contact feedback shared by authored climbing controllers.
 use super::super::{
+    MOVEMENT_BOOLEAN_OUTPUTS, MovementSample,
     machine::{StateKey, VarKey},
     shapes::{field, pool_number, same, source_key},
     types::{InitFault, Issue, StateKind},
@@ -43,18 +44,58 @@ impl Vm<'_, '_, '_> {
         self.publish_climb_contact(key, node, None)
     }
 
-    fn publish_climb_contact(
+    /// A controller can start or stop after the movement sampler has run
+    /// for this pose. Commit just its contact edge to the active samplers,
+    /// leaving the pose clock and airborne transition history untouched.
+    fn publish_sampled_wall_contact(&mut self, active: bool) -> Result<(), InitFault> {
+        let bit = MovementSample::WALL_CONTACT_BIT;
+        let mask = 1u16 << bit;
+        let mut changed = Vec::new();
+        for (&instance, states) in &self.machine.ticking {
+            for &raw in states.keys() {
+                let key = StateKey { instance, raw };
+                if self.state(key).is_some_and(|state| {
+                    state.active
+                        && !state.ending
+                        && matches!(state.kind, StateKind::MovementSample { flags, .. }
+                            if (flags & mask != 0) != active)
+                }) {
+                    changed.push(key);
+                }
+            }
+        }
+        for key in changed {
+            let Some(state) = self
+                .state_mut(key)
+                .filter(|state| state.active && !state.ending)
+            else {
+                continue;
+            };
+            let StateKind::MovementSample { flags, .. } = &mut state.kind else {
+                continue;
+            };
+            *flags = (*flags & !mask) | (u16::from(active) << bit);
+            let node = self
+                .graph(key.instance)
+                .state(usize::from(key.raw))
+                .expect("active movement sampler");
+            self.write_movement_flag(key, node, MOVEMENT_BOOLEAN_OUTPUTS[bit], active)?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::script_init) fn set_climb_membership(
         &mut self,
         key: StateKey,
         node: &Node,
-        normal: Option<[f64; 3]>,
+        active: bool,
     ) -> Result<(), InitFault> {
         if node.class != crate::schema::classes::STATE_CLASS_92ED01D0 {
             let site = self.site(key.instance, node);
             if let Some(state) = self
                 .world
                 .movement_mut()
-                .and_then(|movement| movement.set_wall_contact_state(site, normal.is_some()))
+                .and_then(|movement| movement.set_wall_contact_state(site, active))
             {
                 if let Some(contact_var) = state.contact_var {
                     let body = VarKey::Entity(contact_var);
@@ -62,9 +103,21 @@ impl Vm<'_, '_, '_> {
                     if !same(&self.machine.value(body, None), &value) {
                         self.write(body, value)?;
                     }
+                } else {
+                    self.publish_sampled_wall_contact(state.active)?;
                 }
             }
         }
+        Ok(())
+    }
+
+    fn publish_climb_contact(
+        &mut self,
+        key: StateKey,
+        node: &Node,
+        normal: Option<[f64; 3]>,
+    ) -> Result<(), InitFault> {
+        self.set_climb_membership(key, node, normal.is_some())?;
         let vector = Value::Vector(normal.unwrap_or([0.; 3]));
         // 104319 D28C4F writes +128 with1B95660(vector), +130 with1B949A0(float).
         // The scalar belongs to the separate native mantle/path record; a plain

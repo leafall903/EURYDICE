@@ -184,15 +184,17 @@ impl RoomScriptWorld<'_> {
         frame: u32,
         ops: &[crate::script_init::VelocityOp],
     ) -> bool {
-        if ops.is_empty() {
-            return self.npc_admits_velocity_ops(site);
+        if !self.npc_admits_velocity_ops(site) {
+            return false;
         }
-        let mut applied = false;
-        for &op in ops {
-            let change = crate::mover::VelocityChange::from_script_op(op);
-            applied |= self.npc_queue_velocity_change(site, frame, change);
-        }
-        applied
+        let Some(npc) = self.npc_pair_mut() else {
+            return false;
+        };
+        super::pose_and_motion::queue_velocity_ops(
+            &mut npc.control_records.velocity_changes,
+            ops,
+            |change| (frame.saturating_add(1), change),
+        )
     }
 
     pub(super) fn npc_queue_scripted_motion(

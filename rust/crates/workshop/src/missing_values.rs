@@ -123,9 +123,6 @@ impl WorkshopVm {
                     .map(|e| self.eval_expr(e, ctx).as_display_string())
                     .unwrap_or_default(),
             ),
-            "raise to power" => {
-                WorkshopValue::Number(value(self, 0).as_f64().powf(value(self, 1).as_f64()))
-            }
             "throttle of" => {
                 self.eval_player(args.first(), ctx)
                     .map_or(WorkshopValue::Vector([0.0; 3]), |p| {

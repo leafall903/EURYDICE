@@ -73,6 +73,101 @@ fn fixture(expanded: bool) -> CollisionCache {
     }
 }
 
+fn ray_boundaries() -> serde_json::Value {
+    let contract: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/behavior/static-ray-boundaries-v1.json"
+    ))
+    .unwrap();
+    assert_eq!(contract["schema_version"], 1);
+    assert_eq!(contract["case_id"], "static-ray-boundaries-v1");
+    contract
+}
+
+#[test]
+fn grid_corner_and_near_axis_crossings_block_sight_and_weapon_rays_both_ways() {
+    #[derive(serde::Deserialize)]
+    struct Crossing {
+        vertices: [[f32; 3]; 3],
+        start: Vec3,
+        end: Vec3,
+    }
+
+    let contract = ray_boundaries();
+    let cases: [Crossing; 5] =
+        serde_json::from_value(contract["input"]["triangles"].clone()).unwrap();
+    let contacts: [Vec3; 5] =
+        serde_json::from_value(contract["expected"]["triangle_contacts"].clone()).unwrap();
+    for (case, contact) in cases.into_iter().zip(contacts) {
+        let mut cache = fixture(true);
+        cache.meshes[0].vertices = case.vertices.to_vec();
+        let scene = CollisionScene::expanded_rays(&cache, &BTreeSet::new(), identity()).unwrap();
+        for (start, end) in [(case.start, case.end), (case.end, case.start)] {
+            let delta = std::array::from_fn(|i| end[i] - start[i]);
+            let length = norm(delta);
+            let direction = delta.map(|d| d / length);
+            let shot = scene
+                .cast_weapon_ray(start, direction, length, TEAM0, None)
+                .unwrap();
+            let wall = shot.wall.expect("contact at the grid boundary");
+            assert_eq!(
+                scene.ray_source(wall),
+                Some(StaticRaySource::Mesh { index: 0 })
+            );
+            assert!(shot.breakables.is_empty());
+            assert_eq!(wall.distance, length / 2.0);
+            let vertices = case.vertices.map(|vertex| vertex.map(f64::from));
+            assert_eq!(
+                crate::static_ray::triangle_distance(start, direction, &vertices),
+                Some(wall.distance)
+            );
+            for (actual, expected) in wall.point.into_iter().zip(contact) {
+                assert!((actual - expected).abs() < 1e-14);
+            }
+            assert_eq!(scene.segment_clear(start, end, TEAM0), Some(false));
+            assert_eq!(scene.segment_clear(start, contact, TEAM0), Some(true));
+            assert_eq!(scene.segment_clear(start, end, EXTRA), Some(true));
+            assert_eq!(
+                scene.checked_cast_ray(start, direction, length / 4.0, TEAM0),
+                Some(None)
+            );
+        }
+    }
+}
+
+#[test]
+fn shallow_sphere_crossing_survives_bounds_filter_while_parallel_ray_misses() {
+    let contract = ray_boundaries();
+    let sphere = &contract["input"]["sphere"];
+    let start: Vec3 = serde_json::from_value(sphere["start"].clone()).unwrap();
+    let end: Vec3 = serde_json::from_value(sphere["end"].clone()).unwrap();
+    let parallel: Vec3 = serde_json::from_value(sphere["parallel_end"].clone()).unwrap();
+    let scene =
+        CollisionScene::expanded_rays(&fixture(true), &BTreeSet::from([MODE_PROP]), identity())
+            .unwrap();
+    let delta = std::array::from_fn(|i| end[i] - start[i]);
+    let length = norm(delta);
+    let direction = delta.map(|d| d / length);
+    let exact = round_hit(
+        start,
+        direction,
+        length,
+        [0.0, 0.0, 3.0],
+        [0.0, 0.0, 3.0],
+        2.0,
+    )
+    .expect("sphere entry");
+    let hit = scene
+        .checked_cast_ray(start, direction, length, TEAM1)
+        .unwrap()
+        .unwrap();
+    let index = serde_json::from_value(contract["expected"]["sphere_primitive"].clone()).unwrap();
+    assert_eq!(hit.primitive, RayPrimitive::Round(index));
+    assert_eq!(hit.distance, exact.distance);
+    assert_eq!(scene.segment_clear(start, end, TEAM1), Some(false));
+    assert_eq!(scene.segment_clear(end, start, TEAM1), Some(false));
+    assert_eq!(scene.segment_clear(start, parallel, TEAM1), Some(true));
+}
+
 #[test]
 fn segment_visibility_reports_unaddressable_or_over_budget_rays() {
     let scene = CollisionScene::movement_probe(&fixture(false), &BTreeSet::new()).unwrap();

@@ -8,6 +8,8 @@ use crate::{
     mover_modifiers::Operation,
 };
 
+mod recovering_rider;
+
 fn swept_fixture() -> serde_json::Value {
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../../fixtures/behavior/native-swept-displacement-v1.json"

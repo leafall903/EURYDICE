@@ -104,6 +104,57 @@ fn doctor_reports_valid_104319_install_and_missing_runtime() {
 }
 
 #[test]
+fn doctor_and_play_reject_incomplete_installs_without_replacing_saved_paths() {
+    let contract: serde_json::Value = serde_json::from_str(include_str!(
+        "../../fixtures/behavior/retail-build-identity-v1.json"
+    ))
+    .unwrap();
+    let input = &contract["input"];
+    let temp = tempfile::tempdir().unwrap();
+    let install = temp.path().join("install");
+    let runtime = temp.path().join("runtime");
+    let app = temp.path().join("ORPHEUS");
+    std::fs::create_dir(&install).unwrap();
+    std::fs::create_dir(&app).unwrap();
+    let saved = app.join("game_path.txt");
+    std::fs::write(&saved, "prior-install\n").unwrap();
+    let info = install.join(".build.info");
+    let invoke = |command: &str| {
+        orpheus_bin()
+            .args([command, "--game"])
+            .arg(&install)
+            .arg("--runtime")
+            .arg(&runtime)
+            .env("LOCALAPPDATA", temp.path())
+            .env("XDG_DATA_HOME", temp.path())
+            .env_remove("ORPHEUS_RUNTIME_DIR")
+            .env_remove("ORPHEUS_GAME_DIR")
+            .env_remove("ORPHEUS_GAME_EXE")
+            .output()
+            .unwrap()
+    };
+    std::fs::write(&info, input["bad_first"].as_str().unwrap()).unwrap();
+    let doctor = invoke("doctor");
+    assert!(String::from_utf8_lossy(&doctor.stdout).contains("[OK]   Overwatch install:"));
+
+    let malformed = &input["malformed_tables"][0];
+    std::fs::write(&info, malformed[0].as_str().unwrap()).unwrap();
+    let reason = malformed[1].as_str().unwrap();
+    for command in ["doctor", "play"] {
+        let out = invoke(command);
+        assert!(!out.status.success());
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stdout.contains(reason) || stderr.contains(reason),
+            "{stdout}\n{stderr}"
+        );
+        assert_eq!(std::fs::read_to_string(&saved).unwrap(), "prior-install\n");
+        assert!(!runtime.exists());
+    }
+}
+
+#[test]
 fn stage_progress_and_terminal_progress_emit_plain_lines_under_env_override() {
     use orpheus_assets::{ProgressEvent, RenderMode, StageProgress, TerminalProgress};
     assert_eq!(

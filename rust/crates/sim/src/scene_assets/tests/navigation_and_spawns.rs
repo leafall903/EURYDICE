@@ -739,6 +739,64 @@ fn plan_walk_prefers_navigation_world_and_falls_back_around_dynamic_hull() {
     // Clear floor: plan_walk follows the tactical volume detour through (3.0, 0.0, 2.0).
     let open = Arc::new(ContactWorld::new(Vec::new()).unwrap());
     let queries = BotQueries::new(false, &movers, &ground, Some(&open)).with_navigation(Some(&nav));
+    let contract: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/tactical-local-edge-v1.json"
+    ))
+    .unwrap();
+    let input = &contract["input"];
+    let expected = &contract["expected"];
+    let points =
+        |name: &str| -> [[f64; 3]; 2] { serde_json::from_value(input[name].clone()).unwrap() };
+    let anchor: [f64; 3] = serde_json::from_value(expected["anchor"].clone()).unwrap();
+    let plan = |queries: &BotQueries<'_>, [start, goal]: [[f64; 3]; 2]| match queries.plan_walk(
+        crate::mover_settings::SOLDIER_BODY,
+        MOVER_CATEGORY,
+        start,
+        goal,
+    ) {
+        crate::navigation::PathQuery::Found(path) => path,
+        other => panic!("missing tactical path from {start:?} to {goal:?}: {other:?}"),
+    };
+    let near = points("near");
+    let local = plan(&queries, near);
+    assert_eq!(local, near);
+    assert_eq!(
+        (local[1][0] - local[0][0]).abs(),
+        expected["near_metres"].as_f64().unwrap()
+    );
+    // Two anchors in adjacent volumes must still be visited in order.
+    let neighbours = points("neighbours");
+    assert_eq!(
+        plan(&queries, neighbours),
+        [neighbours[0], anchor, neighbours[1]]
+    );
+
+    // The local direct segment is clear in one room but blocked in another.
+    // A usable anchor route must survive a rejected shortcut.
+    let around = points("around");
+    assert_eq!(plan(&queries, around), around);
+    let obstacle = StaticShape::new(
+        StaticGeometry::Hull(Arc::new(box_hull(
+            serde_json::from_value(input["wall_half_extents"].clone()).unwrap(),
+            MOVER_CATEGORY,
+        ))),
+        Some(ContactFrame {
+            translation: serde_json::from_value(input["wall_center"].clone()).unwrap(),
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        }),
+    )
+    .unwrap();
+    let obstructed = Arc::new(ContactWorld::new(vec![obstacle]).unwrap());
+    let other_room =
+        BotQueries::new(false, &movers, &ground, Some(&obstructed)).with_navigation(Some(&nav));
+    let detour = plan(&other_room, around);
+    assert_eq!(
+        detour.len() - 1,
+        expected["blocked_steps"].as_u64().unwrap() as usize
+    );
+    assert_eq!(detour, [around[0], anchor, around[1]]);
+    assert_eq!(plan(&queries, around), around);
+
     match queries.plan_walk(
         crate::mover_settings::SOLDIER_BODY,
         MOVER_CATEGORY,

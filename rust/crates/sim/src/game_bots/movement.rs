@@ -1,6 +1,15 @@
 use super::*;
 use crate::contact_hull::HullContactError;
 
+fn starts_combat_motion(change: VelocityChange) -> bool {
+    matches!(
+        change,
+        VelocityChange::Impulse(_)
+            | VelocityChange::VerticalImpulse { .. }
+            | VelocityChange::SetVelocity(_)
+    )
+}
+
 impl BotCatalog {
     /// Fallible variant of `make` so callers propagate missing mover errors instead of panicking.
     pub fn try_make<E>(
@@ -154,22 +163,16 @@ impl Bot {
     }
 
     pub(crate) fn clear_script_velocity_changes(&mut self) {
-        self.velocity_changes.retain(|(_, change)| {
-            matches!(
-                change,
-                VelocityChange::Impulse(_) | VelocityChange::SetVelocity(_)
-            )
-        });
+        self.velocity_changes
+            .retain(|&(_, change)| starts_combat_motion(change));
     }
 
     pub(crate) fn has_combat_motion(&self) -> bool {
         self.combat_motion_tick.is_some()
-            || self.velocity_changes.iter().any(|(_, change)| {
-                matches!(
-                    change,
-                    VelocityChange::Impulse(_) | VelocityChange::SetVelocity(_)
-                )
-            })
+            || self
+                .velocity_changes
+                .iter()
+                .any(|&(_, change)| starts_combat_motion(change))
     }
 
     pub(crate) fn has_collision(&self) -> bool {
@@ -242,14 +245,16 @@ impl Bot {
         let continuing = self.combat_motion_tick.is_some()
             && (velocity != [0.0; 3] || (self.movement_flags & IN_AIR) != 0);
         let mut applied_impulse = false;
+        let knockback_scale = active.knockback_scale();
         self.velocity_changes.retain(|&(due, change)| {
             if due <= tick {
                 let before = velocity;
-                change.apply_with_jump(&mut velocity, settings.jump_speed);
-                applied_impulse |= matches!(
-                    change,
-                    VelocityChange::Impulse(_) | VelocityChange::SetVelocity(_)
-                ) && before != velocity;
+                change.apply_with_knockback_scale(
+                    &mut velocity,
+                    settings.jump_speed,
+                    knockback_scale,
+                );
+                applied_impulse |= starts_combat_motion(change) && before != velocity;
                 false
             } else {
                 true
@@ -369,17 +374,26 @@ impl Bot {
         }
         self.position = after;
         if after != from {
+            self.return_leg = None;
             self.walk_route = None;
             if self.patrol_active() {
                 // Keep the authored leg in progress. During a wait, return to
                 // the position the bot was holding before the impulse.
                 let destination = self.target.map_or(from, |_| self.spawn.route[self.index]);
                 self.patrol_rejoin.get_or_insert(destination);
-            } else if !self.dead
-                && self.spawn.placement_graphs.is_empty()
-                && planar_distance(after, self.spawn.position) > ARRIVED
-            {
-                self.anchor_return = Some(self.spawn.position);
+            } else if !self.dead && self.spawn.placement_graphs.is_empty() {
+                if self.anchor_return.is_some() && self.target.is_some() {
+                    // This leg was planned from the previous landing. Rejoin
+                    // from the new one through the normal room path budget.
+                    self.stand();
+                    self.keys = false;
+                }
+                if planar_distance(after, self.spawn.position) > ARRIVED
+                    || (self.movement_flags & IN_AIR == 0
+                        && !self.on_anchor_level(after, self.spawn.position))
+                {
+                    self.anchor_return = Some(self.spawn.position);
+                }
             }
         }
         // The solver may move an overlapping capsule sideways to separate it.
@@ -395,6 +409,17 @@ impl Bot {
             self.moved_tick = Some(tick);
         }
         Ok(true)
+    }
+
+    // Spawn heights are authored hints. A reachable step may differ from
+    // that hint, but a different floor at the same XZ is not a return.
+    fn on_anchor_level(&self, point: [f64; 3], home: [f64; 3]) -> bool {
+        (point[1] - home[1]).abs() <= self.walk.step_up.max(ARRIVED)
+    }
+
+    fn delay_rejoin(&mut self, tick: u32) {
+        self.rejoin_failures = self.rejoin_failures.saturating_add(1).min(5);
+        self.rejoin_retry_tick = tick.saturating_add(30u32 << self.rejoin_failures);
     }
 
     pub(in crate::game_bots) fn step_anchor_return(
@@ -455,12 +480,39 @@ impl Bot {
                     }
                 }
             } else {
+                // A missing waypoint can mean this actor is still waiting for
+                // the room's path budget or for a blocked route to be retried.
+                // Only arrival authorizes restoring the spawn facing.
+                let Some(home) = self.anchor_return else {
+                    break;
+                };
+                if planar_distance(self.position, home) > ARRIVED
+                    || !self.on_anchor_level(self.position, home)
+                    || (self.rejoin_failures != 0 && at < self.rejoin_retry_tick)
+                {
+                    break;
+                }
+                // A bot can stop within the arrival radius while the exact
+                // anchor has lost its floor since the route was planned.
+                if self.collision.is_some() {
+                    let [x, y, z] = home;
+                    let reach = self.walk.step_up.max(ARRIVED);
+                    if ground(x, z, y + reach, y - reach)
+                        .is_none_or(|floor| (floor - self.position[1]).abs() > ARRIVED)
+                    {
+                        self.delay_rejoin(at);
+                        break;
+                    }
+                    self.rejoin_failures = 0;
+                }
                 let target_yaw = f64::from(self.spawn.yaw);
                 let left = s16(target_yaw - self.yaw);
                 let units = TURN_RATE * dt;
                 if left.abs() <= units + EPSILON {
                     self.yaw = s16(target_yaw);
                     self.anchor_return = None;
+                    self.rejoin_retry_tick = 0;
+                    self.rejoin_failures = 0;
                 } else {
                     self.yaw = s16(self.yaw + left.clamp(-units, units));
                 }
@@ -474,71 +526,109 @@ impl Bot {
         }
     }
 
+    pub(crate) fn returning_to_route(&self) -> bool {
+        self.return_leg.is_some() || self.anchor_return.is_some() || self.patrol_rejoin.is_some()
+    }
+
+    /// A cart may stop across a later waypoint without another layer change.
+    /// Check the remaining segments, including the one currently being walked.
+    pub(crate) fn invalidate_return_leg(&mut self, tick: u32, stable_layer_changed: bool) -> bool {
+        let Some(destination) = self.return_leg else {
+            return false;
+        };
+        if !stable_layer_changed {
+            if let (Some(target), Some(collision)) = (self.target, &self.collision) {
+                let mut from = self.position;
+                let clear = std::iter::once(target)
+                    .chain(self.waypoints.iter().copied())
+                    .all(|to| {
+                        let clear = collision.clear(from, to);
+                        from = to;
+                        clear
+                    });
+                if clear {
+                    return false;
+                }
+            }
+        }
+        if self.patrol_active() {
+            self.patrol_rejoin = Some(destination);
+        }
+        let combat_velocity = self.has_combat_motion().then_some(self.velocity);
+        self.stand();
+        if let Some(velocity) = combat_velocity {
+            self.velocity = velocity;
+        }
+        self.held = [0; 2];
+        self.keys = false;
+        self.moved_tick = Some(tick);
+        // Only a successful leg is invalidated. Failure backoff is untouched.
+        self.rejoin_retry_tick = 0;
+        true
+    }
+
+    pub(crate) fn rejoin_destination(&self, tick: u32) -> Option<[f64; 3]> {
+        if (self.patrol_rejoin.is_none() && self.anchor_return.is_none())
+            || self.dead
+            || self.has_combat_motion()
+            || self.is_stunned(tick)
+            || tick < self.rejoin_retry_tick
+        {
+            return None;
+        }
+        if self.patrol_active() {
+            return self.patrol_rejoin;
+        }
+        if !self.spawn.placement_graphs.is_empty() || self.target.is_some() {
+            return None;
+        }
+        self.anchor_return.filter(|&home| {
+            planar_distance(self.position, home) > ARRIVED
+                || !self.on_anchor_level(self.position, home)
+        })
+    }
+
     pub(crate) fn rejoin_patrol(
         &mut self,
         tick: u32,
         plan: impl FnOnce([f64; 3], [f64; 3]) -> PathQuery,
     ) -> bool {
-        if self.has_combat_motion() || self.is_stunned(tick) {
-            return false;
-        }
-        if !self.patrol_active() {
-            if !self.dead && self.spawn.placement_graphs.is_empty() && self.target.is_none() {
-                let Some(destination) = self.anchor_return else {
-                    return false;
-                };
-                if planar_distance(self.position, destination) > ARRIVED {
-                    if tick < self.rejoin_retry_tick {
-                        return false;
-                    }
-                    if self.collision.is_some() && (destination[1] - self.position[1]).abs() > 0.6 {
-                        self.rejoin_failures = self.rejoin_failures.saturating_add(1).min(5);
-                        self.rejoin_retry_tick = tick.saturating_add(30u32 << self.rejoin_failures);
-                        return false;
-                    }
-                    if let PathQuery::Found(path) = plan(self.position, destination) {
-                        self.rejoin_failures = 0;
-                        self.rejoin_retry_tick = tick.saturating_add(16);
-                        self.waypoints = path.into_iter().skip(1).collect();
-                        self.target = Some(self.waypoints.pop_front().unwrap_or(destination));
-                        self.start = self.position;
-                        self.keys = true;
-                        self.turning = 0.0;
-                    } else {
-                        self.rejoin_failures = self.rejoin_failures.saturating_add(1).min(5);
-                        self.rejoin_retry_tick = tick.saturating_add(30u32 << self.rejoin_failures);
-                        if self.collision.is_none() {
-                            self.waypoints.clear();
-                            self.target = Some(destination);
-                            self.start = self.position;
-                            self.keys = true;
-                            self.turning = 0.0;
-                        }
-                    }
-                    return true;
-                }
-            }
-            return false;
-        }
-        let Some(destination) = self.patrol_rejoin.take() else {
+        let Some(destination) = self.rejoin_destination(tick) else {
             return false;
         };
-        if tick < self.rejoin_retry_tick {
-            self.patrol_rejoin = Some(destination);
-            return false;
-        }
-        if let PathQuery::Found(path) = plan(self.position, destination) {
-            self.rejoin_failures = 0;
-            self.rejoin_retry_tick = tick.saturating_add(16);
-            self.waypoints = path.into_iter().skip(1).collect();
-            self.target = Some(self.waypoints.pop_front().unwrap_or(destination));
-            self.start = self.position;
-            self.keys = true;
-            self.turning = 0.0;
-        } else {
-            self.patrol_rejoin = Some(destination);
-            self.rejoin_failures = self.rejoin_failures.saturating_add(1).min(5);
-            self.rejoin_retry_tick = tick.saturating_add(30u32 << self.rejoin_failures);
+        let patrol = self.patrol_active();
+        self.return_search = None;
+        // A route may climb from another floor. Check its actual endpoint,
+        // since navigation can snap the goal downstairs.
+        match plan(self.position, destination) {
+            PathQuery::Found(path)
+                if patrol
+                    || path
+                        .last()
+                        .is_some_and(|&point| self.on_anchor_level(point, destination)) =>
+            {
+                if patrol {
+                    self.patrol_rejoin = None;
+                }
+                self.rejoin_failures = 0;
+                self.rejoin_retry_tick = tick.saturating_add(16);
+                self.return_leg = Some(destination);
+                self.waypoints = path.into_iter().skip(1).collect();
+                self.target = Some(self.waypoints.pop_front().unwrap_or(destination));
+                self.start = self.position;
+                self.keys = true;
+                self.turning = 0.0;
+            }
+            _ => {
+                self.delay_rejoin(tick);
+                if !patrol && self.collision.is_none() {
+                    self.waypoints.clear();
+                    self.target = Some(destination);
+                    self.start = self.position;
+                    self.keys = true;
+                    self.turning = 0.0;
+                }
+            }
         }
         true
     }
@@ -812,12 +902,13 @@ impl Bot {
         {
             let mut velocity = [x * fraction / dt, y * fraction / dt, z * fraction / dt];
             let jump_speed = self.walk.jump_speed;
+            let knockback_scale = self.knockback_scale_at(tick);
             for &(_, change) in self
                 .velocity_changes
                 .iter()
                 .filter(|&&(frame, _)| frame == tick)
             {
-                change.apply_with_jump(&mut velocity, jump_speed);
+                change.apply_with_knockback_scale(&mut velocity, jump_speed, knockback_scale);
             }
             intended = std::array::from_fn(|axis| start[axis] + velocity[axis] * dt);
         }

@@ -761,17 +761,8 @@ fn wrecking_ball_minefield_spawns_fifteen_shootable_mines_and_detonates_after_ar
 
     // Wrecking Ball shooting near his own 50 HP mine must NOT trigger Ashe Dynamite detonation.
     assert!(
-        sim.detonate_owner_deployable_ray(
-            owner,
-            0,
-            false,
-            [0.0, 0.2, -2.0],
-            [0.0, 0.0, 1.0],
-            10.0,
-            20,
-            Duration::from_secs(1),
-        )
-        .is_none()
+        sim.owner_fuse_hit(owner, [0.0, 0.2, -2.0], [0.0, 0.0, 1.0], 10.0, 20,)
+            .is_none()
     );
     assert_eq!(sim.active_room_deployables(), 15);
 

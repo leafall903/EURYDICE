@@ -51,6 +51,13 @@ pub type ControlHandler =
     Box<dyn Fn([u64; 2], RoomControlCommand) -> io::Result<RoomControlStatus> + Send + Sync>;
 /// Supplies a compact Workshop HUD response without building inspector state.
 pub type WorkshopHudHandler = Box<dyn Fn() -> io::Result<Vec<u8>> + Send + Sync>;
+/// A player controller in one particular room, independent of the current body.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WorkshopViewer {
+    pub room: [u64; 2],
+    pub owner: u32,
+}
+pub type WorkshopViewHandler = Box<dyn Fn(WorkshopViewer) -> io::Result<Vec<u8>> + Send + Sync>;
 
 #[derive(Default)]
 pub struct InspectorOptions {
@@ -60,6 +67,7 @@ pub struct InspectorOptions {
     pub dump_repro: Option<DumpReproHandler>,
     pub actors: Option<ActorsHandler>,
     pub workshop_hud: Option<WorkshopHudHandler>,
+    pub workshop_view: Option<WorkshopViewHandler>,
 }
 
 pub struct DebugHttp {
@@ -158,6 +166,7 @@ impl DebugHttp {
             dump_repro: options.dump_repro,
             actors: options.actors,
             workshop_hud: options.workshop_hud,
+            workshop_view: options.workshop_view,
         });
         let (stop, shutdown) = mpsc::channel();
         let worker = thread::Builder::new()
@@ -205,6 +214,7 @@ struct Endpoint {
     dump_repro: Option<DumpReproHandler>,
     actors: Option<ActorsHandler>,
     workshop_hud: Option<WorkshopHudHandler>,
+    workshop_view: Option<WorkshopViewHandler>,
 }
 
 struct ParsedHeaders {
@@ -449,6 +459,21 @@ fn serve_single_request(
                     };
                     respond(socket, "200 OK", "application/json", &body)
                 }
+                ("/workshop/hud", Some(query)) => {
+                    let Some(viewer) = parse_workshop_viewer(query) else {
+                        return error_response(socket, "400 Bad Request");
+                    };
+                    let Some(view) = &endpoint.workshop_view else {
+                        return error_response(socket, "404 Not Found");
+                    };
+                    match view(viewer) {
+                        Ok(body) => respond(socket, "200 OK", "application/json", &body),
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                            error_response(socket, "404 Not Found")
+                        }
+                        Err(_) => error_response(socket, "503 Service Unavailable"),
+                    }
+                }
                 ("/workshop/hud", None) => {
                     let body = match &endpoint.workshop_hud {
                         Some(handler) => match handler() {
@@ -626,6 +651,7 @@ fn is_read_only_get_route(route: &str) -> bool {
             | "/api/debug/v1/collision-compare"
             | "/api/debug/v1/state"
             | "/api/debug/v1/actors"
+            | "/workshop/hud"
     )
 }
 
@@ -646,16 +672,38 @@ fn parse_room_control_route(route: &str, query: Option<&str>) -> RoomControlRout
     if raw.is_empty() || raw.contains('/') {
         return RoomControlRoute::Other;
     }
-    if query.is_some() || raw.len() != 32 || !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if query.is_some() {
         return RoomControlRoute::InvalidId;
     }
-    let Ok(hi) = u64::from_str_radix(&raw[..16], 16) else {
-        return RoomControlRoute::InvalidId;
-    };
-    let Ok(lo) = u64::from_str_radix(&raw[16..], 16) else {
-        return RoomControlRoute::InvalidId;
-    };
-    RoomControlRoute::Valid([hi, lo])
+    parse_room_id(raw).map_or(RoomControlRoute::InvalidId, RoomControlRoute::Valid)
+}
+
+fn parse_room_id(raw: &str) -> Option<[u64; 2]> {
+    if raw.len() != 32 || !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some([
+        u64::from_str_radix(&raw[..16], 16).ok()?,
+        u64::from_str_radix(&raw[16..], 16).ok()?,
+    ])
+}
+
+fn parse_workshop_viewer(query: &str) -> Option<WorkshopViewer> {
+    let (mut room, mut owner) = (None, None);
+    for pair in query.split('&') {
+        let (key, value) = pair.split_once('=')?;
+        match key {
+            "room" if room.is_none() => room = Some(parse_room_id(value)?),
+            "owner" if owner.is_none() && value.bytes().all(|b| b.is_ascii_digit()) => {
+                owner = Some(value.parse::<u32>().ok().filter(|&id| id != 0)?);
+            }
+            _ => return None,
+        }
+    }
+    Some(WorkshopViewer {
+        room: room?,
+        owner: owner?,
+    })
 }
 
 fn parse_control_command(body: &[u8]) -> Option<RoomControlCommand> {

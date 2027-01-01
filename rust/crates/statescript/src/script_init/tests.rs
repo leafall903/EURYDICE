@@ -17,7 +17,10 @@ mod contact_combat;
 mod definition_retirement;
 mod destination_and_victory;
 mod directed_charge;
+mod dynamic_topics;
 mod elapsed_wait;
+#[cfg(feature = "node-observations")]
+mod execution_window;
 mod facing_claim;
 mod fixed_random;
 mod foreign_target_tags;

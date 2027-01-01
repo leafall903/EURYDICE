@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "case_id": "vm-execution-window-v1",
+  "target_build": 104319,
+  "source": "Per-instance delivery of two ordinary entity messages on one simulation frame.",
+  "evidence": "Synthetic VM input. Repeated visits remain separate from distinct-site coverage.",
+  "client_acceptance": "Inspector-only sampling has no client input or replication effect.",
+  "input": {
+    "entity": 44,
+    "graph": 71,
+    "topic": "0x02400000000000D9",
+    "variable": 81,
+    "senders": [
+      62,
+      63
+    ]
+  },
+  "expected": {
+    "sequence": [
+      "visit",
+      "receive",
+      "change",
+      "visit",
+      "receive",
+      "change"
+    ],
+    "distinct": 1
+  }
+}

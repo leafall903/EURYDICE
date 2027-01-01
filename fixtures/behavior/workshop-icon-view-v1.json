@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "script": [
+    "rule(\"Mixed\") { event { Ongoing - Global; } actions {",
+    "Create Effect(All Players(All Teams), Sphere, Color(Red), Vector(0,0,0), 1, None); Global.S = Last Created Entity;",
+    "Create In-World Text(All Players(All Teams), \"near\", Vector(0,1,0), 1, Do Not Clip, None, Color(White), Default Visibility);",
+    "Create Icon(All Players(Team 1), Players In Slot(1, Team 1), Arrow: Down, Visible To, Color(Blue), True);",
+    "Global.I = Last Created Entity; Destroy Effect(Global.I); Destroy Icon(Global.S);",
+    "Create Icon(All Players(Team 1), Vector(2,3,4), Poison 2, Visible To, Color(Red), False);",
+    "Wait(0.032, Ignore Condition); Destroy Icon(Global.I);",
+    "Wait(0.016, Ignore Condition); Destroy All Icons; } }"
+  ],
+  "point": [
+    2,
+    3,
+    4
+  ],
+  "moved": [
+    8,
+    2,
+    1
+  ],
+  "kind": "arrow: down",
+  "color": [
+    60,
+    110,
+    255,
+    255
+  ]
+}

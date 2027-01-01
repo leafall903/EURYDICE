@@ -899,6 +899,20 @@ impl GraphStore {
         self.preset_mode_variables.get(&mode)?.get(&preset)
     }
 
+    /// Direct launches may supply only a selector. Resolve it within its mode,
+    /// without inventing default overrides or preferring the first match.
+    pub fn unique_preset_with_flag(&self, mode: u64, flag: u32) -> Option<u64> {
+        let mut matches =
+            self.preset_mode_variables
+                .get(&mode)?
+                .iter()
+                .filter_map(|(&guid, values)| {
+                    (guid != 0 && values.get(&flag) == Some(&ModeValue::Bool(true))).then_some(guid)
+                });
+        let selected = matches.next()?;
+        matches.next().is_none().then_some(selected)
+    }
+
     /// Initial entity variables for area scripts that query rule membership.
     /// Callers must establish the room's area bindings and apply its overrides.
     /// Missing metadata cannot establish that an individual rule is absent.

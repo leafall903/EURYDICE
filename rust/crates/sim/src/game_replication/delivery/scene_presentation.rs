@@ -71,9 +71,6 @@ impl WorldDelivery {
         }
         self.practice_console_pos = scene.map().hero_target_console.map(|c| c.position);
         let near_console = self.near_practice_console(scene);
-        if self.practice_target_picker_open && !near_console {
-            self.practice_target_picker_open = false;
-        }
         let console_placeable = scene.map().hero_target_console.map(|c| c.placeable);
         if let Some(placeable) = console_placeable {
             if self.identity_ready(crate::room_primitives::MAP_ENTITY_BIT | placeable) {

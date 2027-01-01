@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "case_id": "railing-collision-layers-v1",
+  "target_build": 104319,
+  "source": "Synthetic overlapping placement layers. An intact frame and a solid movement proxy share the front position. A destructible crossbar stands behind the opening.",
+  "evidence": "synthetic-reference",
+  "client_acceptance": "pending",
+  "input": {
+    "weapon_terrain_category": 512,
+    "placement_ids": [23, 41],
+    "translations": [[0.0, 0.0, 2.0], [0.0, -0.5, 4.0]],
+    "movement_band": [0.0, 1.5],
+    "crossbar_band": [0.9, 1.1],
+    "gap_origin": [0.25, 0.5, 0.0],
+    "bar_origin": [0.25, 1.0, 0.0],
+    "radii": [0.0, 0.025]
+  },
+  "expected": {
+    "through_gap": 41,
+    "at_bar": 23,
+    "after_gap_impact": [41]
+  }
+}

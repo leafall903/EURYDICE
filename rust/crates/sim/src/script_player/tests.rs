@@ -25,9 +25,14 @@ use crate::{
 };
 
 mod charge_receiver;
+mod elimination;
 mod launch_origin;
+mod pet_admission;
 mod projectile_expiry_profile;
 mod shield_presentation;
+mod surface_target;
+mod target_queries;
+mod wall_inputs;
 
 impl PlayerBodyRuntime {
     fn script_world(&mut self) -> crate::room_script_world::RoomScriptWorld<'_> {
@@ -40,7 +45,7 @@ use crate::{
 };
 
 #[allow(clippy::too_many_arguments)]
-fn spawn_test_ecs(
+pub(crate) fn spawn_test_ecs(
     graphs: Arc<GraphStore>,
     mode: u64,
     hero: u64,

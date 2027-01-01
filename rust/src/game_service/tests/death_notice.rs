@@ -468,6 +468,15 @@ fn death_notice_is_scoped_to_the_active_body_generation_until_reliable_admission
 
 #[test]
 fn room_respawn_waits_for_death_notice_admission_then_replaces_the_body_once() {
+    exercise_room_death_wait(false);
+}
+
+#[test]
+fn room_death_hud_counts_down_while_notice_waits_and_respawn_survives_silence() {
+    exercise_room_death_wait(true);
+}
+
+fn exercise_room_death_wait(expire_notice: bool) {
     use crate::{
         contact_world::ContactWorld, game_combat::PlayerBodyEvent, game_heroes::SOLDIER,
         map_environment::EnvironmentCatalog, mover::Mover, mover_settings::MoverSettings,
@@ -496,6 +505,15 @@ fn room_respawn_waits_for_death_notice_admission_then_replaces_the_body_once() {
     let death_position: [f64; 3] =
         serde_json::from_value(fixture["respawn"]["death_position"].clone()).unwrap();
     let delay = Duration::from_millis(fixture["respawn"]["practice_delay_ms"].as_u64().unwrap());
+    let wait: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/behavior/player-death-wait-v1.json"
+    ))
+    .unwrap();
+    assert_eq!(
+        delay.as_millis(),
+        u128::from(wait["input"]["respawn_ms"].as_u64().unwrap())
+    );
+    let sample = Duration::from_millis(wait["input"]["sample_ms"].as_u64().unwrap());
     let map_guid = scene.map().map_guid;
     let mode_guid = scene.map().mode_guid;
     let override_file = tempfile::NamedTempFile::new().unwrap();
@@ -622,10 +640,37 @@ fn room_respawn_waits_for_death_notice_admission_then_replaces_the_body_once() {
             .unwrap();
         assert_eq!(peer.pending_combat_notices().count(), 1);
     }
-    let updates = room.finish_simulation(FIRST_TICK + 2, delay).unwrap();
+    let assert_hud = |room: &Room, index: usize| {
+        use crate::script_wire::Value;
+        let body = room
+            .world
+            .as_ref()
+            .unwrap()
+            .scene
+            .simulation()
+            .player_body(old_body)
+            .unwrap();
+        let snapshot = body.runtime.as_ref().unwrap().snapshot().unwrap();
+        assert_eq!(snapshot.variables.get(&478), Some(&Value::Bool(true)));
+        for (variable, key) in [(6034, "remaining_seconds"), (6036, "remaining_ratios")] {
+            assert_eq!(
+                snapshot.variables.get(&variable),
+                Some(&Value::Float(
+                    wait["expected"][key][index].as_f64().unwrap()
+                ))
+            );
+        }
+    };
+    assert_hud(&room, 0);
+    let updates = room.finish_simulation(FIRST_TICK + 2, sample).unwrap();
     assert!(updates.player_events.is_empty());
+    assert_hud(&room, 1);
+    let updates = room.finish_simulation(FIRST_TICK + 3, delay).unwrap();
+    assert!(updates.player_events.is_empty());
+    assert_hud(&room, 2);
     let peer = room.members[&1].peer.as_ref().unwrap();
     assert_eq!(peer.world.active_body_id(), Some(old_body));
+    assert_eq!(peer.pending_combat_notices().count(), 1);
     assert_eq!(
         room.world
             .as_ref()
@@ -636,7 +681,15 @@ fn room_respawn_waits_for_death_notice_admission_then_replaces_the_body_once() {
         Some(delay)
     );
 
-    {
+    let replacement_time = if expire_notice {
+        let expiry = delay + SILENCE_TIME;
+        let updates = room
+            .finish_simulation(FIRST_TICK + 4, expiry - Duration::from_nanos(1))
+            .unwrap();
+        assert!(updates.player_events.is_empty());
+        assert_hud(&room, 2);
+        expiry
+    } else {
         let world = room.world.as_ref().unwrap();
         let peer = room.members.get_mut(&1).unwrap().peer.as_mut().unwrap();
         while !peer.world.mode_ready() {
@@ -651,11 +704,11 @@ fn room_respawn_waits_for_death_notice_admission_then_replaces_the_body_once() {
         assert!(!peer.egress.delivered_through(0));
         // The death is now admitted to reliable delivery. No packet containing
         // it is acknowledged before the replacement is requested below.
-    }
+        delay + Duration::from_millis(16)
+    };
 
-    let replacement_time = delay + Duration::from_millis(16);
     let updates = room
-        .finish_simulation(FIRST_TICK + 3, replacement_time)
+        .finish_simulation(FIRST_TICK + 5, replacement_time)
         .unwrap();
     let peer = room.members[&1].peer.as_ref().unwrap();
     let fresh = peer.world.active_body_id().unwrap();
@@ -688,7 +741,7 @@ fn room_respawn_waits_for_death_notice_admission_then_replaces_the_body_once() {
     assert_eq!(replacement.mover.pose().position, initial_pose.position);
 
     let updates = room
-        .finish_simulation(FIRST_TICK + 4, replacement_time + delay)
+        .finish_simulation(FIRST_TICK + 6, replacement_time + delay)
         .unwrap();
     assert!(updates.player_events.is_empty());
     let peer = room.members[&1].peer.as_ref().unwrap();

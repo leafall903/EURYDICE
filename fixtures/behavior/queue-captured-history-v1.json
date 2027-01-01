@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "case_id": "queue-captured-history",
+  "target_build": 104319,
+  "source": "Synthetic ranked history following orpheus-assets lobby_templates::ranked_season_entry and build_ranked_state_from_specs",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "pending",
+  "scope": "Rust queue derivation, ranked history decoding and catalog binding only. Catalog keys use card indices. History entries carry full 0C7 card and 002 map GUIDs.",
+  "input": {
+    "catalogs": {"7": 42, "8": 43, "9": 42},
+    "ranked_service": "2372A2E8",
+    "other_service": ["1732EBF2", 36300, {"+0x98": []}],
+    "same_index_non_card": {"+0x18": 576460752303423497, "+0xD8": []},
+    "same_index_non_map": {"+0x18": 445856363109679111, "+0xD8": [576460752303423493, 445856363109679106, 576460752303423493]},
+    "history": [
+      {"+0x18": 445856363109679111, "+0xD8": [576460752303423499]},
+      {"+0x18": 445856363109679112, "+0xD8": []},
+      {"+0x18": 445856363109679113, "+0xD8": [576460752303423493, 576460752303423490, 576460752303423493]},
+      {"+0x18": 445856363109679114},
+      {"+0xD8": [20]}
+    ],
+    "invalid_templates": [
+      [{"format": 2, "server": [["2372A2E8", 36300, {"+0x98": []}]]}, "format"],
+      [{"format": 1, "server": []}, "ranked map table"],
+      [{"format": 1, "server": [["1732EBF2", 36300, {"+0x98": []}]]}, "ranked map table"],
+      [{"format": 1, "server": [["2372A2E8", 36300, {}]]}, "ranked map table"],
+      [{"format": 1, "server": [["2372A2E8", 36300, {"+0x98": []}], ["2372A2E8", 36300, {"+0x98": []}]]}, "duplicate ranked map table"],
+      [{"format": 1, "server": [["2372A2E8", 36300, {"+0x98": []}, null]]}, "ranked map table"],
+      [{"format": 1, "server": [["2372A2E8", 36300, {"+0x98": [{}, null]}]]}, "+0x98[1]"],
+      [{"format": 1, "server": [["2372A2E8", 36300, {"+0x98": [{"+0x18": "7"}]}]]}, "+0x98[0].+0x18"],
+      [{"format": 1, "server": [["2372A2E8", 36300, {"+0x98": null}]]}, "ranked map table"],
+      [{"format": 1, "server": [["2372A2E8", 36300, {"+0x98": {}}]]}, "ranked map table"]
+    ],
+    "invalid_bound_entries": [
+      {"+0x18": 445856363109679111},
+      {"+0x18": 445856363109679111, "+0xD8": null},
+      {"+0x18": 445856363109679111, "+0xD8": "5"},
+      {"+0x18": 445856363109679111, "+0xD8": [1729382256910270469]},
+      {"+0x18": 445856363109679111, "+0xD8": [576460752303423493, -1, 576460752303423490]}
+    ]
+  },
+  "expected": {
+    "rotations": {"42": [576460752303423493, 576460752303423490, 576460752303423493], "43": []},
+    "invalid_location": "+0x98[1].+0xD8"
+  }
+}

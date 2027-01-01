@@ -18,7 +18,7 @@ use crate::{
     },
     bot_control::{ActiveFacing, ActiveThrottle},
     control_flow::{BlockTable, ExecFrame, FlowOutcome},
-    math::arithmetic,
+    math::{arithmetic, modulo, power},
     values::{DEFAULT_WORKSHOP_SEED, WorkshopRng},
 };
 
@@ -32,7 +32,6 @@ const MAX_ACTIONS_PER_RULE_EXEC: usize = 2048;
 const MAX_CALL_DEPTH: usize = 32;
 pub(crate) const MAX_ACTIONS_PER_STEP: usize = 16_384;
 pub(crate) const MAX_ARRAY_LEN: usize = 256;
-const MAX_HUD_TEXTS: usize = 128;
 const MAX_STARTED_RULES: usize = 1024;
 /// Values one variable may hold, nested arrays included.
 const MAX_NESTED_VALUES: usize = 16_384;
@@ -50,6 +49,18 @@ pub enum WorkshopValue {
 }
 
 impl WorkshopValue {
+    /// A single point or player argument takes the first element of an array.
+    pub(crate) fn first_value(&self) -> &Self {
+        let mut current = self;
+        while let Self::Array(items) = current {
+            let Some(first) = items.first() else {
+                return &Self::Null;
+            };
+            current = first;
+        }
+        current
+    }
+
     pub fn as_bool(&self) -> bool {
         match self {
             Self::Null => false,
@@ -208,13 +219,13 @@ pub struct WorkshopVm {
     pub(crate) suspended: Vec<SuspendedRule>,
     /// Rules this tick has yet to look at, last one first.
     resuming: Vec<SuspendedRule>,
-    hud_texts: BTreeMap<u32, WorkshopHudText>,
+    pub(crate) hud_texts: BTreeMap<u32, WorkshopHudText>,
     pub(crate) hud_sources: BTreeMap<u32, crate::hud::HudSource>,
     pub(crate) hud_views: Vec<crate::hud::WorkshopHudView>,
     pub(crate) mark_sources: BTreeMap<u32, crate::marks::MarkSource>,
     pub(crate) mark_views: Vec<crate::marks::WorkshopMarkView>,
-    pub(crate) eye_view: Option<crate::marks::WorkshopEyeView>,
-    last_text_id: u32,
+    pub(crate) eyes: Vec<(u32, Option<crate::marks::WorkshopEyeView>)>,
+    pub(crate) latest: BTreeMap<Option<u32>, crate::owner_handles::LastCreated>,
     global_chases: BTreeMap<String, ActiveChase>,
     pub(crate) player_chases: HashMap<(u32, String), ActiveChase>,
     pub(crate) active_facings: BTreeMap<u32, ActiveFacing>,
@@ -222,9 +233,8 @@ pub struct WorkshopVm {
     pub(crate) rng: WorkshopRng,
     pub(crate) last_step_actions: usize,
     pub setting_overrides: BTreeMap<String, f64>,
-    pub(crate) last_created_entity: u32,
-    pub(crate) created_entities: BTreeMap<u32, (String, Vec<WorkshopValue>)>,
-    next_entity_id: u32,
+    pub(crate) created_entities: BTreeMap<u32, crate::owner_handles::Created>,
+    pub(crate) next_entity_id: u32,
 }
 
 impl WorkshopVm {
@@ -251,8 +261,8 @@ impl WorkshopVm {
             hud_views: Vec::new(),
             mark_sources: BTreeMap::new(),
             mark_views: Vec::new(),
-            eye_view: None,
-            last_text_id: 0,
+            eyes: Vec::new(),
+            latest: BTreeMap::new(),
             global_chases: BTreeMap::new(),
             player_chases: HashMap::new(),
             active_facings: BTreeMap::new(),
@@ -260,7 +270,6 @@ impl WorkshopVm {
             rng: WorkshopRng::new(seed),
             last_step_actions: 0,
             setting_overrides: BTreeMap::new(),
-            last_created_entity: 0,
             created_entities: BTreeMap::new(),
             next_entity_id: 1,
         }
@@ -291,7 +300,7 @@ impl WorkshopVm {
     }
 
     pub fn last_text_id(&self) -> u32 {
-        self.last_text_id
+        self.last_created(None).text
     }
 
     pub fn status(&self) -> WorkshopStatus {
@@ -478,7 +487,7 @@ impl WorkshopVm {
             }
         }
         self.reevaluate_continuous_controls(world, &mut effects);
-        self.refresh_hud(world);
+        self.refresh_hud(world, &mut effects);
         self.last_step_actions = MAX_ACTIONS_PER_STEP.saturating_sub(remaining_budget);
         effects
     }
@@ -526,6 +535,11 @@ impl WorkshopVm {
                     &mut new_waits,
                 );
                 self.suspended.extend(new_waits);
+            }
+        }
+        if event.kind == WorkshopEventKind::PlayerLeftMatch {
+            if let Some(player) = event.event_player {
+                self.retire_presentations(player, &mut effects);
             }
         }
         effects
@@ -954,43 +968,25 @@ impl WorkshopVm {
                     colors,
                     reevaluation,
                 } => {
-                    if self.hud_texts.len() < MAX_HUD_TEXTS {
-                        let id = self.next_entity_id;
-                        self.next_entity_id = self.next_entity_id.saturating_add(1);
-                        self.last_text_id = id;
-                        let hud = WorkshopHudText {
-                            id,
-                            audience: self.eval_expr(visible_to, ctx).as_entity(),
-                            header: self.eval_expr(header, ctx).as_display_string(),
-                            subheader: self.eval_expr(subheader, ctx).as_display_string(),
-                            text: self.eval_expr(text, ctx).as_display_string(),
-                            location: location.clone(),
-                            sort_order: self.eval_expr(sort_order, ctx).as_f64(),
-                        };
-                        self.hud_texts.insert(id, hud.clone());
-                        let args = crate::hud::HudArgs {
+                    self.create_hud(
+                        &crate::hud::HudArgs {
                             visible_to,
                             strings: [header, subheader, text],
                             location,
                             sort: sort_order,
                             colors,
                             reevaluation,
-                        };
-                        self.track_hud(id, &args, ctx);
-                        effects.push(WorkshopEffect::CreateHudText { hud });
-                    }
+                            progress: None,
+                        },
+                        ctx,
+                        effects,
+                    );
                 }
                 WorkshopAction::DestroyHudText { id } => {
-                    let target_id = self.eval_expr(id, ctx).as_f64().round().max(0.0) as u32;
-                    self.hud_sources.remove(&target_id);
-                    if self.hud_texts.remove(&target_id).is_some() {
-                        effects.push(WorkshopEffect::DestroyHudText { id: target_id });
-                    }
+                    self.destroy_hud(Some(id), false, ctx, effects);
                 }
                 WorkshopAction::DestroyAllHudText => {
-                    self.hud_texts.clear();
-                    self.hud_sources.clear();
-                    effects.push(WorkshopEffect::DestroyAllHudText);
+                    self.destroy_hud(None, false, ctx, effects);
                 }
                 WorkshopAction::ChaseGlobalVariable {
                     name,
@@ -1050,71 +1046,9 @@ impl WorkshopVm {
                             .remove(&(entity, name.to_ascii_lowercase()));
                     }
                 }
-                WorkshopAction::WorkshopEntity { name, args } => match name.as_str() {
-                    "create effect" | "create beam effect" | "create in-world text"
-                        if self.created_entities.len() < 128 =>
-                    {
-                        let id = self.next_entity_id;
-                        self.next_entity_id = self.next_entity_id.saturating_add(1);
-                        let values: Vec<WorkshopValue> =
-                            args.iter().map(|arg| self.eval_expr(arg, ctx)).collect();
-                        if name == "create in-world text" {
-                            self.last_text_id = id;
-                        } else {
-                            self.last_created_entity = id;
-                        }
-                        self.track_mark(id, name, args, ctx);
-                        self.created_entities
-                            .insert(id, (name.clone(), values.clone()));
-                        effects.push(WorkshopEffect::WorkshopEntity {
-                            id,
-                            name: name.clone(),
-                            args: values,
-                        });
-                    }
-                    "destroy effect" | "destroy in-world text" => {
-                        if let Some(id) = args.first().map(|arg| {
-                            let value = self.eval_expr(arg, ctx);
-                            match value.as_entity() {
-                                Some(entity) => entity,
-                                None => value.as_f64().round().max(0.0) as u32,
-                            }
-                        }) {
-                            self.mark_sources.remove(&id);
-                            if self.created_entities.remove(&id).is_some() {
-                                effects.push(WorkshopEffect::DestroyWorkshopEntity { id });
-                            }
-                        }
-                    }
-                    "destroy all in-world text" => {
-                        let texts: Vec<u32> = self
-                            .created_entities
-                            .iter()
-                            .filter(|(_, (name, _))| name == "create in-world text")
-                            .map(|(&id, _)| id)
-                            .collect();
-                        for id in texts {
-                            self.created_entities.remove(&id);
-                            self.mark_sources.remove(&id);
-                            effects.push(WorkshopEffect::DestroyWorkshopEntity { id });
-                        }
-                    }
-                    "destroy all effects" => {
-                        let mut gone = Vec::new();
-                        self.created_entities.retain(|&id, (name, _)| {
-                            let text = name == "create in-world text";
-                            if !text {
-                                gone.push(id);
-                            }
-                            text
-                        });
-                        for id in gone {
-                            self.mark_sources.remove(&id);
-                            effects.push(WorkshopEffect::DestroyWorkshopEntity { id });
-                        }
-                    }
-                    _ => {}
-                },
+                WorkshopAction::WorkshopEntity { name, args } => {
+                    self.execute_entity_action(name, args, ctx, effects);
+                }
                 WorkshopAction::RoomAction { name, args } => {
                     effects.push(WorkshopEffect::RoomAction {
                         name: name.clone(),
@@ -1186,10 +1120,11 @@ impl WorkshopVm {
                     .map_or(WorkshopValue::Null, |p| WorkshopValue::Entity(p.entity)),
                 "current map" => WorkshopValue::String(ctx.world.map_name.clone()),
                 "last created entity" => {
-                    if self.last_created_entity == 0 {
+                    let id = self.last_created(ctx.event_player).entity;
+                    if id == 0 {
                         WorkshopValue::Null
                     } else {
-                        WorkshopValue::Entity(self.last_created_entity)
+                        WorkshopValue::Entity(id)
                     }
                 }
                 _ => WorkshopValue::String(s.clone()),
@@ -1216,7 +1151,9 @@ impl WorkshopVm {
             WorkshopExpr::CurrentArrayIndex => {
                 WorkshopValue::Number(ctx.current_array_index.unwrap_or(0) as f64)
             }
-            WorkshopExpr::LastTextId => WorkshopValue::Number(f64::from(self.last_text_id)),
+            WorkshopExpr::LastTextId => {
+                WorkshopValue::Number(f64::from(self.last_created(ctx.event_player).text))
+            }
             WorkshopExpr::GlobalVar(name) => self
                 .global_vars
                 .get(&name.to_ascii_lowercase())
@@ -1267,14 +1204,8 @@ impl WorkshopVm {
                     | WorkshopBinOp::Sub
                     | WorkshopBinOp::Mul
                     | WorkshopBinOp::Div => WorkshopValue::Null,
-                    WorkshopBinOp::Mod => {
-                        let denom = r.as_f64();
-                        WorkshopValue::Number(if denom.abs() > 1e-12 {
-                            l.as_f64() % denom
-                        } else {
-                            0.0
-                        })
-                    }
+                    WorkshopBinOp::Mod => WorkshopValue::Number(modulo(l.as_f64(), r.as_f64())),
+                    WorkshopBinOp::Pow => WorkshopValue::Number(power(l.as_f64(), r.as_f64())),
                     WorkshopBinOp::Eq => WorkshopValue::Bool(values_equal(&l, &r)),
                     WorkshopBinOp::Ne => WorkshopValue::Bool(!values_equal(&l, &r)),
                     WorkshopBinOp::Lt => WorkshopValue::Bool(l.as_f64() < r.as_f64()),
@@ -1290,9 +1221,9 @@ impl WorkshopVm {
     }
 
     pub(crate) fn resolve_point(&mut self, expr: &WorkshopExpr, ctx: &EvalContext<'_>) -> [f64; 3] {
-        match self.eval_expr(expr, ctx) {
-            WorkshopValue::Vector(v) => v,
-            WorkshopValue::Entity(id) => ctx.world.player(id).map_or([0.0; 3], |p| p.position),
+        match self.eval_expr(expr, ctx).first_value() {
+            WorkshopValue::Vector(v) => *v,
+            WorkshopValue::Entity(id) => ctx.world.player(*id).map_or([0.0; 3], |p| p.position),
             _ => [0.0; 3],
         }
     }
@@ -1436,6 +1367,10 @@ pub(crate) fn apply_modify_op(
                 0.0
             }
         }
+        WorkshopModifyOp::Modulo => modulo(a, b),
+        // Modify keeps a zero variable at zero, even for an exponent of zero.
+        WorkshopModifyOp::RaiseToPower if a <= 0.0 => 0.0,
+        WorkshopModifyOp::RaiseToPower => power(a, b),
         WorkshopModifyOp::Min => a.min(b),
         WorkshopModifyOp::Max => a.max(b),
         WorkshopModifyOp::AppendToArray

@@ -194,6 +194,9 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 }
             }
         }
+        #[cfg(feature = "node-observations")]
+        self.machine
+            .observe_execution(crate::script_init::ExecutionEvent::Receiver { site, sender });
         // A malformed later binding must leave earlier outputs and the receiver's
         // active branch intact. Valid deliveries still exit before applying writes.
         if path.1.is_some() {
@@ -232,7 +235,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                         let Value::Integer(key) = key else {
                             return Ok(false);
                         };
-                        if key == 0x4065 {
+                        if key == i64::from(crate::schema::INLINE_ASSET_SLOT) {
                             if let Value::Asset(guid) = value {
                                 graph = Some(guid);
                             }
@@ -928,13 +931,67 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         }
     }
 
+    /// Resolve against the same effective instance value used by frame actions.
+    /// Dynamic values may only name non-empty game message assets.
+    pub(in crate::script_init) fn current_message_topic(
+        &mut self,
+        id: u16,
+        node: &Node,
+    ) -> Option<u64> {
+        use crate::compile::MessageTopic;
+        let value = match node.compiled().message_topic? {
+            MessageTopic::Fixed(topic) => return Some(topic),
+            MessageTopic::Instance(variable) => self.machine.value(source_key(id, variable), None),
+            MessageTopic::Lookup { table, key } => {
+                let table = self.machine.value(source_key(id, table), None);
+                let key = self.machine.value(source_key(id, key), None);
+                match (&table, &key) {
+                    (Value::Map(rows), Value::Asset(asset))
+                        if *asset != 0
+                            && rows
+                                .iter()
+                                .all(|(k, _)| matches!(k, Value::Asset(id) if *id != 0)) =>
+                    {
+                        script_expr::index(table, &key)
+                    }
+                    _ => Value::Null,
+                }
+            }
+            MessageTopic::InvalidDynamic => Value::Null,
+        };
+        if let Value::Asset(topic) = value {
+            if MessageTopic::valid_asset(topic) {
+                if self.graphs.is_projected_message_topic(topic) {
+                    self.report(self.site(id, node), Issue::UnsupportedMessageRegistration);
+                    return None;
+                }
+                if !node.has_typed_message_slots() || !node.valid_message_parameters(usize::MAX) {
+                    self.report(
+                        self.site(id, node),
+                        Issue::UnsupportedField("dynamic game message parameters"),
+                    );
+                    return None;
+                }
+                return Some(topic);
+            }
+        }
+        self.report(
+            self.site(id, node),
+            Issue::UnsupportedField("dynamic game message topic"),
+        );
+        None
+    }
+
     pub(in crate::script_init) fn send_game_message(
         &mut self,
         id: u16,
         node: &Node,
     ) -> Result<bool, InitFault> {
-        let Some(message) = node.game_message_id().filter(|&id| id != 0) else {
-            return Ok(true);
+        let Some(message) = self.current_message_topic(id, node).filter(|&id| id != 0) else {
+            return Ok(matches!(
+                node.compiled().message_topic,
+                None | Some(crate::compile::MessageTopic::Fixed(0))
+            ));
         };
         let site = self.site(id, node);
         let target = node
@@ -982,7 +1039,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                     let Value::Entity(entity) = value else {
                         return None;
                     };
-                    (entity != 0 && entity & 0x1fff_ffff != 0x1fff_ffff).then_some(entity)
+                    script_expr::valid_entity(entity).then_some(entity)
                 })
                 .collect(),
             _ => Vec::new(),
@@ -1035,9 +1092,11 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                                 )
                             }))
                 } else {
-                    self.world
-                        .messaging_mut()
-                        .is_some_and(|__w| __w.send_message(site, entity, message, &parameters))
+                    script_expr::valid_entity(entity)
+                        && self
+                            .world
+                            .messaging_mut()
+                            .is_some_and(|__w| __w.send_message(site, entity, message, &parameters))
                 };
                 if !delivered {
                     self.report(

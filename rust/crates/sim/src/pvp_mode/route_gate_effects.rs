@@ -33,6 +33,14 @@ pub(crate) struct PreparedGateEffect {
     roots: Vec<Root>,
 }
 
+impl PreparedGateEffect {
+    /// Only accepted roots belong to the specialized host. The catalog also
+    /// lists subscribers without a compatible effect or tracking entry.
+    pub(crate) fn bindings(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        self.roots.iter().map(|root| (self.placeable, root.graph))
+    }
+}
+
 struct MountedGateEffect {
     subject: Entity,
     vm: Component,

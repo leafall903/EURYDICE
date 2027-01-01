@@ -2,20 +2,23 @@
   "schema_version": 1,
   "case_id": "projectile.pet-owner-primary-possessor.v1",
   "target_build": 104319,
-  "scope": "Synthetic persistent-projectile creation; creator/credit remains a body and raw72 remains the captured controller. Original-client rendering is manual.",
+  "scope": "The landed actor reads its own captured controller on entry. Component 72 keeps that controller across creator replacement, while damage credit follows the physical creator. Original-client rendering is manual.",
   "evidence": {
     "native_consumer": "25B4:4 -> F76C486C raw component72 -> 0AC15F78 PossessedBody. F76 native CE2CF0/D1BEE0 reads72 literally.",
     "inference": "The native Volley producer has not been recovered. A blueprint Pet component plus the consumer contract supports capturing the known primary possessor at creation; this is an explicit inference, not a decoded D749 override.",
     "doom_exclusion": "0C51 contains no WeaponVolley producer and its graph/runtime remain unchanged."
   },
   "controller": 2684354816,
+  "other_controller": 2684355072,
+  "replacement_controller": 2684355328,
+  "startup_owner_variable": 9031,
   "bundle": {
     "version": 1,
     "bodies": {},
     "graphs": [
       {
         "index": 1,
-        "items": 3,
+        "items": 4,
         "states": [
           2
         ],
@@ -50,6 +53,10 @@
                 "links": [
                   [
                     1,
+                    "m_inPlug"
+                  ],
+                  [
+                    3,
                     "m_inPlug"
                   ],
                   [
@@ -96,6 +103,29 @@
               "m_2BBEEAB8": 1,
               "m_timeout": 100.0
             }
+          },
+          {
+            "pos": 3,
+            "uid": 3,
+            "rid": 3,
+            "remote": -1,
+            "class": "STUStatescriptActionSetVar",
+            "state": null,
+            "server_only": false,
+            "client_only": false,
+            "fields": {
+              "m_2BBEEAB8": 0,
+              "m_ADEB6E05": 1,
+              "m_out_Var": {
+                "$": "STUConfigVarDynamic",
+                "m_identifier": 9031,
+                "m_60DB8F99": 1
+              },
+              "m_value": {
+                "$": "STU_F76C486C",
+                "m_D63CBEC2": { "$": "STU_B5A0CAF0" }
+              }
+            }
           }
         ]
       }
@@ -136,6 +166,39 @@
       "controller": true,
       "definition": "0x0400000000007101",
       "owner": "controller"
+    },
+    {
+      "name": "controller-as-creator",
+      "known_creator": true,
+      "controller": true,
+      "creator_is_controller": true,
+      "definition": "0x0400000000007101",
+      "owner": "controller"
+    },
+    {
+      "name": "invalid-controller-as-creator",
+      "known_creator": true,
+      "controller": true,
+      "sampled_controller": 536870911,
+      "creator_is_controller": true,
+      "definition": "0x0400000000007101",
+      "owner": "absent"
+    },
+    {
+      "name": "sampled-null-controller",
+      "known_creator": true,
+      "controller": true,
+      "sampled_controller": 0,
+      "definition": "0x0400000000007101",
+      "owner": "zero"
+    },
+    {
+      "name": "sampled-invalid-controller",
+      "known_creator": true,
+      "controller": true,
+      "sampled_controller": 4294967295,
+      "definition": "0x0400000000007101",
+      "owner": "absent"
     },
     {
       "name": "known-npc-without-possessor",

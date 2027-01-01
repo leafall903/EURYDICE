@@ -2,11 +2,83 @@
 
 use std::collections::BTreeMap;
 
+use crate::game_combat::{BotState, PlayerBodyState, RoomSimulation};
 use crate::pvp_rules::{
     DEATHMATCH_SCORE_TO_WIN_FFA, DEATHMATCH_SCORE_TO_WIN_TDM, DEATHMATCH_SECONDS, MatchPhase,
     SETUP_SECONDS,
 };
 use crate::room_primitives::{ActorSample, DynamicBarrierRegistry};
+
+/// Capture the body at the lethal transition, before the next room step can
+/// reuse its wire. The score belongs to the controller across normal respawns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Participant {
+    wire: u32,
+    entity: bevy_ecs::entity::Entity,
+    owner: u32,
+    team: u8,
+}
+
+impl Participant {
+    fn sample(room: &RoomSimulation, wire: u32, ffa: bool) -> Option<Self> {
+        if !crate::script_expr::valid_entity(wire) {
+            return None;
+        }
+        let entity = room.actor_entity_for_wire(wire)?;
+        let (owner, team) = if let Some(player) = room.world.get::<PlayerBodyState>(entity) {
+            if player.id.entity != wire || room.player_body_by_owner(player.owner)?.id != player.id
+            {
+                return None;
+            }
+            (player.owner, player.team)
+        } else {
+            let bot = &room.world.get::<BotState>(entity)?.bot;
+            if bot.entity != wire {
+                return None;
+            }
+            (wire, bot.spawn.team)
+        };
+        (team != super::SPECTATOR_TEAM && (ffa || team < 2)).then_some(Self {
+            wire,
+            entity,
+            owner,
+            team,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PendingDeath {
+    victim: Participant,
+    killer: Option<Participant>,
+}
+
+impl super::PvpObjectiveRuntime {
+    pub(crate) fn stage_death(room: &mut RoomSimulation, source: u32, target: u32) {
+        let Some(Self::Deathmatch(round)) = room.pvp_objective() else {
+            return;
+        };
+        if round.phase != MatchPhase::Active {
+            return;
+        }
+        let Some(victim) = Participant::sample(room, target, round.ffa) else {
+            return;
+        };
+        // A source-free boundary death uses zero. An unresolvable attacker
+        // must never turn into a suicide penalty for the victim.
+        let killer = if source == 0 {
+            None
+        } else {
+            let Some(actor) = Participant::sample(room, source, round.ffa) else {
+                return;
+            };
+            Some(actor)
+        };
+        if let Some(Self::Deathmatch(round)) = room.pvp_objective_mut() {
+            round.pending.push(PendingDeath { victim, killer });
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct DeathmatchRound {
@@ -18,8 +90,10 @@ pub struct DeathmatchRound {
     pub suicide_penalty: bool,
     pub solo_skirmish: bool,
     pub team_scores: [i32; 2],
+    /// Player controller wires (or a bot's own wire), never a transient player body.
     pub player_scores: BTreeMap<u32, i32>,
     pub player_order: Vec<u32>,
+    pending: Vec<PendingDeath>,
     pub winner: Option<u8>,
     pub barriers: DynamicBarrierRegistry,
 }
@@ -37,6 +111,7 @@ impl DeathmatchRound {
             team_scores: [0, 0],
             player_scores: BTreeMap::new(),
             player_order: Vec::new(),
+            pending: Vec::new(),
             winner: None,
             barriers,
         }
@@ -54,6 +129,7 @@ impl DeathmatchRound {
             team_scores: [0, 0],
             player_scores: BTreeMap::new(),
             player_order: Vec::new(),
+            pending: Vec::new(),
             winner: None,
             barriers,
         }
@@ -61,6 +137,7 @@ impl DeathmatchRound {
 
     pub fn start_setup(&mut self, now: f64) {
         let before = self.phase;
+        self.pending.clear();
         self.phase = MatchPhase::Setup;
         self.deadline = now + SETUP_SECONDS.min(10.0);
         super::transition_spawn_doors(&mut self.barriers, (before, 0), (self.phase, 0), now);
@@ -71,6 +148,21 @@ impl DeathmatchRound {
         self.phase = MatchPhase::Active;
         self.deadline = now + self.match_seconds;
         super::transition_spawn_doors(&mut self.barriers, (before, 0), (self.phase, 0), now);
+    }
+
+    pub(super) fn settle_deaths(&mut self, room: &RoomSimulation) {
+        for PendingDeath { victim, killer } in std::mem::take(&mut self.pending) {
+            let current =
+                |actor: Participant| Participant::sample(room, actor.wire, self.ffa) == Some(actor);
+            if current(victim) && killer.is_none_or(current) {
+                self.record_kill(
+                    killer.map(|actor| actor.owner),
+                    killer.map(|actor| actor.team),
+                    victim.owner,
+                    victim.team,
+                );
+            }
+        }
     }
 
     pub fn record_kill(

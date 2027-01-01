@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "case_id": "tactical-path-frontier.synthetic.v1",
+  "target_build": 104319,
+  "evidence": "synthetic",
+  "client_acceptance": "pending",
+  "improved": {
+    "anchors_xz": [[0, 0], [2, 0], [0, 1], [2, 2], [2, 5], [10, 0]],
+    "edges": [[0, 1], [0, 2], [1, 3], [2, 3], [3, 4], [4, 5]],
+    "expected_path": [0, 2, 3, 4, 5],
+    "expected_expansions": [0, 1, 2, 3, 4]
+  },
+  "unreachable": {
+    "anchors_xz": [[0, 0], [2, 0], [0, 1], [2, 2], [2, 5], [10, 0]],
+    "edges": [[0, 1], [0, 2], [1, 3], [2, 3], [3, 4]],
+    "expected_path": null,
+    "expected_expansions": [0, 1, 2, 3, 4]
+  },
+  "tied": {
+    "anchors_xz": [[0, 0], [1, 1], [1, -1], [2, 0]],
+    "edges": [[0, 2], [0, 1], [1, 3], [2, 3]],
+    "expected_path": [0, 1, 3],
+    "expected_expansions": [0, 1, 2]
+  }
+}

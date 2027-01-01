@@ -1,6 +1,130 @@
 use super::*;
 
 #[test]
+fn recipient_detach_checks_graph_even_after_replacement_and_preserves_peers() {
+    let contract: Json = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../fixtures/behavior/recipient-detach-identity-v1.json"
+    )))
+    .unwrap();
+    let input = &contract["input"];
+    let expected = &contract["expected"];
+    let [a, b]: [u32; 2] = serde_json::from_value(input["sources"].clone()).unwrap();
+    let owner = input["owner"].as_u64().unwrap() as u32;
+    let child = input["child"].as_u64().unwrap() as u32;
+    let parent = graph(
+        owner,
+        vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({"m_outPlug":plug(&[(1,"m_inPlug")],&[])}),
+            ),
+            node(
+                1,
+                "STUStatescriptActionPlayScript",
+                None,
+                json!({
+                    "m_script":{"$":"STU_105E1BCC","m_graph":format!("0x05800000{child:08X}")},
+                    "m_targets":{"$":"STU_B5A0CAF0"},
+                    "m_AA4DE426":input["play_policy"],
+                }),
+            ),
+        ],
+        json!([]),
+        json!([0]),
+    );
+    let scripts = Arc::new(store(vec![
+        parent,
+        graph(
+            child,
+            vec![node(0, "STUStatescriptEntry", None, json!({}))],
+            json!([]),
+            json!([0]),
+        ),
+    ]));
+    let mut host = EmptyWorld;
+    let mut original = Component::start(
+        scripts,
+        input["target"].as_u64().unwrap() as u32,
+        Variables::new(),
+        vec![],
+        0,
+        &mut host,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    let first = original
+        .attach_target_subscript(owner, a, &[], &mut host)
+        .unwrap();
+    let check = |body: &Component, label: &str| {
+        let snapshot = body.snapshot().unwrap();
+        assert!(
+            snapshot.diagnostics.is_empty(),
+            "{:?}",
+            snapshot.diagnostics
+        );
+        let rows: Vec<_> = snapshot
+            .instances
+            .iter()
+            .map(|(&id, row)| (id, (row.graph, row.source_entity.unwrap())))
+            .collect();
+        let identities: Vec<_> = rows.iter().map(|(_, pair)| *pair).collect();
+        assert_eq!(json!(identities), expected[label], "{label}");
+        rows.into_iter().map(|(id, _)| id).collect::<Vec<_>>()
+    };
+
+    let mut peers = original.clone();
+    let second = peers
+        .attach_status_script(owner, b, Variables::new(), &mut host)
+        .unwrap();
+    let both = check(&peers, "both");
+    for id in [first, second] {
+        peers.detach_status_script(id, child, &mut host).unwrap();
+        assert_eq!(check(&peers, "both"), both);
+    }
+    for _ in 0..2 {
+        peers.detach_status_script(first, owner, &mut host).unwrap();
+        assert_eq!(check(&peers, "peer"), both[2..]);
+    }
+    peers
+        .detach_status_script(second, owner, &mut host)
+        .unwrap();
+    check(&peers, "empty");
+
+    for (graph, before, after) in [
+        (owner, "replaced_owner", "peer"),
+        (child, "replaced_child", "independent_child"),
+    ] {
+        let mut body = original.clone();
+        let caller = Site {
+            entity: b,
+            graph: owner,
+            instance: first,
+            node: Some(1),
+        };
+        let request = PlayScript {
+            graph,
+            source: b,
+            parameters: vec![],
+            overrides: vec![],
+            policy: input["replace_policy"].as_u64().unwrap() as u8,
+            auto_retire: false,
+        };
+        body.receive_room_play_script(caller, &request, &mut host)
+            .unwrap();
+        let replaced = check(&body, before);
+        body.detach_status_script(first, child, &mut host).unwrap();
+        assert_eq!(check(&body, before), replaced);
+        for _ in 0..2 {
+            body.detach_status_script(first, owner, &mut host).unwrap();
+            assert_eq!(check(&body, after), replaced[1..]);
+        }
+    }
+}
+
+#[test]
 fn target_subscripts_follow_recipient_arrays_and_end_with_parent() {
     struct Host(Vec<(Vec<u32>, u64)>);
     impl World for Host {

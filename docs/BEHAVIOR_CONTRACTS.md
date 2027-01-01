@@ -1,5 +1,215 @@
 # Shared Behavior Contracts (`rust`)
 
+### Room isolation and per-player output
+
+These are synthetic scenarios awaiting execution. All runtime measurements
+and original-client observations remain pending.
+
+- [Placement fault source](../fixtures/behavior/placement-fault-source-v1.json)
+  follows a timer or delivered message to the first failed receiver. A team
+  write or a published message limits what can safely be rolled back.
+- [Resumable grid paths](../fixtures/behavior/resumable-grid-path-v1.json)
+  compare one search split across calls with the synchronous result.
+  [Bot return](../fixtures/behavior/bot-return-search-lease-v1.json) covers
+  shared per-tick work and cancellation when the destination changes.
+- [Backlog](../fixtures/behavior/room-backlog-evidence-v1.json) pairs a stalled
+  worker with a second active room. [Serial snapshot cost](../fixtures/behavior/snapshot-serial-cost-v1.json)
+  checks per-viewer baselines, ordering and retries before measuring speed.
+  Vector capacity estimates require a separate allocation profile.
+- [Workshop handles](../fixtures/behavior/workshop-player-handles-v1.json)
+  distinguish concurrent players, suspended actions and a returning seat.
+  [Beams](../fixtures/behavior/workshop-beam-view-v1.json),
+  [icons](../fixtures/behavior/workshop-icon-view-v1.json) and
+  [progress bars](../fixtures/behavior/workshop-progress-view-v1.json)
+  check independent lifetimes and field updates. The
+  [Inspector request](../fixtures/behavior/workshop-inspector-view-v1.json)
+  follows the selected room and team through the read-only response.
+- [Custom settings](../fixtures/behavior/custom-package-roundtrip-v1.json)
+  compare imported lobby settings with prepared matches, including seat
+  layout, setting precedence and the first Workshop tick.
+
+### Room and script recovery cases
+
+These synthetic inputs exercise production entry points. Execution and
+original-client acceptance are pending.
+
+- [Failed admission](../fixtures/behavior/room-start-rollback-v1.json),
+  [link retirement](../fixtures/behavior/room-link-retirement-v1.json) and
+  [thread reaping](../fixtures/behavior/room-thread-reaping-v1.json) distinguish
+  the reserved seats and worker being removed from a later occupant of the same ID.
+  A lost reply drops the entire new roster. A worker unwinding outside its
+  stage guard must revoke its routes before the router sees its exit.
+- [Party admission](../fixtures/behavior/queue-party-admission-v1.json) covers
+  cancellation, requeue, handoff cardinality and the final player-create fields.
+  It also checks ownership across login replacement, failed delivery, a lost
+  room and a group departure. [Queue rules](../fixtures/behavior/queue-ruleset-binding-v1.json)
+  and [presets](../fixtures/behavior/queue-encounter-preset-v1.json) follow
+  the selected variant through capacity checks and scene preparation.
+  [Ranked history](../fixtures/behavior/queue-captured-history-v1.json) checks
+  service and asset types even when the numeric IDs coincide.
+- [Damage-area bounds](../fixtures/behavior/damage-area-reference-bounds-v1.json)
+  cover truncated tails and siblings stored out of order.
+  [Placement overrides](../fixtures/behavior/direct-script-placements-v1.json),
+  [opening messages](../fixtures/behavior/entity-startup-mail-v1.json) and
+  [instance topics](../fixtures/behavior/script-instance-message-routing-v1.json)
+  follow a placed recipient through startup, rebinding and invalid parameters.
+  [Direct attachment](../fixtures/behavior/statescript-direct-placement-v1.json)
+  distinguishes invalid scene data from a host failure and checks that
+  failed startup leaves no recipient, team override or queued delivery.
+- [Tag operands](../fixtures/behavior/statescript-entity-lifetime-target-tag-v1.json),
+  [summon tags](../fixtures/behavior/pet-lifetime-tags-v1.json) and
+  [retirement](../fixtures/behavior/recipient-body-retirement-v1.json) check
+  mutation, rollback, visibility to other actors and cleanup before reuse.
+  [Impact ownership](../fixtures/behavior/persistent-projectile-owner-v1.json)
+  separates the captured controller from damage credit and rejects failed startup.
+  Two independently owned actors retain their captured controllers after a
+  creator retires and its wire ID is reused.
+- [Rider support](../fixtures/behavior/landing-rider-support-v1.json) follows
+  the selected layer across carry and jump. [Blast visibility](../fixtures/behavior/projectile-surface-commit-v1.json)
+  and [interception](../fixtures/behavior/projectile-matrix-contact-v1.json)
+  separate origin clearance, a second obstruction, interception and fuse expiry.
+- [Body transfer](../fixtures/behavior/body-change-atomic-v1.json),
+  [bot recovery](../fixtures/behavior/stock-anchor-recovery-v1.json) and
+  [target replacement](../fixtures/behavior/selectable-target-respawn-v1.json)
+  check which state survives a failed change, a second impulse or a new body.
+- [Encounter delivery](../fixtures/behavior/encounter-winner-publication-v1.json)
+  varies the order of the team and outcome, injects a bad action before retry,
+  and drops one viewer's records while another acknowledges. The prepared
+  [gate defeat](../fixtures/behavior/encounter-gate-defeat-v1.json) separately
+  checks the order of the outcome, summary and post-match screen.
+  A pending outcome stays unavailable to direct encoders. When a running
+  script rewrites the winning team, a late viewer and a retry still receive
+  the same committed winner and elapsed time.
+  [Overtime](../fixtures/behavior/objective-overtime-chases-v1.json) distinguishes
+  the remaining-time writer from unrelated duration states.
+- [Workshop aim](../fixtures/behavior/workshop-aim-math-v1.json) checks inverse
+  angle boundaries and direction conversions through the room snapshot.
+
+### Command records and wheel frames
+
+The [manual start cases](../fixtures/behavior/custom-start-seat-v1.json)
+distinguish the current owner's delivered seat from a previous seat. They
+split the input stream at each byte of a start frame and include control
+traffic and an unknown group. Only input the transport has already read
+can be ordered relative to the custom handoff.
+
+The [message tail cases](../fixtures/behavior/message-command-tail-v1.json)
+place two commands after a channel ending in a Boolean. Reading the tail
+twice must leave the cursor in place. Consuming the declared record must
+leave the marker intact. The game ingress case preserves the wheel target
+when the command record ends one bit early.
+
+The [record cases](../fixtures/behavior/command-record-limits-v1.json)
+exercise exact and short bit lengths at an unaligned offset. An input
+record cannot borrow a field from the following data. A valid reliable
+message still reaches the room once if the command is truncated. A wheel
+selection with no accompanying command uses the latest valid frame in
+serial order, including across wraparound. A retry preserves the frame
+from the first receipt.
+
+### Installation and static ray boundaries
+
+The [installation cases](../fixtures/behavior/retail-build-identity-v1.json)
+exercise product selection, build identity and actual cache reuse from a
+synthetic installation. An absent product column preserves legacy behavior.
+An empty or truncated product field cannot select a row. A matching stamp
+for a different client version must still fail the installation check.
+
+The [ray cases](../fixtures/behavior/static-ray-boundaries-v1.json) check
+both directions through grid corners and near-axis crossings. A weapon
+reports the wall at the contact point. A sight segment ending there stays
+clear. A nearly parallel ray enters a placed sphere while the parallel
+control misses it.
+
+### Tactical paths
+
+The [frontier cases](../fixtures/behavior/tactical-path-frontier-v1.json)
+record actual expansions after a path improves, including a disconnected
+room with the same map name. Equal cost routes keep the index tie-break.
+The [local edge cases](../fixtures/behavior/tactical-local-edge-v1.json)
+use the mover's floor and capsule checks. Two rooms share anchors but have
+different obstructions. A blocked direct walk keeps the anchor route, and
+neighbouring volumes retain their authored connectivity.
+
+### Workshop angles and arithmetic
+
+The [conditional cases](../fixtures/behavior/workshop-conditionals-v1.json)
+load text through the server script reader. They compare two seeded random
+draws with a reference rule, check nested choices and reject malformed calls.
+The [localized math cases](../fixtures/behavior/workshop-power-modulo-v1.json)
+use the same words for variable names and operations. They cover player,
+global and indexed writes with both synthetic and prepared dictionaries.
+The numeric expectations document existing VM behavior pending a retail
+comparison, including the different zero-base cases for calls and assignments.
+
+The [aim rule](../fixtures/behavior/workshop-aim-math-v1.json) spawns a dummy,
+computes a displacement, applies a turn, and reads the new facing on the
+next tick. The room test checks both ECS angles and the rule's variables.
+The prepared-runtime test loads English and zhCN scripts and advances each
+room through the turns, including tiny, zero and near-vertical directions.
+The VM cases also exercise negative remainders, powers, signed projections,
+empty arrays, missing players, angle wrap and unknown nested calls.
+
+### Scene and combat lifetimes
+
+| Scope | Cases and assertions |
+|---|---|
+| Static scripts | Check [component order and overrides](../fixtures/behavior/direct-script-placements-v1.json) and [live delivery](../fixtures/behavior/statescript-direct-placement-v1.json) across mode changes, startup failures and specialized hosts. |
+| Geometry | [Damage areas](../fixtures/behavior/damage-area-reference-bounds-v1.json) must resolve their own references. [Railings](../fixtures/behavior/railing-collision-layers-v1.json) distinguish the movement proxy and an explicitly selected collision layer. |
+| Modes | Check the live [phase publisher](../fixtures/behavior/control-phase-source-v1.json), the bodies receiving [elimination credit](../fixtures/behavior/room-death-credit-v1.json) and the [flag carrier](../fixtures/behavior/room-flag-possession-v1.json). |
+| Transfer | Keep the [departing VM clock](../fixtures/behavior/pet-transfer-clock-v1.json) and resolve [fatal boundary contact](../fixtures/behavior/boundary-body-transfer-v1.json) before pending possession. |
+| Impacts | [Local sweeps](../fixtures/behavior/local-target-segment-v1.json) rotate both endpoints. [Impulse resistance](../fixtures/behavior/impulse-resistance-v1.json) applies at the receiving pose. [Predicted aliases](../fixtures/behavior/projectile-authoritative-alias-impact-v1.json) share one authoritative blast. |
+| Sustained effects | Check [target scope restoration](../fixtures/behavior/continuous-health-target-scope-v1.json) after rejected periods and [source and hit tags](../fixtures/behavior/owner-continuous-beam-v1.json) on each tick. |
+| Timed healing | A [direct self-heal](../fixtures/behavior/continuous-self-heal-v1.json) retains its live rate until the parent exits. Mixed sources remain ineligible. |
+| Landing | [Proximity triggers](../fixtures/behavior/projectile-proximity-landing-v1.json) require terminal contact and a unique receiver. Check rebound, expiry, remote control and retirement. |
+| Final blows | [Confirmed elimination](../fixtures/behavior/room-confirmed-elimination-v1.json) reaches the killer's ability and effect listeners once. Check living targets, self-damage, assists and retired sources separately. |
+
+### Contact and timing
+
+| Scope | Cases and assertions |
+|---|---|
+| Observations | [Execution window](../fixtures/behavior/vm-execution-window-v1.json) retains ordered events in an explicit observation interval. |
+| Replacement | [Health](../fixtures/behavior/late-target-health-v1.json) follows the replacement acknowledgement. [Recipients](../fixtures/behavior/recipient-body-retirement-v1.json) check the expiry of continuous and timed grants. |
+| Room cues | [Seat changes](../fixtures/behavior/assembly-announcement-seat-v1.json) cancel pending cues. [Overtime](../fixtures/behavior/objective-overtime-chases-v1.json) checks viewers across losses, resets and late join. |
+| Aura | [Replies](../fixtures/behavior/aura-recipient-reply-v1.json) carry their actual source. [Admission](../fixtures/behavior/aura-room-admission-v1.json) checks replacement, rejection and rollback. |
+| Selection | [Possession](../fixtures/behavior/target-query-identity-v1.json), [cone](../fixtures/behavior/target-query-cone-v1.json), [pitch](../fixtures/behavior/target-query-eye-pitch-v1.json) and [filters](../fixtures/behavior/target-query-filter-v1.json) separate a spatial candidate from a valid live lock. |
+| Motion | [Clearance](../fixtures/behavior/landing-grounded-clearance-v1.json) uses the probed floor. [Delayed bounds](../fixtures/behavior/surface-target-delayed-floor-v1.json) and [climbing](../fixtures/behavior/owner-wall-input-edges-v1.json) cover activation, changes and release. |
+| Barriers | [Damage](../fixtures/behavior/barrier-damage-message-v1.json) delivers settled amounts and tags. [Recast](../fixtures/behavior/barrier-recast-v1.json) and [retirement](../fixtures/behavior/projectile-output-retirement-v1.json) check identity and capacity before removal. |
+| Defense | [Rays](../fixtures/behavior/hitscan-defense-contact-v1.json), [flights](../fixtures/behavior/projectile-matrix-contact-v1.json) and [piercing](../fixtures/behavior/piercing-before-absorption-v1.json) check contact order and tick partition. |
+| Owner fire | [Fuses](../fixtures/behavior/projectile-owner-fuse-contact-v1.json) compare flying and stationary receivers before dispatch, retain a stopped controller through its script and exclude unbound objects. |
+
+### Identity, contact and room delivery
+
+With `node-observations`, call `Component::begin_execution_window` before the
+work of interest and `take_execution_window` afterwards. The [window contract](../fixtures/behavior/vm-execution-window-v1.json)
+checks visit order, receiver identity and changes to base variables on the
+same frame. A halted or overflowing window only exposes a diagnostic prefix.
+The existing site set still counts distinct locations. These observations
+contain no variable values and carry no live conformance verdict.
+
+| Production path | Inputs and observations |
+|---|---|
+| Player commands | [Handoff](../fixtures/behavior/owner-command-handoff-v1.json), [possession](../fixtures/behavior/opening-possession-v1.json) and [assembly](../fixtures/behavior/custom-assembly-controller-v1.json) track partial commands, admission failures, empty seats and late joins. |
+| Volumes and movement | [Recipients](../fixtures/behavior/spawn-room-recipients-v1.json) compares prompt, eligibility and healing across a replacement in the same frame. [Return routes](../fixtures/behavior/stock-anchor-recovery-v1.json) checks path budget contention and loss of support. |
+| Contacts | [Surface commitment](../fixtures/behavior/projectile-surface-commit-v1.json) checks that occluded panels survive probes. [Hurt regions](../fixtures/behavior/separated-hurt-regions-v1.json) checks depth order, overlaps and protection. |
+| Projectile identity | [Delayed reports](../fixtures/behavior/projectile-scripted-prediction-v1.json) and [reservations](../fixtures/behavior/projectile-primary-reservation-v1.json) check the primary frame across loss, ordinary aliases and overlapping launches. |
+| Script lifetime | [Owner requests](../fixtures/behavior/owner-pet-admission-v1.json), [pending summons](../fixtures/behavior/pending-pet-script-v1.json) and [withdrawal](../fixtures/behavior/recipient-detach-identity-v1.json) check definitions, capacity, retirement, replacement and ownership of child graphs. |
+| Messaging | [Topics](../fixtures/behavior/script-instance-message-routing-v1.json), [recipient admission](../fixtures/behavior/owner-message-admission-v1.json) and [return path](../fixtures/behavior/script-status-message-relay-v1.json) cover overrides, receiver lifetime, remote actions and deferred replies. |
+| Speech | [VM](../fixtures/behavior/statescript-voice-lifecycle-v1.json), [actors](../fixtures/behavior/actor-voice-line-timing-v1.json), [damage](../fixtures/behavior/hurt-voice-generation-v1.json), [placements](../fixtures/behavior/placed-voice-playback-v1.json) and [sampling](../fixtures/behavior/placed-voice-sample-clock-v1.json) cover occupancy, rejection, retries, listener identity and gaps. |
+| Encounter delivery | [Gate health](../fixtures/behavior/encounter-objective-publication-v1.json) checks ECS binding. [Winner](../fixtures/behavior/encounter-winner-publication-v1.json) checks order and missing operands. [Breach](../fixtures/behavior/encounter-gate-defeat-v1.json) follows a prepared room to defeat, including late delivery. |
+
+### Room, queue and status regressions
+
+| Production path | Inputs and observations |
+|---|---|
+| Routed output and room workers | [FIN and timeout](../fixtures/behavior/room-link-retirement-v1.json) distinguishes a retiring link from unexplained loss. [Worker reaping](../fixtures/behavior/room-thread-reaping-v1.json) checks that shutdown has one sender. |
+| Owner and observer delivery | [Death wait](../fixtures/behavior/player-death-wait-v1.json) covers the HUD, loss and target changes before respawn. [Reselection](../fixtures/behavior/selectable-target-reselection-v1.json) follows two acknowledgement histories after a weapon kill. [Picker lifetime](../fixtures/behavior/target-picker-lifetime-v1.json) adds stale replies to the prepared console test. |
+| Queue inputs | [Ranked map history](../fixtures/behavior/queue-captured-history-v1.json) distinguishes missing and empty lists. [Celebration types](../fixtures/behavior/queue-celebration-types-v1.json) checks login output separately from variant selection. |
+| Admission | [Parties](../fixtures/behavior/queue-party-admission-v1.json), [rulesets](../fixtures/behavior/queue-ruleset-binding-v1.json), [encounter presets](../fixtures/behavior/queue-encounter-preset-v1.json) and [manual starts](../fixtures/behavior/custom-start-seat-v1.json) cover role changes, cancellation, final map capacity, overrides and seat ownership. |
+| Recipient scripts | [Healing](../fixtures/behavior/script-recipient-heal-v1.json), [creator](../fixtures/behavior/script-recipient-creator-v1.json) and [target sweep](../fixtures/behavior/script-owner-target-sweep-v1.json) check source identity, ticks and capsule intersections. [Compound source admission](../fixtures/behavior/script-status-source-admission-v1.json) records the current rejection and checks rollback. Its value semantics remain unresolved. |
+| Target tags | [Typed operands](../fixtures/behavior/statescript-entity-lifetime-target-tag-v1.json) and [summon lifetime](../fixtures/behavior/pet-lifetime-tags-v1.json) check authorization, failed attachment and entity replacement. |
+| Motion and contacts | [Velocity edits](../fixtures/behavior/recipient-velocity-v1.json), [wall input](../fixtures/behavior/statescript-wall-climb-budget-v1.json), [landing recovery](../fixtures/behavior/landing-rider-support-v1.json) and [mesh edges](../fixtures/behavior/finite-layer-faces-v1.json) check atomic admission, release, support and adjacent projectile sweeps. |
+
 The [assembly broadcast contract](../fixtures/behavior/custom-assembly-broadcasts-v1.json) checks controller and placement message order. In two payload rooms and six assault rooms it injects opening commands and verifies immediate pose and collision reset. The [door binding contract](../fixtures/behavior/assembly-room-door-bindings-v1.json) checks placement overrides, missing entities and the authored reset receiver.
 
 The [arena supply regression](../fixtures/behavior/room-directed-definition-v1.json) sends one external supply message after the regular quota is met. The original mode graph spends the credit and assigns the weight through the body listener. The phase timer is outside this scope.
@@ -314,6 +524,13 @@ The [spray surface fixture](../fixtures/behavior/spray-surface-placement-v1.json
 The [confirmed spray pose fixture](../fixtures/behavior/wheel-spray-pose-v1.json) pins command-frame association, including a fast turn before a reliable retry and a request without a command record. The native server retains the first wheel frame through reliable ordering, waits for admitted commands to reach the selected frame, and carries the view through immediate StateScript work. A bounded history stores the eye position (including posture and spring) and aim direction of each posed body command. A missing history entry uses the current view. The prepared wheel replay checks an authored spray against conflicting historical and current aim directions. [Original Python change by Aetheria-ona](https://github.com/leafall903/ORPHEUS/commit/0c6baf3c59767692f6e598916b41a915d06bf281).
 
 The Rust-only [view tracker fixture](../fixtures/behavior/script-view-targets-v1.json) gives the same native field layout to two synthetic graph placements. It covers ordered output, periodic sampling, a successful empty result, and an unavailable room query. The owner projection writes the sampled list with the existing target codec and clears it on an empty sample. The observer projection respects the graph's authored visibility. The room test uses a frozen actor snapshot and synthetic sight profiles to check range, aperture, ranking, result limits, and occlusion by walls and actors.
+
+The same fixture puts a breakable panel between the eye and a target.
+Visibility uses the fracture state captured with the actors. A break or round
+reset first changes the result on the next capture. A nonmatching mask lets
+the ray through, while a panel without an authored fracture zone stays
+intact. This checks the room query with synthetic geometry. Client visuals
+remain unverified.
 
 The Rust-only [authored pairs fixture](../fixtures/behavior/script-authored-pairs-v1.json) exercises an asset-keyed table holding an expression-built parameter map. It checks ordered integer keys, typed display-text values, and rejection of malformed expression stacks. The prepared wheel probe checks that the selected action resolves to its own parameter row.
 

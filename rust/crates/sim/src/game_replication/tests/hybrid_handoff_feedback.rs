@@ -237,7 +237,7 @@ fn prepared_hybrid_handoff_delivers_authored_feedback_after_the_wait() {
                         now,
                         remaining: hud_clock_seconds(round.deadline - now),
                     },
-                    team,
+                    (team, Some(&base)),
                     objectives,
                 )
                 .unwrap();

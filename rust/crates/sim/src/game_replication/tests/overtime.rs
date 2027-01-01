@@ -90,6 +90,93 @@ fn assert_overtime_fill(
 #[test]
 #[ignore = "tier:t3a-runtime: requires the prepared 104319 objective maps, graphs and collision"]
 fn prepared_objective_overtime_delivers_hud_countdown_retry_and_late_join() {
+    check_overtime_delivery(Scenario::Exit);
+}
+
+#[test]
+#[ignore = "tier:t3a-runtime: requires the prepared 104319 objective maps, graphs and collision"]
+fn prepared_objective_rate_chase_restarts_even_when_a_viewer_misses_contact() {
+    check_overtime_delivery(Scenario::Restart);
+}
+
+#[test]
+#[ignore = "tier:t3a-runtime: requires the prepared 104319 objective maps, graphs and collision"]
+fn prepared_objective_held_chases_follow_graph_delay_and_recontact() {
+    check_overtime_delivery(Scenario::Decay);
+}
+
+enum Scenario {
+    Exit,
+    Restart,
+    Decay,
+}
+
+fn assert_rate_seed(world: &WorldDelivery, state: u16, expected: f64) {
+    let payload = world
+        .payload_mode_view
+        .as_ref()
+        .unwrap()
+        .state_payload(1, state)
+        .expect("live overtime chase");
+    let ScriptValue::Float(current) = payload["cur"] else {
+        panic!("missing scalar chase seed");
+    };
+    assert!((current - expected).abs() < 1e-6, "{current} != {expected}");
+    assert!(
+        !payload.contains_key("remaining"),
+        "unexpected duration override"
+    );
+}
+
+fn assert_epoch_wire(
+    scene: &PreparedScene,
+    viewer: &WorldDelivery,
+    raw: u16,
+    expected: &serde_json::Value,
+) {
+    let (graphs, codecs) = scene.objective_presentation().unwrap();
+    let encoder = SnapshotEncoder::new(graphs, codecs);
+    let view = viewer.payload_mode_view.as_ref().unwrap();
+    let mut plain = view.clone();
+    let instance = Arc::make_mut(plain.instances.get_mut(&1).unwrap());
+    let payload = &mut instance.states.get_mut(&raw).unwrap().payload;
+    assert!(payload.remove("chase_epoch").is_some());
+    let mut inactive = plain.clone();
+    Arc::make_mut(inactive.instances.get_mut(&1).unwrap())
+        .states
+        .remove(&raw)
+        .unwrap();
+    let encoded = encoder
+        .mounted_delta(Some(&inactive), view)
+        .unwrap()
+        .unwrap();
+    let reference = encoder
+        .mounted_delta(Some(&inactive), &plain)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        encoded.bit_len() as i64 - reference.bit_len() as i64,
+        expected["epoch_extra_wire_bits"].as_i64().unwrap()
+    );
+    assert_eq!(encoded.as_bytes(), reference.as_bytes());
+    assert!(encoder.mounted_delta(Some(view), view).unwrap().is_none());
+    // The local epoch forces a fresh slot even with an identical scalar seed.
+    let replay = encoder.mounted_delta(Some(&plain), view).unwrap();
+    assert_eq!(
+        replay.is_some(),
+        expected["epoch_replays_equal_seed"].as_bool().unwrap()
+    );
+    let replay = replay.unwrap();
+    assert_eq!(replay.bit_len(), encoded.bit_len());
+    assert_eq!(replay.as_bytes(), encoded.as_bytes());
+}
+
+fn check_overtime_delivery(scenario: Scenario) {
+    let chase: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/objective-overtime-chases-v1.json"
+    ))
+    .unwrap();
+    let seed = |key: &str| chase["expected"][key].as_f64().unwrap();
     let _root = crate::test_support::runtime::shared_runtime_104319()
         .root_dir()
         .to_path_buf();
@@ -237,6 +324,7 @@ fn prepared_objective_overtime_delivers_hud_countdown_retry_and_late_join() {
             burn,
         );
         check_cues(&peer, "present_at_entry");
+        assert_rate_seed(&peer, burn, seed("first_seed"));
         deliver(&mut other, &scene, 0, touch + sample(0));
         assert_hud(
             &other,
@@ -247,6 +335,7 @@ fn prepared_objective_overtime_delivers_hud_countdown_retry_and_late_join() {
             burn,
         );
         check_cues(&other, "present_at_entry");
+        assert_rate_seed(&other, burn, seed("first_seed"));
         if mode_id == MODE_CONTROL {
             for world in [&peer, &other] {
                 super::control::assert_progress(world, 0.99, 1);
@@ -258,6 +347,7 @@ fn prepared_objective_overtime_delivers_hud_countdown_retry_and_late_join() {
             advance(&mut scene, touch + sample(i), &[]);
             deliver(&mut peer, &scene, 1, touch + sample(i));
             assert!(peer.mode.latest_data() > previous, "{name} sample {i}");
+            assert_rate_seed(&peer, burn, seed("first_seed"));
             assert_hud(
                 &peer,
                 true,
@@ -278,9 +368,125 @@ fn prepared_objective_overtime_delivers_hud_countdown_retry_and_late_join() {
             burn,
         );
         check_cues(&late, "late_join");
+        assert_rate_seed(&late, burn, seed("late_seed"));
         check_cues(&peer, "present_at_entry");
         if mode_id == MODE_CONTROL {
             super::control::assert_progress(&late, 0.99, 1);
+        }
+
+        if !matches!(scenario, Scenario::Exit) {
+            let at = touch + chase["input"]["retouch"].as_f64().unwrap();
+            advance(&mut scene, at, &contest);
+            deliver(&mut peer, &scene, 1, at);
+            assert_overtime_fill(&peer, true, capacity, 1.0, stack);
+            assert!(
+                peer.payload_mode_view
+                    .as_ref()
+                    .unwrap()
+                    .state_payload(1, burn)
+                    .is_none()
+            );
+            if matches!(scenario, Scenario::Decay) {
+                let at = |key: &str| touch + chase["input"][key].as_f64().unwrap();
+                let states = &chase["input"][if mode_id == MODE_CONTROL {
+                    "control_decay_states"
+                } else {
+                    "timed_decay_states"
+                }];
+                let [capacity, held] = [0usize, 1].map(|i| states[i].as_u64().unwrap() as u16);
+                let absent = |viewer: &WorldDelivery, state| {
+                    let mode = viewer.payload_mode_view.as_ref().unwrap();
+                    assert!(
+                        mode.state_payload(1, state).is_none(),
+                        "{name} state {state}"
+                    );
+                };
+                advance(&mut scene, at("before_delay"), &contest);
+                deliver(&mut peer, &scene, 1, at("before_delay"));
+                absent(&peer, capacity);
+                absent(&peer, held);
+                advance(&mut scene, at("held"), &contest);
+                deliver(&mut peer, &scene, 1, at("held"));
+                absent(&peer, burn);
+                for state in [capacity, held] {
+                    assert_rate_seed(&peer, state, seed("held_seed"));
+                    assert_epoch_wire(&scene, &peer, state, &chase["expected"]);
+                }
+
+                // A new viewer samples between objective ticks. The held fuse
+                // still tracks the capacity, while the first viewer keeps its seed.
+                let mut joining = start_peer(&scene, 0);
+                deliver(&mut joining, &scene, 0, at("late_held"));
+                deliver(&mut peer, &scene, 1, at("late_held"));
+                for state in [capacity, held] {
+                    assert_rate_seed(&peer, state, seed("held_seed"));
+                    assert_rate_seed(&joining, state, seed("late_held_seed"));
+                }
+                let view = joining.payload_mode_view.as_ref().unwrap();
+                let instance = view.instance_variables(1).unwrap();
+                for (value, key) in [
+                    (&view.entity_variables()[&0x1b3b], "late_held_seed"),
+                    (&instance[&0x1e25], "late_held_seed"),
+                    (&instance[&0x0d41], "decay_rate"),
+                    (&view.entity_variables()[&0x1e21], "minimum_fraction"),
+                ] {
+                    let ScriptValue::Float(actual) = value else {
+                        panic!("missing {key}")
+                    };
+                    assert!((*actual - seed(key)).abs() < 1e-6, "{key}={actual}");
+                }
+
+                advance(&mut scene, at("depart"), &[]);
+                deliver(&mut peer, &scene, 1, at("depart"));
+                absent(&peer, held);
+                assert_rate_seed(&peer, capacity, seed("held_seed"));
+                assert_rate_seed(&peer, burn, seed("depart_seed"));
+                assert_epoch_wire(&scene, &peer, burn, &chase["expected"]);
+                // The joining viewer missed the departure. Only the held
+                // chase restarted for that viewer, the capacity stayed live.
+                advance(&mut scene, at("return"), &contest);
+                deliver(&mut peer, &scene, 1, at("return"));
+                deliver(&mut joining, &scene, 0, at("return"));
+                for viewer in [&peer, &joining] {
+                    absent(viewer, burn);
+                    assert_rate_seed(viewer, held, seed("return_seed"));
+                }
+                assert_rate_seed(&peer, capacity, seed("held_seed"));
+                assert_rate_seed(&joining, capacity, seed("late_held_seed"));
+                advance(&mut scene, at("settled"), &contest);
+                deliver(&mut peer, &scene, 1, at("settled"));
+                for state in [capacity, held, burn] {
+                    absent(&peer, state);
+                }
+                let view = peer.payload_mode_view.as_ref().unwrap();
+                let minimum = ScriptValue::Float(seed("settled_capacity"));
+                assert_eq!(view.entity_variables()[&0x1b3b], minimum);
+                assert_eq!(view.instance_variables(1).unwrap()[&0x1e25], minimum);
+                check_cues(&peer, "present_at_entry");
+                check_cues(&joining, "late_join");
+                continue;
+            }
+            // The late peer does not receive a snapshot during this contact.
+            let leave = touch + chase["input"]["leave"].as_f64().unwrap();
+            advance(&mut scene, leave, &[]);
+            let current = seed("restart_seed");
+            for (viewer, team) in [(&mut peer, 1), (&mut late, 0)] {
+                let at = Duration::from_secs_f64(leave);
+                let tick = FIRST_TICK + (leave * 64.0) as u32 + 24;
+                viewer
+                    .queue_custom_mode_presentation(&scene, tick, team, at)
+                    .unwrap();
+                let sent = send(viewer, GAME_MODE_ENTITY);
+                viewer.acknowledge(outcome(Arc::clone(&sent), false), at);
+                let retry = send(viewer, GAME_MODE_ENTITY);
+                assert!(Arc::ptr_eq(&sent, &retry));
+                viewer.acknowledge(outcome(retry, true), at);
+                assert_hud(viewer, true, current, current / capacity, stack, burn);
+                assert_rate_seed(viewer, burn, current);
+            }
+            check_cues(&late, "late_join");
+            check_cues(&peer, "present_at_entry");
+            continue;
         }
 
         let exit = if mode_id == MODE_HYBRID && !hybrid_payload {

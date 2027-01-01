@@ -141,69 +141,18 @@ fn prepared_dva_spawns_into_meka_without_black_screen_in_practice_and_junkenstei
     //    cockpit entry lock (630:57 -> 56) and 0.1s startup wait (630:52) to complete, charge
     //    ult to 100%, press Q, and verify immediate eject MEKA -> Pilot D.Va + 1 Self-Destruct bomb.
     let mut ult_scene = assets.prepare(GameMap::practice_range()).unwrap();
-    let (mut ult_world, _ult_id, mut ult_tick) = select_practice_hero(
-        &mut ult_scene,
-        &viewer,
-        DVA_HERO,
-        &mut GameEgress::default(),
-    );
-    for _ in 0..70 {
-        ult_tick += 1;
-        let step_now = TICK_PERIOD * ult_tick;
-        ult_scene
-            .simulation_mut()
-            .prepare_movement_frame(ult_tick)
-            .unwrap();
-        ult_scene
-            .simulation_mut()
-            .prepare_spatial_frame(ult_tick)
-            .unwrap();
-        ult_world.queue_commands(
-            ult_tick,
-            &[Command {
-                frame: ult_tick,
-                ..Command::default()
-            }],
-        );
-        ult_world
-            .advance_input(&mut ult_scene, &viewer, RETAIL_QUANTA, 16)
-            .unwrap();
-        ult_world
-            .advance_body_swap(&mut ult_scene, &viewer, ult_tick, RETAIL_QUANTA, step_now)
-            .unwrap();
-    }
-    let active_meka_id = ult_world.active_body_id().unwrap();
-    ult_scene
-        .simulation_mut()
-        .player_body_mut(active_meka_id)
-        .unwrap()
-        .runtime
-        .as_mut()
-        .unwrap()
-        .set_ult_charge_percent(100.0)
-        .unwrap();
+    let (mut ult_world, _, mut ult_tick) = charged_meka(&mut ult_scene, &viewer);
     let ult_mask = crate::script_runtime::held_button_mask(37).unwrap();
     let mut ejected_by_ult = false;
     for step in 0..20 {
         ult_tick += 1;
         let step_now = TICK_PERIOD * ult_tick;
-        ult_scene
-            .simulation_mut()
-            .prepare_movement_frame(ult_tick)
-            .unwrap();
-        ult_scene
-            .simulation_mut()
-            .prepare_spatial_frame(ult_tick)
-            .unwrap();
         let command = Command {
             frame: ult_tick,
             buttons: if step < 3 { ult_mask } else { 0 },
             ..Command::default()
         };
-        ult_world.queue_commands(ult_tick, &[command]);
-        ult_world
-            .advance_input(&mut ult_scene, &viewer, RETAIL_QUANTA, 16)
-            .unwrap();
+        advance_meka_command(&mut ult_scene, &viewer, &mut ult_world, command);
         ult_world
             .advance_body_swap(&mut ult_scene, &viewer, ult_tick, RETAIL_QUANTA, step_now)
             .unwrap();
@@ -253,4 +202,196 @@ fn prepared_dva_spawns_into_meka_without_black_screen_in_practice_and_junkenstei
     assert_eq!(j_body.body_template, DVA_MEKA_BODY);
     assert!((j_body.vitals().map_or(0.0, |v| v.maximum()) - 600.0).abs() < 1e-3);
     assert!(!has_pilot_camera_lock(j_body));
+}
+
+fn advance_meka_command(
+    scene: &mut PreparedScene,
+    viewer: &PlayerAppearance<'_>,
+    world: &mut WorldDelivery,
+    command: Command,
+) {
+    let tick = command.frame;
+    scene.simulation_mut().prepare_movement_frame(tick).unwrap();
+    scene.simulation_mut().prepare_spatial_frame(tick).unwrap();
+    world.queue_commands(tick, &[command]);
+    world
+        .advance_input(scene, viewer, RETAIL_QUANTA, 16)
+        .unwrap();
+}
+
+fn charged_meka(
+    scene: &mut PreparedScene,
+    viewer: &PlayerAppearance<'_>,
+) -> (WorldDelivery, BodyId, u32) {
+    let (mut world, _, mut tick) =
+        select_practice_hero(scene, viewer, DVA_HERO, &mut GameEgress::default());
+    for _ in 0..70 {
+        tick += 1;
+        advance_meka_command(
+            scene,
+            viewer,
+            &mut world,
+            Command {
+                frame: tick,
+                ..Command::default()
+            },
+        );
+        world
+            .advance_body_swap(scene, viewer, tick, RETAIL_QUANTA, TICK_PERIOD * tick)
+            .unwrap();
+    }
+    let active = world.active_body_id().unwrap();
+    scene
+        .simulation_mut()
+        .player_body_mut(active)
+        .unwrap()
+        .runtime
+        .as_mut()
+        .unwrap()
+        .set_ult_charge_percent(100.0)
+        .unwrap();
+    (world, active, tick)
+}
+
+fn center_hazard(scene: &mut PreparedScene, body: BodyId, radius: f64) {
+    let map = scene.map().map_guid;
+    let feet = scene
+        .simulation()
+        .player_body(body)
+        .unwrap()
+        .mover
+        .pose()
+        .position;
+    let catalog = crate::map_environment::EnvironmentCatalog::from_json(
+        &json!({
+            "version": 1,
+            "maps": { format!("0x{map:016X}"): {
+                "lethal_volumes": [{
+                    "min": feet.map(|v| v - radius),
+                    "max": feet.map(|v| v + radius)
+                }]
+            }}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    scene.simulation_mut().set_environment(catalog.for_map(map));
+}
+
+#[test]
+#[ignore = "tier:t3a-runtime: requires local 104319 runtime"]
+fn prepared_boundary_death_beats_queued_transfer_without_blocking_reselection_or_leave() {
+    let case: Json = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../fixtures/behavior/boundary-body-transfer-v1.json"
+    )))
+    .unwrap();
+    assert_eq!(case["case_id"], "boundary-body-transfer-v1");
+    let input = &case["input"];
+    let expected = &case["expected"];
+    let assets = crate::test_support::runtime::shared_runtime_104319().scene_assets();
+    let viewer = PlayerAppearance {
+        entity: OWNER,
+        slot: 0,
+        team: 0,
+        card: &PlayerCard::default(),
+    };
+    let ult = crate::script_runtime::held_button_mask(37).unwrap();
+    let command = |frame, step| Command {
+        frame,
+        buttons: if step < 3 { ult } else { 0 },
+        ..Command::default()
+    };
+    // Measure the first successful transfer on a safe body. Replay the same
+    // input through the same command, inserting a hazard before combat settles.
+    let transfer_step = {
+        let mut scene = assets.prepare(GameMap::practice_range()).unwrap();
+        let (mut world, id, mut tick) = charged_meka(&mut scene, &viewer);
+        let step = (0..20)
+            .find(|&step| {
+                tick += 1;
+                let now = TICK_PERIOD * tick;
+                advance_meka_command(&mut scene, &viewer, &mut world, command(tick, step));
+                let (room, queries) = scene.bot_simulation();
+                room.finish_tick(&queries, tick, now).unwrap();
+                world
+                    .advance_body_swap(&mut scene, &viewer, tick, RETAIL_QUANTA, now)
+                    .unwrap();
+                world.active_body_id() != Some(id)
+            })
+            .expect("live script requested a transfer");
+        let pilot = world.active_body_id().unwrap();
+        assert_eq!(
+            scene.simulation().player_body(pilot).unwrap().body_template,
+            DVA_PILOT_BODY
+        );
+        assert_eq!(
+            scene.simulation().active_room_pets(),
+            expected["safe_detached_bodies"].as_u64().unwrap() as usize
+        );
+        assert!(scene.simulation_mut().take_player_deaths().is_empty());
+        step
+    };
+    for leave in [false, true] {
+        let mut scene = assets.prepare(GameMap::practice_range()).unwrap();
+        let (mut world, id, mut tick) = charged_meka(&mut scene, &viewer);
+        for step in 0..=transfer_step {
+            tick += 1;
+            let now = TICK_PERIOD * tick;
+            advance_meka_command(&mut scene, &viewer, &mut world, command(tick, step));
+            if step == transfer_step {
+                center_hazard(&mut scene, id, input["half_extent"].as_f64().unwrap());
+            }
+            let (room, queries) = scene.bot_simulation();
+            room.finish_tick(&queries, tick, now).unwrap();
+            if step < transfer_step {
+                world
+                    .advance_body_swap(&mut scene, &viewer, tick, RETAIL_QUANTA, now)
+                    .unwrap();
+                assert_eq!(world.active_body_id(), Some(id));
+            }
+        }
+        let now = TICK_PERIOD * tick;
+        let due = now + Duration::from_millis(input["respawn_delay_ms"].as_u64().unwrap());
+        let deaths = scene.simulation_mut().take_player_deaths();
+        assert_eq!(
+            deaths.len(),
+            expected["boundary_deaths"].as_u64().unwrap() as usize
+        );
+        assert_eq!((deaths[0].owner, deaths[0].body), (OWNER, id));
+        scene.simulation_mut().schedule_player_respawn(id, due);
+        for frame in [tick, tick + 1] {
+            world
+                .advance_body_swap(
+                    &mut scene,
+                    &viewer,
+                    frame,
+                    RETAIL_QUANTA,
+                    TICK_PERIOD * frame,
+                )
+                .unwrap();
+            assert_eq!(world.active_body_id(), Some(id));
+            assert_eq!(scene.simulation().pending_player_respawn(id), Some(due));
+            assert_eq!(
+                scene.simulation().active_room_pets(),
+                expected["boundary_detached_bodies"].as_u64().unwrap() as usize
+            );
+        }
+        if leave {
+            assert_eq!(scene.simulation_mut().retire_player_owner(OWNER), Some(id));
+            assert_eq!(scene.simulation_mut().retire_player_owner(OWNER), None);
+            assert!(scene.simulation().player_body_by_owner(OWNER).is_none());
+        } else {
+            world.queue_game_message(tick + 2, now + TICK_PERIOD * 2, pick_hero(OWNER, SOLDIER));
+            world
+                .advance_input(&mut scene, &viewer, RETAIL_QUANTA, 16)
+                .unwrap();
+            let fresh = scene.simulation().player_body_by_owner(OWNER).unwrap();
+            assert_ne!(fresh.id, id);
+            assert_eq!(fresh.hero, SOLDIER);
+            assert!(fresh.alive());
+        }
+        assert!(scene.simulation().player_body(id).is_none());
+        assert_eq!(scene.simulation().pending_player_respawn(id), None);
+    }
 }

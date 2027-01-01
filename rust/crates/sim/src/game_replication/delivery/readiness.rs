@@ -132,6 +132,7 @@ impl WorldDelivery {
                     {
                         return None;
                     }
+                    Delivery::DeathSpectate { .. } if !self.current(record) => return None,
                     Delivery::TemporaryControlScript {
                         source,
                         target,

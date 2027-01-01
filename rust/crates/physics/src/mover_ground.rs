@@ -127,6 +127,7 @@ impl GroundProbe {
     pub(crate) fn probe_body(
         &self,
         rays: &TriangleIndex,
+        world: &ContactWorld,
         body: &CharacterBody,
         settings: &MoverSettings,
         pose: ProbePose,
@@ -138,7 +139,7 @@ impl GroundProbe {
         let probe = |ceiling| {
             self.probe_inner(
                 rays,
-                body.world(),
+                world,
                 settings,
                 pose,
                 dt,
@@ -196,10 +197,8 @@ impl GroundProbe {
         let [x, feet_y, z] = pose.feet;
         let (radius, _) = capsule(settings, pose.crouched);
         let pogo = pogo(settings, pose.crouched);
-        let mut top = feet_y + pogo + f64::from(pose.spring) + f64::from(radius);
-        if let Some(ceiling) = ceiling {
-            top = top.min(ceiling);
-        }
+        let cast_top = feet_y + pogo + f64::from(pose.spring) + f64::from(radius);
+        let top = ceiling.map_or(cast_top, |ceiling| cast_top.min(ceiling));
         let mut reach = 0.0;
         if !pose.airborne {
             let [vx, vy, vz] = pose.velocity;
@@ -212,7 +211,8 @@ impl GroundProbe {
         let mut hit = rays.ground_with_breakables(x, z, top, bottom, category, breakables);
         let mut supporting_shape = None;
         if settings.gravity_scale > 0.0 {
-            let moving = self.layer_ground(world, [x, z], top, bottom, category, breakables)?;
+            let moving =
+                self.layer_ground(world, [x, z], [cast_top, bottom], top, category, breakables)?;
             if let Some((moving, shape)) = moving.filter(|(moving, _)| {
                 hit.is_none_or(|hit| {
                     hit.normal[1] <= self.slope_cos
@@ -290,8 +290,14 @@ impl GroundProbe {
                 let mut lower_hit =
                     rays.ground_with_breakables(x, z, max_rise_y, bottom, category, breakables);
                 let mut lower_shape = None;
-                let moving =
-                    self.layer_ground(world, [x, z], max_rise_y, bottom, category, breakables)?;
+                let moving = self.layer_ground(
+                    world,
+                    [x, z],
+                    [cast_top, bottom],
+                    max_rise_y,
+                    category,
+                    breakables,
+                )?;
                 if let Some((moving, shape)) = moving.filter(|(moving, _)| {
                     lower_hit.is_none_or(|lower| {
                         lower.normal[1] <= self.slope_cos
@@ -439,28 +445,31 @@ impl GroundProbe {
         &self,
         world: &ContactWorld,
         [x, z]: [f64; 2],
-        top: f64,
-        bottom: f64,
+        [cast_top, bottom]: [f64; 2],
+        ceiling: f64,
         category: u16,
         breakables: Option<&BreakableState>,
     ) -> Result<Option<(GroundHit, u32)>, PointSetSize> {
-        let Some(cast) = world.scene_layer_sweep(
+        // A cast starting at the rise cap can already touch the valid lower
+        // deck, which an ordinary sweep skips. Keep the original sweep range
+        // and clip each actual support plane before it can hide another face.
+        let ground =
+            |cast| sweep_ground_hit(world, cast, [x, z], [ceiling, bottom], self.slope_cos);
+        let Some(cast) = world.scene_layer_sweep_filtered(
             MeshProbe {
                 points: &[[0.0; 3]],
                 radius: 0.0,
-                start: [x as f32, top as f32, z as f32],
+                start: [x as f32, cast_top as f32, z as f32],
                 end: [x as f32, bottom as f32, z as f32],
                 category,
             },
             breakables,
+            |candidate| ground(candidate).is_some(),
         )?
         else {
             return Ok(None);
         };
-        Ok(
-            sweep_ground_hit(world, cast, [x, z], [top, bottom], self.slope_cos)
-                .map(|hit| (hit, cast.shape)),
-        )
+        Ok(ground(cast).map(|hit| (hit, cast.shape)))
     }
 
     fn face(&self, shape: &StaticShape, point: Vec3, category: u16) -> Option<(Vec3, Vec3, u16)> {
@@ -647,12 +656,17 @@ fn sweep_ground_hit(
             let triangle = mesh
                 .triangle(cast.triangle.expect("mesh sweep triangle"))
                 .expect("support triangle from this mesh");
-            let point = triangle.corners()[0];
-            let normal = triangle.normal();
-            let (point, normal) = shape.frame().map_or((point, normal), |frame| {
-                (frame.place(point), rotate(frame.rotation, normal))
-            });
-            (point, normal, triangle.mask, triangle.surface)
+            let frame = shape.frame().unwrap_or(ContactFrame::IDENTITY);
+            let corners = triangle.corners().map(|point| frame.place(point));
+            let [a, b, c] = corners.map(|[px, _, pz]| [px - x as f32, 0.0, pz - z as f32]);
+            let delta = closest_on_triangle(a, b, c, [0.0; 3]);
+            let tolerance = (0.5 / crate::world::POSITION_UNITS) as f32;
+            let distance_sq = dot(delta, delta);
+            if !distance_sq.is_finite() || distance_sq > tolerance * tolerance {
+                return None;
+            }
+            let normal = rotate(frame.rotation, triangle.normal());
+            (corners[0], normal, triangle.mask, triangle.surface)
         }
         StaticGeometry::Hull(hull) if !hull.planes.is_empty() => {
             let frame = shape.frame().unwrap_or(ContactFrame::IDENTITY);

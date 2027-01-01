@@ -9,7 +9,12 @@ use orpheus_collision::{
 use super::{
     BarrierProbeEntry, PlayerBodyState, RoomSimulation, Vec3, receivers, take_entity_health,
 };
-use crate::{game_combat::CombatError, vitals::Death};
+use crate::{
+    game_combat::CombatError,
+    game_combat_messages::{DAMAGE_TAKEN_MESSAGE, damage_taken_facts},
+    script_init::HitTags,
+    vitals::Death,
+};
 
 type SolidWallEntry = (u32, [f64; 3], i32, [f32; 3], f64);
 
@@ -620,6 +625,15 @@ impl RoomSimulation {
             );
         }
         let mut diag: Option<String> = None;
+        // The server settled this hit on the entity itself. Its ordinary damage
+        // entries are separate from externally directed room messages.
+        let notify = |component: &mut super::Component, dealt| {
+            component.queue_entity_message_from(
+                source,
+                DAMAGE_TAKEN_MESSAGE,
+                damage_taken_facts(dealt, source, tags),
+            )
+        };
         let options = crate::vitals::DamageOptions {
             armor_rule,
             health_floor: None,
@@ -640,20 +654,9 @@ impl RoomSimulation {
                 let health_update = (outcome.dealt > 0.0 || outcome.killed)
                     .then(|| take_entity_health(wire, vitals, wire_vitals))
                     .flatten();
-                // Notify the pet's StateScript VM of received damage (e.g. Zarya bubble
-                // 0x0256[9] -> energy & ult charge).
                 if outcome.dealt > 0.0 {
                     if let Some(component) = pet.component.as_mut() {
-                        let mut params = crate::script_wire::Variables::new();
-                        params.insert(0x13, crate::script_wire::Value::Float(outcome.dealt));
-                        params.insert(0x12, crate::script_wire::Value::Entity(source));
-                        if let Err(error) = component.queue_room_message_from(
-                            source,
-                            crate::script_init::RoomMessage {
-                                id: 0x0240_0000_0000_0011,
-                                parameters: params,
-                            },
-                        ) {
+                        if let Err(error) = notify(component, outcome.dealt) {
                             diag = Some(format!("pet {wire:08X} damage message: {error}"));
                         }
                     }
@@ -686,16 +689,7 @@ impl RoomSimulation {
                     .flatten();
                 if outcome.dealt > 0.0 {
                     if let Some(component) = dep.component.as_mut() {
-                        let mut params = crate::script_wire::Variables::new();
-                        params.insert(0x13, crate::script_wire::Value::Float(outcome.dealt));
-                        params.insert(0x12, crate::script_wire::Value::Entity(source));
-                        if let Err(error) = component.queue_room_message_from(
-                            source,
-                            crate::script_init::RoomMessage {
-                                id: 0x0240_0000_0000_0011,
-                                parameters: params,
-                            },
-                        ) {
+                        if let Err(error) = notify(component, outcome.dealt) {
                             diag = Some(format!("deployable {wire:08X} damage message: {error}"));
                         }
                     }
@@ -818,22 +812,26 @@ impl RoomSimulation {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(in crate::game_combat) fn intercept_barrier_ray(
+    pub(in crate::game_combat) fn settle_projectile_barrier(
         &mut self,
-        attacker_team: Option<u8>,
-        ffa: bool,
-        origin: Vec3,
-        direction: Vec3,
-        max_dist: f64,
+        wire: u32,
+        is_pet: bool,
         damage: f64,
+        tags: &HitTags,
         source: u32,
         tick: u32,
         now: Duration,
-    ) -> Option<(u32, f64)> {
-        let (wire, is_pet, dist, _) =
-            self.probe_barrier_ray(attacker_team, ffa, origin, direction, max_dist)?;
+    ) {
         let out_dmg = self.actor_combat_modifiers(source).0;
-        self.damage_barrier_or_deployable(wire, is_pet, damage * out_dmg, source, tick, now);
-        Some((wire, dist))
+        self.damage_barrier_or_deployable_with_options(
+            wire,
+            is_pet,
+            damage * out_dmg,
+            source,
+            tick,
+            now,
+            tags,
+            crate::vitals::ArmorRule::Standard,
+        );
     }
 }

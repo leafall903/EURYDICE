@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "case_id": "recipient-body-retirement-v1",
+  "target_build": 104319,
+  "source": {
+    "basis": "Synthetic room with two actors and independent continuous and timed attachments on one recipient. Retiring a caster withdraws only its continuous attachment. A rejected withdrawal stays associated with the recipient until that body retires."
+  },
+  "evidence": "rust-synthetic",
+  "client_acceptance": "pending",
+  "input": {
+    "graph": 73,
+    "summon_definition": "0x0400000000F00281",
+    "source_wire": 2684354817,
+    "owner": 2684354816,
+    "duration_ticks": 250
+  },
+  "expected": {
+    "initial_instances": 2,
+    "after_source_retirement": 1,
+    "at_deadline": 0
+  }
+}

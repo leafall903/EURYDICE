@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "case_id": "recipient-detach-identity-v1",
+  "target_build": 104319,
+  "source": "Recipient graph instance, attachment origin and played child ownership.",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "Observe child effects across replacement and withdrawal.",
+  "version": 1,
+  "build": 104319,
+  "scope": "A recipient withdrawal owns only its original graph instance and the scripts played by that attachment. Replacement uses the normal room PlayScript policy.",
+  "input": {
+    "target": 4903,
+    "sources": [4901, 4902],
+    "owner": 114,
+    "child": 115,
+    "play_policy": 1,
+    "replace_policy": 3
+  },
+  "expected": {
+    "both": [[114, 4901], [115, 4901], [114, 4902], [115, 4902]],
+    "peer": [[114, 4902], [115, 4902]],
+    "replaced_owner": [[115, 4901], [114, 4902], [115, 4902]],
+    "replaced_child": [[114, 4901], [115, 4902]],
+    "independent_child": [[115, 4902]],
+    "empty": []
+  }
+}

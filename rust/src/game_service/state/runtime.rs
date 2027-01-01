@@ -318,9 +318,8 @@ impl State {
         #[cfg(not(any(test, feature = "inspector")))]
         #[allow(clippy::let_unit_value)]
         let room_plans: TickPlans = ();
-        let mut spawned = HashMap::new();
+        let mut replacements_and_health = HashMap::new();
         let mut created = HashMap::new();
-        let mut scripted_health = HashMap::new();
         let mut retired_enemies = HashMap::new();
         let mut player_events = HashMap::new();
         let mut observer_player_health = HashMap::new();
@@ -483,9 +482,8 @@ impl State {
                     }
                 }
                 if let Some(result) = result {
-                    spawned.insert(id, result.replacements);
+                    replacements_and_health.insert(id, (result.replacements, result.health));
                     created.insert(id, result.created);
-                    scripted_health.insert(id, result.health);
                     retired_enemies.insert(id, result.retired);
                     player_events.insert(id, result.player_events);
                     observer_player_health.insert(id, result.observer_player_health);
@@ -583,10 +581,8 @@ impl State {
                         }
                     }
                     // Settled room health takes precedence over earlier owner snapshots.
-                    if let Some(records) = scripted_health.get(&id) {
-                        for record in records {
-                            peer.world.queue_health(record.clone());
-                        }
+                    if let Some((replacements, records)) = replacements_and_health.get(&id) {
+                        peer.queue_replacements_and_health(replacements, records, room_now);
                     }
                     // A halt only carries health still pending at the room's
                     // event drain, after earlier combat health records.
@@ -604,15 +600,7 @@ impl State {
                     }
                     if let Some(records) = retired_enemies.get(&id) {
                         for &entity in records {
-                            peer.world.retire_enemy(entity);
-                        }
-                    }
-                    if let Some(replacements) =
-                        spawned.get(&id).filter(|_| peer.world.world_started())
-                    {
-                        let expires = room_now.saturating_add(SILENCE_TIME);
-                        for replacement in replacements {
-                            peer.queue_bot_replacement(replacement.clone(), expires);
+                            peer.retire_enemy(entity);
                         }
                     }
                     Ok(leave)

@@ -5,17 +5,17 @@
 [![License: OpenWatch Snapshot 1.0](https://img.shields.io/badge/License-OpenWatch_Snapshot_1.0-orange.svg)](LICENSE)
 [![Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/tqukqjAk7)
 
-[English](README.md) · [Releases](https://github.com/leafall903/EURYDICE/releases) · [架构文档](docs/NATIVE_SERVER_ARCHITECTURE.md) · [Lua Mod 文档](docs/LUA_MOD_API.md) · [进度状态](docs/STATE.md) · [路线图](docs/ROADMAP.md)
+[English](README.md) · [开发上游 EURYDICE](https://github.com/leafall903/EURYDICE) · [Releases](https://github.com/leafall903/EURYDICE/releases) · [架构文档](docs/NATIVE_SERVER_ARCHITECTURE.md) · [Lua Mod 文档](docs/LUA_MOD_API.md) · [进度状态](docs/STATE.md) · [路线图](docs/ROADMAP.md)
 
 > **EURYDICE** 是从 [ORPHEUS](https://github.com/leafall903/ORPHEUS) 衍生出的独立仓库，采用 **OpenWatch Snapshot License — Version 1.0**（`LicenseRef-OpenWatch-Snapshot-1.0`），用于将 OpenWatch 的 `1.74.0.0.104319` 实现移植到 Rust。上游 ORPHEUS 继续保持 MIT 协议独立演进。
 
-《守望先锋 1》（`1.74.0.0.104319`）开源服务端，使用 Rust 编写。包含本地战网登录、大厅与 62.5 Hz 对局服（支持训练靶场、怪鼠复仇与自定义房间），首次启动直接从本地 1.74 客户端提取所需数据，支持创意工坊脚本（`.ow`）、Lua 5.4 Mod 与网页 3D 调试视图。
+EURYDICE 是用 Rust 编写的《守望先锋 1》（`1.74.0.0.104319`）专用服务端。包含本地战网登录、大厅与 62.5 Hz 对局服（支持训练靶场、怪鼠复仇与自定义房间），首次启动直接从本地 1.74 客户端提取所需数据，支持创意工坊脚本（`.ow`）、Lua 5.4 Mod 与网页 3D 调试视图。
 
 ## 快速开始
 
 需要 Windows 与本地 Overwatch `1.74.0.0.104319` 客户端（`_retail_\Overwatch.exe`）。
 
-前往 [Releases](https://github.com/leafall903/ORPHEUS/releases) 下载最新压缩包，解压后在目录中运行：
+从 [EURYDICE 发布页](https://github.com/leafall903/EURYDICE/releases) 下载并解压可用版本，或按[源码编译](#源码编译)构建。使用发布包时，在解压目录中运行以下命令。
 
 ```powershell
 .\eurydice.exe play --game "D:\Overwatch" --windowed

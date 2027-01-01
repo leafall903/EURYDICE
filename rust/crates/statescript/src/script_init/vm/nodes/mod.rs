@@ -62,6 +62,7 @@ mod actions;
 mod arrays_entities;
 mod begin_activate;
 mod begin_state;
+mod target_tag;
 
 impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
     pub(in crate::script_init) fn run_node(
@@ -88,6 +89,13 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             }
             crate::compile::CompiledActionClass::DeployableServerGate => {
                 return self.follow(id, node, "m_outPlug", None, depth);
+            }
+            crate::compile::CompiledActionClass::TargetTag { add } if node.is_action() => {
+                if !self.apply_target_tag(id, node, caller, add) {
+                    return Ok(false);
+                }
+                self.follow(id, node, "m_outPlug", caller, depth)?;
+                return Ok(true);
             }
             _ => {}
         }
@@ -726,52 +734,17 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 self.follow(id, node, "m_outPlug", None, depth)?;
                 Ok(true)
             }
-            crate::schema::classes::GRAPH_CLASS_3E5D9838 | crate::schema::classes::NODE_CLASS_85438EDF if node.is_action() => {
-                let site = self.site(id, node);
-                let tag = script_expr::target_tag_config(field(&node.fields, "m_targetTags"))
-                    .unwrap_or(0);
-                let target = self.evaluate(id, node, field(&node.fields, crate::schema::fields::GRAPH_FIELD_31714AFC), caller);
-                let entity = match target {
-                    Some(Value::Entity(entity)) => entity,
-                    _ => 0,
-                };
-                let applied = if node.class == crate::schema::classes::GRAPH_CLASS_3E5D9838 {
-                    self.world
-                        .entities_mut()
-                        .and_then(|__w| __w.add_target_tag(site, entity, tag))
-                } else {
-                    self.world
-                        .entities_mut()
-                        .and_then(|__w| __w.remove_target_tag(site, entity, tag))
-                };
-                match applied {
-                    None => {
-                        self.report(site, Issue::UnsupportedAction(node.class.clone()));
-                        return Ok(false);
-                    }
-                    Some(false) => {
-                        self.report(site, Issue::UnsupportedField("target tag action"));
-                        return Ok(false);
-                    }
-                    Some(true) => {}
-                }
-                self.follow(id, node, "m_outPlug", caller, depth)?;
-                Ok(true)
-            }
             crate::schema::classes::MESSAGE_DISPATCH_STATE if node.is_action() => {
                 let site = self.site(id, node);
-                let message = node
-                    .field("m_gameMessage.m_gameMessage")
-                    .and_then(asset_guid);
-                if !field(&node.fields, crate::schema::fields::GRAPH_FIELD_8B34E9C3).is_null() {
+                if node.compiled().message_topic.is_none()
+                    || !field(&node.fields, crate::schema::fields::GRAPH_FIELD_8B34E9C3).is_null() {
                     self.report(site, Issue::UnsupportedField("routed game message targets"));
                     return Ok(false);
                 }
-                let Some(parameters) = self.game_message_parameters(id, node)? else {
+                let Some(message) = self.current_message_topic(id, node) else {
                     return Ok(false);
                 };
-                let Some(message) = message else {
-                    self.report(site, Issue::UnsupportedField("routed game message targets"));
+                let Some(parameters) = self.game_message_parameters(id, node)? else {
                     return Ok(false);
                 };
                 let routed = self
@@ -786,12 +759,12 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                     parameters,
                     self.machine.now_ms,
                 )? != 0;
-                // A literal broadcast can complete with zero listeners. Keep
-                // reporting an unresolved route if the loaded data has a
-                // server receiver or the topic cannot be resolved literally.
+                // A resolved broadcast may have no listeners. Retain the
+                // existing diagnostics for malformed literals and lost routes.
                 if !routed
                     && !local
-                    && (node.literal_game_message_id() != Some(message)
+                    && ((matches!(node.compiled().message_topic, Some(crate::compile::MessageTopic::Fixed(_)))
+                            && node.literal_game_message_id() != Some(message))
                         || message >> 48 != 0x0240
                         || self.graphs.has_server_message_receiver(message))
                 {

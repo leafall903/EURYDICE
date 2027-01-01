@@ -930,7 +930,20 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                                 .is_null())
                         && !field(&node.fields, "m_radius").is_null(),
                 ) {
-                    StateKind::TrackedTargets
+                    use crate::schema::fields;
+                    // Both owner-to-world and body-local segments need the swept
+                    // query. The point tracker cannot rotate or test an end offset.
+                    let has_start = if field(&node.fields, fields::GRAPH_FIELD_8DCA77B6).is_null() {
+                        is_self_target(node, fields::ENEMY_RANGE_OVERRIDE)
+                    } else {
+                        field(&node.fields, fields::GRAPH_FIELD_0297060F).as_u64() == Some(1)
+                            && !field(&node.fields, fields::ENEMY_RANGE_OVERRIDE).is_null()
+                    };
+                    if has_start && !field(&node.fields, fields::GRAPH_FIELD_B3A77CD0).is_null() {
+                        StateKind::GenericTrackedTargets
+                    } else {
+                        StateKind::TrackedTargets
+                    }
                 } else {
                     return None;
                 }
@@ -1220,6 +1233,18 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                     && !node.is_action()
                     && self.contact_damage_tracker(key, node).is_none()
                     && (!is_self_target(node, crate::schema::fields::PROXIMITY_PARAM_C)
+                        || crate::script_init::shapes::direct_self_heal(node)
+                        || (crate::script_init::vm::effects::sourced_recipient_heal(node)
+                            && matches!(
+                                self.machine.value(
+                                    crate::script_init::machine::VarKey::Instance(
+                                        key.instance,
+                                        crate::script_init::SCRIPT_SOURCE,
+                                    ),
+                                    None,
+                                ),
+                                Value::Entity(source) if script_expr::valid_entity(source)
+                            ))
                         || (node.server_only
                             && field(
                                 &node.fields,

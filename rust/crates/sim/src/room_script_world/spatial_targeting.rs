@@ -541,21 +541,32 @@ impl RoomScriptWorld<'_> {
             return (radius > 0.0).then(Vec::new);
         }
         let pose = self.pose()?;
-        let base = if origin == 0 {
-            [0.0; 3]
+        let (base, yaw) = if origin == 0 {
+            ([0.0; 3], 0)
         } else if origin == sub.entity {
-            pose.position
+            (pose.position, pose.movement.yaw)
         } else {
             frame
                 .actor_pose(origin)
-                .map(|(p, _)| p)
-                .unwrap_or(pose.position)
+                .map(|(p, angles)| (p, angles[0]))
+                .unwrap_or((pose.position, pose.movement.yaw))
         };
-        let center = [
-            base[0] + start_offset[0],
-            base[1] + start_offset[1],
-            base[2] + start_offset[2],
-        ];
+        let to_world = |offset: [f64; 3]| {
+            if origin != 0 && local_space && end_offset.is_some() {
+                crate::script_expr::body_space_point(
+                    base,
+                    Some(direction_for_angles(yaw, 0)),
+                    offset,
+                )
+            } else {
+                Some(std::array::from_fn(|axis| base[axis] + offset[axis]))
+            }
+        };
+        let center = to_world(start_offset)?;
+        let end = match end_offset {
+            Some(offset) => Some(to_world(offset)?),
+            None => None,
+        };
         let team_mode = filter
             .get(crate::schema::fields::ENTITY_FILTER_RELATION)
             .and_then(Json::as_u64)
@@ -584,7 +595,7 @@ impl RoomScriptWorld<'_> {
             let target_pose = frame
                 .measured_actor_pose(candidate.entity)
                 .unwrap_or_else(|| frame.actor_target_pose(candidate.entity, candidate.position));
-            let dist = target_pose.surface_distance(center, None);
+            let dist = target_pose.surface_distance(center, end);
             if dist <= radius
                 && (!visible
                     || frame.aim_point_visible(sight_origin.unwrap_or(center), target_pose))

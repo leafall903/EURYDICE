@@ -154,6 +154,26 @@ impl super::RoomSimulation {
         });
     }
 
+    pub(super) fn retire_bot_resurrection(&mut self, retired: u32) {
+        // Channels keep a copy of the anchor. Removing just the visible soul
+        // would leave its healer busy after a respawn or target reselection.
+        let stale: Vec<_> = self
+            .world
+            .iter_entities()
+            .filter_map(|entity| {
+                let anchor = entity.get::<SoulAnchorComponent>().or_else(|| {
+                    entity
+                        .get::<ResurrectChannelComponent>()
+                        .map(|ch| &ch.anchor)
+                })?;
+                (anchor.bot == Some(retired)).then_some(entity.id())
+            })
+            .collect();
+        for entity in stale {
+            self.world.despawn(entity);
+        }
+    }
+
     pub(crate) fn insert_active_duplicate(&mut self, dup: DuplicateStateComponent) {
         let owner = dup.owner;
         let stale: Vec<bevy_ecs::entity::Entity> = self

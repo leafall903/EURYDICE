@@ -510,4 +510,3 @@ impl WorldPresentation for WbTestWorld {
         false
     }
 }
-

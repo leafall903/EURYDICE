@@ -4,6 +4,9 @@ use crate::script_expr::{self, Context, EntityRelation};
 use crate::script_graph::{Graph, Node, ProjectileDefinition};
 use crate::script_snapshot_wire::initial_operand;
 
+#[cfg(test)]
+mod landing_tests;
+
 #[derive(Clone, Debug)]
 pub(super) struct Proximity {
     pub(super) arm_ticks: u32,
@@ -182,6 +185,62 @@ fn after_first_target(trigger: &Node, branch: &Node) -> bool {
         })
 }
 
+impl RoomSimulation {
+    /// Only a dedicated landing listener can transfer a native controller to
+    /// the room's proximity simulation. Other server roots or message handlers
+    /// may own a different continuation. Client-only visuals stay on the model.
+    pub(in crate::game_combat) fn has_proximity_landing(&self, spawn: ImpactSpawn) -> bool {
+        let Some((graphs, _)) = self.config().script_graphs.as_ref() else {
+            return false;
+        };
+        let Some(body) = graphs.persistent_projectile(spawn.definition) else {
+            return false;
+        };
+        let server_root = |bindings: &[crate::script_graph::GraphBinding]| {
+            let mut root = None;
+            for binding in bindings {
+                let graph = graphs.graph(binding.graph?)?;
+                if graph.nodes.iter().any(Node::runs_on_server) {
+                    if root.is_some()
+                        || binding.flags != 0
+                        || binding.sync.as_ref().is_some_and(|rows| !rows.is_empty())
+                    {
+                        return None;
+                    }
+                    root = Some(graph.index);
+                }
+            }
+            root
+        };
+        let Some(graph) = server_root(&body.graphs).and_then(|id| graphs.graph(id)) else {
+            return false;
+        };
+        if spawn
+            .on_spawn_graph
+            .is_some_and(|id| graph_asset_index(id) != Some(graph.index))
+            || graphs
+                .entity_body(spawn.definition)
+                .or_else(|| graphs.bodies().get(&spawn.definition))
+                .is_some_and(|root| server_root(&root.graphs) != Some(graph.index))
+        {
+            return false;
+        }
+        let mut messages = graph
+            .nodes
+            .iter()
+            .filter(|node| node.class == "STUStatescriptEntryGameMessage");
+        messages.next().is_some_and(|entry| {
+            entry.runs_on_server()
+                && graph.entries.contains(&Some(entry.pos))
+                && entry
+                    .field("m_gameMessage.m_gameMessage")
+                    .and_then(asset_guid)
+                    == Some(fuse::LANDED)
+                && child(graph, entry, "m_outPlug", "STUStatescriptStateWait").is_some()
+        }) && messages.next().is_none()
+    }
+}
+
 impl Proximity {
     pub(super) fn from_definition(body: &ProjectileDefinition, inputs: Inputs<'_>) -> Option<Self> {
         if !body.components.contains("STUHealthComponent")
@@ -335,6 +394,12 @@ pub(super) fn fixture(guid: u64) -> Arc<GraphStore> {
 
 #[cfg(test)]
 fn fixture_with_lifetime_override(guid: u64, override_lifetime: bool) -> Arc<GraphStore> {
+    let bundle = fixture_bundle(guid, override_lifetime);
+    Arc::new(GraphStore::from_json(bundle.to_string().as_bytes()).unwrap())
+}
+
+#[cfg(test)]
+fn fixture_bundle(guid: u64, override_lifetime: bool) -> Json {
     use serde_json::json;
     let schema: Json = serde_json::from_str(include_str!(
         "../../../../../../fixtures/behavior/projectile-impact-spawn-v1.json"
@@ -415,8 +480,7 @@ fn fixture_with_lifetime_override(guid: u64, override_lifetime: bool) -> Arc<Gra
         json!({"pos":pos,"uid":pos,"rid":pos,"remote":-1,"state":state,"class":class,"fields":fields,"server_only":false,"client_only":false})
     }).collect();
     let graph = json!({"index":30,"items":nodes.len(),"nodes":nodes,"states":states,"entries":[9,0],"remote":[],"sync_vars":[],"unknown_nodes":[],"fields":{},"containers":{},"header":{"m_nodesBitCount":4,"m_statesBitCount":4,"m_remoteSyncNodesBitCount":4,"m_syncVarsBitCount":4}});
-    let bundle = json!({"version":1,"bodies":{},"graphs":[graph],"missing":[],"persistent_projectiles":{(format!("0x{guid:016X}")):{"components":["STUHealthComponent","STUTargetTagComponent","STUStatescriptComponent"],"graphs":[{"graph":30,"m_75408640":0}]}}});
-    Arc::new(GraphStore::from_json(bundle.to_string().as_bytes()).unwrap())
+    json!({"version":1,"bodies":{},"graphs":[graph],"missing":[],"persistent_projectiles":{(format!("0x{guid:016X}")):{"components":["STUHealthComponent","STUTargetTagComponent","STUStatescriptComponent"],"graphs":[{"graph":30,"m_75408640":0}]}}})
 }
 
 #[cfg(test)]

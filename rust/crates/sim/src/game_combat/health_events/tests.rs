@@ -1,6 +1,9 @@
 use serde::Deserialize;
 use std::sync::Arc;
 
+#[path = "tests/elimination.rs"]
+mod elimination;
+
 use super::{BotState, HitTags, HostEvent, PlayerBodyState, RoomSimulation};
 use crate::{
     contact_world::ContactWorld,
@@ -365,6 +368,114 @@ fn prepared_npc_kill_projects_the_player_death_state() {
         .project(projection.snapshot, View::Owner)
         .unwrap();
     projection.encoder.full(&owner).unwrap();
+}
+
+#[test]
+fn recipient_status_heals_credit_the_applying_actor_and_reject_replacements() {
+    use crate::{
+        game_clock::FIRST_TICK, game_combat::status_scripts::StatusScriptOp,
+        script_codecs::CodecTable, script_graph::GraphStore,
+    };
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../fixtures/behavior/script-recipient-heal-v1.json"
+    )))
+    .unwrap();
+    let input = &fixture["input"];
+    let expected = &fixture["expected"];
+    let graph = input["bundle"]["graphs"][0]["index"].as_u64().unwrap() as u32;
+    let graphs = GraphStore::from_json(&serde_json::to_vec(&input["bundle"]).unwrap()).unwrap();
+    let bots = fixture_bots();
+    let source = bots[0].entity;
+    let target = bots[1].entity;
+    let mut room = RoomSimulation::new(bots).unwrap();
+    room.enable_stock_bot_scripts(
+        Arc::new(graphs),
+        Arc::new(CodecTable::from_json(r#"{"classes":{}}"#).unwrap()),
+        0,
+    );
+    room.enable_spatial_queries(
+        false,
+        Arc::new(fixture_ground()),
+        crate::script_graph::RoomSpatialNeeds::Queries,
+    );
+    let now = FIXTURE_CONTEXT.now;
+    let start = FIRST_TICK + 1;
+    let advance = |room: &mut RoomSimulation, tick: u32| {
+        room.prepare_spatial_frame(tick).unwrap();
+        let state = room.state_mut(target).unwrap().unwrap();
+        let script = state.stock_script.as_mut().unwrap();
+        script.advance(tick, &state.bot);
+        assert!(script.projection().is_some());
+    };
+    room.settle_health(
+        target,
+        HealthEffect::Damage(input["initial_damage"].as_f64().unwrap()),
+        Death {
+            killer: source,
+            frame: start,
+            time: now.as_secs_f64(),
+        },
+        now,
+    )
+    .unwrap();
+    room.enable_host_health_events();
+    advance(&mut room, start);
+    room.run_status_script(
+        target,
+        StatusScriptOp::Attach {
+            graph,
+            source,
+            parameters: None,
+        },
+    )
+    .unwrap();
+    let period = expected["tick_ms"].as_u64().unwrap() / crate::script_runtime::FRAME_MS;
+    let tick = start + period as u32;
+    advance(&mut room, tick);
+    room.settle_authored_requests(tick, now).unwrap();
+    let change = room
+        .services_mut()
+        .health_events
+        .pending
+        .pop_front()
+        .unwrap();
+    assert_eq!(change.source.map(|actor| actor.wire), Some(source));
+    assert_eq!(change.target.wire, target);
+    assert_eq!(change.delta, expected["heal_per_tick"].as_f64().unwrap());
+    let healed = expected["health_after_first_tick"].as_f64().unwrap();
+    assert_eq!(room.body_healths().unwrap()[&target], healed);
+
+    // The script's owner and target still exist. Only the applying actor
+    // changes generation between the second callback and settlement.
+    let tick = tick + period as u32;
+    advance(&mut room, tick);
+    let mut queued = room
+        .state_mut(target)
+        .unwrap()
+        .unwrap()
+        .stock_script
+        .as_mut()
+        .unwrap()
+        .take_script_requests();
+    assert_eq!(queued.len(), 1);
+    let recipient = room.sample_health_body(target).unwrap();
+    let previous = room.sample_health_body(source).unwrap();
+    let body = room
+        .world
+        .entity_mut(previous.entity)
+        .take::<BotState>()
+        .unwrap();
+    assert!(room.world.despawn(previous.entity));
+    let replacement = room.world.spawn(body).id();
+    assert_eq!(
+        room.actors_index_mut().by_wire.insert(source, replacement),
+        Some(previous.entity)
+    );
+    room.settle_script_request(queued.pop().unwrap(), recipient, tick, now)
+        .unwrap();
+    assert!(room.services().health_events.pending.is_empty());
+    assert_eq!(room.body_healths().unwrap()[&target], healed);
 }
 
 #[test]

@@ -18,8 +18,8 @@ use crate::{
         tests::harness::{Client, messages, world_records},
     },
     lobby_custom_room::{
-        CREATE_GAME, CUSTOM_GAMES, CUSTOM_LOBBY, JOIN_MATCH_LOBBY, LEAVE_MATCH_LOBBY,
-        MATCH_LOBBY_OUT, MOVE_PLAYER, ROOM_ACTION, SAVE_SETTINGS,
+        CREATE_GAME, CUSTOM_GAMES, CUSTOM_LOBBY, IMPORT_CODE, JOIN_MATCH_LOBBY, LEAVE_MATCH_LOBBY,
+        MATCH_LOBBY_OUT, MOVE_PLAYER, ROOM_ACTION, SAVE_SETTINGS, WORKSHOP_CODES,
     },
     match_handoff::{HANDOFF, HANDOFF_MESSAGE, Handoff, MATCH_LOBBY},
     room_primitives::SPECTATOR_TEAM,
@@ -29,7 +29,7 @@ use crate::{
 };
 use Value::{Array, String as Text, Struct, Unsigned as U};
 
-const GROUPS: [u32; 7] = [
+const GROUPS: [u32; 8] = [
     IN_CONNECT,
     OUT_CONNECT,
     GAME_REQUEST,
@@ -37,6 +37,7 @@ const GROUPS: [u32; 7] = [
     MATCH_LOBBY,
     MATCH_LOBBY_OUT,
     HANDOFF,
+    WORKSHOP_CODES,
 ];
 const ROOM_JOINED: u32 = 53000;
 const ROOM_ROSTER: u32 = 53002;
@@ -181,6 +182,23 @@ impl<'a> LobbyPeer<'a> {
             .iter()
             .map(|row| structure(row).clone())
             .collect()
+    }
+
+    // An idle owner can request the complete current snapshot again via
+    // Create Game. Read the actual lobby stream, including any queued updates.
+    fn idle_room_snapshot(&mut self) -> [Fields; 5] {
+        self.send(
+            GAME_REQUEST,
+            CREATE_GAME,
+            Fields::from([(0x78, U(1)), (0x80, Text(self.name.clone())), (0xa8, U(4))]),
+        );
+        [
+            self.read(MATCH_LOBBY, ROOM_JOINED),
+            self.read(CUSTOM_GAMES, 23304),
+            self.read(CUSTOM_GAMES, 23305),
+            self.read(MATCH_LOBBY, 53001),
+            self.read(MATCH_LOBBY, ROOM_ROSTER),
+        ]
     }
 
     fn join(&mut self, room: &Value, size: usize) {
@@ -553,6 +571,22 @@ impl<'a> MatchPeer<'a> {
 #[test]
 #[ignore = "tier:t3a-runtime: requires an authorized 104319 runtime in ORPHEUS_RUNTIME_DIR"]
 fn prepared_custom_mode_referral_preserves_start_policy() {
+    check_referrals(None);
+}
+
+#[test]
+#[ignore = "tier:t3a-runtime: requires an authorized 104319 runtime in ORPHEUS_RUNTIME_DIR"]
+fn prepared_imported_settings_reach_the_lobby_and_first_match_frame() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../fixtures/behavior/custom-package-roundtrip-v1.json"
+    ))
+    .unwrap();
+    let packages = fixture["packages"].as_array().unwrap();
+    assert_eq!(packages.len(), 2);
+    check_referrals(Some(packages));
+}
+
+fn check_referrals(packages: Option<&[serde_json::Value]>) {
     let contract: Contract = serde_json::from_str(include_str!(
         "../../../fixtures/behavior/custom-mode-referral-v1.json"
     ))
@@ -573,8 +607,55 @@ fn prepared_custom_mode_referral_preserves_start_policy() {
     config.stall_port = 0;
     config.rpc_port = 0;
     let mut server = Server::start(config).unwrap();
-    for (index, case) in contract.cases.iter().enumerate() {
-        verify_referral(&server, &schemas, &game_schemas, &contract, case, index);
+    if let Some(packages) = packages {
+        let directory = state.path().join("custom-settings");
+        std::fs::create_dir_all(&directory).unwrap();
+        for (index, package) in packages.iter().enumerate() {
+            let case = contract
+                .cases
+                .iter()
+                .find(|case| {
+                    package["map"]["guid"] == case.map.as_str()
+                        && package["mode"]["guid"] == case.mode.as_str()
+                        && package["mode"]["preset"] == case.preset.as_str()
+                })
+                .unwrap();
+            let code = format!("LOCAL{index}");
+            let mut wrong_preset = package.clone();
+            wrong_preset["mode"]["preset"] =
+                packages[(index + 1) % packages.len()]["mode"]["preset"].clone();
+            std::fs::write(
+                directory.join("WRONG.json"),
+                serde_json::to_vec(&wrong_preset).unwrap(),
+            )
+            .unwrap();
+            std::fs::write(
+                directory.join(format!("{code}.json")),
+                serde_json::to_vec(package).unwrap(),
+            )
+            .unwrap();
+            verify_referral(
+                &server,
+                &schemas,
+                &game_schemas,
+                &contract,
+                case,
+                index,
+                Some(&code),
+            );
+        }
+    } else {
+        for (index, case) in contract.cases.iter().enumerate() {
+            verify_referral(
+                &server,
+                &schemas,
+                &game_schemas,
+                &contract,
+                case,
+                index,
+                None,
+            );
+        }
     }
     server.stop().unwrap();
 }
@@ -586,6 +667,7 @@ fn verify_referral(
     contract: &Contract,
     case: &Case,
     index: usize,
+    code: Option<&str>,
 ) {
     let controls = &contract.controls;
     let [mut host, mut guest, mut spectator] = ["Host", "Guest", "View"].map(|role| {
@@ -626,7 +708,83 @@ fn verify_referral(
     assert_eq!(positions(seated)[2], expected[2], "{}", case.name);
     let seated = host.move_player(accounts[1].clone(), 1, 0);
     assert_eq!(positions(seated), expected, "{}", case.name);
-    host.send(GAME_REQUEST, SAVE_SETTINGS, lobby_options(contract, case));
+    let neighbor = code.map(|_| {
+        let mut peer =
+            LobbyPeer::login(server.lobby_addr(), schemas, format!("FixtureSide{index}"));
+        let account = peer.read(IN_CONNECT, 20500).remove(&0x78).unwrap();
+        let before = peer.idle_room_snapshot();
+        assert_ne!(structure(&before[0][&0x78])[&0x30], room);
+        assert_ne!(structure(&before[2][&0x78])[&0x138], guid(&case.map));
+        let members = array(&before[4][&0x78]);
+        assert_eq!(members.len(), 1);
+        assert_eq!(structure(&structure(&members[0])[&0])[&0], account);
+        (peer, before)
+    });
+    if let Some(code) = code {
+        // Consume the creation snapshot before checking the imported one.
+        host.read(CUSTOM_GAMES, 23304);
+        host.read(CUSTOM_GAMES, 23305);
+        host.read(MATCH_LOBBY, 53001);
+        host.send(
+            WORKSHOP_CODES,
+            IMPORT_CODE,
+            Fields::from([(0x78, Text(code.to_lowercase()))]),
+        );
+        assert_eq!(host.room_key(), room);
+        let snapshot = host.read(CUSTOM_GAMES, 23304);
+        let options = structure(&snapshot[&0x140]);
+        let mode = structure(&array(&options[&0x18])[0]);
+        let part = host.read(CUSTOM_GAMES, 23305);
+        let map = structure(&part[&0x78]);
+        let selected = structure(&map[&0]);
+        assert_eq!(map[&0x138], guid(&case.map));
+        for row in [mode, selected] {
+            assert_eq!(row[&0xb0], guid(&case.mode));
+            assert_eq!(row[&0xa8], guid(&case.preset));
+            let sizes: Vec<_> = array(&row[&0xc0])
+                .iter()
+                .map(|team| number(&structure(team)[&0x61]))
+                .collect();
+            assert_eq!(sizes, contract.team_sizes);
+        }
+        assert_eq!(
+            number(&structure(&options[&0x1d0])[&8]),
+            contract.spectator_capacity
+        );
+        let start = |row: &Fields| {
+            array(&row[&0xd8])
+                .iter()
+                .map(structure)
+                .find(|setting| number(&setting[&4]) == controls.start_rule)
+                .map(|setting| number(&setting[&0]))
+        };
+        assert_eq!(start(mode), Some(case.mode_start));
+        assert_eq!(start(selected), case.map_start);
+        let imported_revision = host.read(MATCH_LOBBY, 53001);
+        assert_eq!(positions(host.roster()), expected);
+        // A preset belonging to another mode must not replace the room.
+        // Re-importing the original package then returns the same revision.
+        host.send(
+            WORKSHOP_CODES,
+            IMPORT_CODE,
+            Fields::from([(0x78, Text("WRONG".into()))]),
+        );
+        assert_eq!(
+            host.read(CUSTOM_GAMES, 23319)[&0x78],
+            crate::lobby_custom_room::import_failed().2[&0x78]
+        );
+        host.send(
+            WORKSHOP_CODES,
+            IMPORT_CODE,
+            Fields::from([(0x78, Text(code.into()))]),
+        );
+        assert_eq!(host.room_key(), room);
+        assert_eq!(host.read(CUSTOM_GAMES, 23304), snapshot);
+        assert_eq!(host.read(CUSTOM_GAMES, 23305), part);
+        assert_eq!(host.read(MATCH_LOBBY, 53001), imported_revision);
+    } else {
+        host.send(GAME_REQUEST, SAVE_SETTINGS, lobby_options(contract, case));
+    }
     assert_eq!(positions(host.roster()), expected, "{}", case.name);
     host.action(controls.load_room);
 
@@ -703,6 +861,24 @@ fn verify_referral(
     }
     second.assembly_clock_below(controls, controls.assembly_seconds);
     observer.assembly_clock_below(controls, controls.assembly_seconds);
+    if let Some((mut peer, before)) = neighbor {
+        // The successful import, wrong-preset rejection, retry and launch
+        // belong to the first room. Neither snapshots nor notices may leak.
+        assert_eq!(peer.idle_room_snapshot(), before);
+        for header in [
+            peer.header(CUSTOM_GAMES, 23319),
+            peer.header(HANDOFF, HANDOFF_MESSAGE),
+        ] {
+            assert!(!peer.frames.iter().any(|frame| frame.starts_with(&header)));
+        }
+        let key = structure(&before[0][&0x78])[&0x30].clone();
+        peer.send(
+            MATCH_LOBBY_OUT,
+            LEAVE_MATCH_LOBBY,
+            Fields::from([(0x78, key)]),
+        );
+        peer.read(MATCH_LOBBY, 53003);
+    }
     host.send(
         MATCH_LOBBY_OUT,
         LEAVE_MATCH_LOBBY,

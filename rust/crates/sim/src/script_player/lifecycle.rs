@@ -1019,9 +1019,11 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
     ) -> Result<usize, InitFault> {
         #[cfg(feature = "inspector")]
         let victim = target.target;
+        // The room has already confirmed this body's final blow. One delivery
+        // covers both gameplay and the shared presentation listener.
         let result = self
             .component
-            .queue_authored_elimination_feedback(target, true);
+            .queue_authored_elimination_event(target, true);
         let result = match result {
             Ok(queued) if queued > 0 => {
                 self.component
@@ -1036,7 +1038,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         #[cfg(feature = "inspector")]
         if crate::owner_trace::playtest_enabled() {
             crate::owner_trace::playtest(format_args!(
-                "combat elimination presentation body={:08X} target={victim:08X} vm_frame={} queued={result:?}",
+                "combat elimination body={:08X} target={victim:08X} vm_frame={} queued={result:?}",
                 self.subject_comp().entity,
                 self.frame
             ));

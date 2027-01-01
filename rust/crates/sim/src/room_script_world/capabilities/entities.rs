@@ -6,11 +6,63 @@ use serde_json::Value as Json;
 
 use super::super::{RoomScriptWorld, components::*};
 use crate::{
-    game_combat::{RoomSpatialFrame, dynamic_definitions},
+    game_combat::{
+        RoomActorsIndexResource, RoomSpatialFrame, deployables::RoomPet, dynamic_definitions,
+    },
     script_expr::{EngineSetting, EntityRelation, OnFire, RoomEntityFacts, SceneFilterPolicy},
     script_init::*,
     script_wire::Value,
 };
+
+impl RoomScriptWorld<'_> {
+    fn set_lifetime_tag(&mut self, site: Site, entity: u32, tag: u64, add: bool) -> Option<bool> {
+        if dynamic_definitions::is_authorized_site(self.world, site.entity, self.subject) {
+            return Some(
+                crate::script_expr::valid_entity(entity)
+                    && tag != 0
+                    && dynamic_definitions::set_tag(self.world, entity, tag, add),
+            );
+        }
+
+        // A script running on a live summon may change its own base tags.
+        // Its creator, other summons and recycled wire IDs confer no authority.
+        let subject = self.subject_comp()?;
+        let actors = self.world.get_resource::<RoomActorsIndexResource>()?;
+        let pet = self.world.get::<RoomPet>(self.subject)?;
+        if subject.entity != site.entity
+            || actors.pet_entities.get(&site.entity) != Some(&self.subject)
+        {
+            return None;
+        }
+        if entity != site.entity
+            || !crate::script_expr::valid_entity(entity)
+            || (tag >> 48) & 0xfff != orpheus_runtime::format::TARGET_TAG_TYPE
+            || subject.dead
+            || !pet.accepts_script_tags()
+        {
+            return Some(false);
+        }
+
+        // Copy the definition's tags only on the first write. Temporary
+        // grants and suppressions stay in the existing effect stack.
+        let definition = subject.body_definition;
+        if self.tags_mods()?.base_target_tags.is_none() {
+            let graphs = self.graphs();
+            let body = graphs
+                .entity_body(definition)
+                .or_else(|| graphs.bodies().get(&definition))?;
+            let tags = body.target_tags.clone()?;
+            self.tags_mods_mut()?.base_target_tags = Some(tags);
+        }
+        let tags = self.tags_mods_mut()?.base_target_tags.as_mut()?;
+        if add {
+            tags.insert(tag);
+        } else {
+            tags.remove(&tag);
+        }
+        Some(true)
+    }
+}
 
 impl WorldEntities for RoomScriptWorld<'_> {
     fn body_display_name(&self, site: Site, entity: u32) -> Option<String> {
@@ -144,25 +196,11 @@ impl WorldEntities for RoomScriptWorld<'_> {
     }
 
     fn add_target_tag(&mut self, site: Site, entity: u32, tag: u64) -> Option<bool> {
-        if !dynamic_definitions::is_authorized_site(self.world, site.entity, self.subject) {
-            return None;
-        }
-        Some(
-            crate::script_expr::valid_entity(entity)
-                && tag != 0
-                && dynamic_definitions::set_tag(self.world, entity, tag, true),
-        )
+        self.set_lifetime_tag(site, entity, tag, true)
     }
 
     fn remove_target_tag(&mut self, site: Site, entity: u32, tag: u64) -> Option<bool> {
-        if !dynamic_definitions::is_authorized_site(self.world, site.entity, self.subject) {
-            return None;
-        }
-        Some(
-            crate::script_expr::valid_entity(entity)
-                && tag != 0
-                && dynamic_definitions::set_tag(self.world, entity, tag, false),
-        )
+        self.set_lifetime_tag(site, entity, tag, false)
     }
 
     fn participant_targets(&self, site: Site, filter: &Json) -> Option<Vec<u32>> {

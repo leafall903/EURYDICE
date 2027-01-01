@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "case_id": "assembly-announcement-seat-v1",
+  "target_build": 104319,
+  "source": {
+    "basis": "Synthetic admissions and acknowledgements around a prepared assembly. The opening speech has distinct team choices and a selection follow-up. Delivery uses the existing mode queue and its acknowledgement delay."
+  },
+  "evidence": "rust-synthetic",
+  "client_acceptance": "pending",
+  "input": {
+    "map": "0x08000000000002C3",
+    "mode": "0x0230000000000015",
+    "team_sizes": [2, 2],
+    "assembly_ms": 32,
+    "follow_up_ms": 2000
+  },
+  "expected": {
+    "preparation": [
+      ["0x0EE0000000000168", "0x07600000000005DB"],
+      ["0x0EE0000000000167", "0x07600000000005DA"]
+    ],
+    "select": ["0x0EE00000000001B3", "0x0760000000000646"],
+    "unpossessed_listener": 4294967295,
+    "after_crossing": 0,
+    "late_spectator": 0
+  }
+}

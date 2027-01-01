@@ -97,3 +97,63 @@ fn in_world_texts_are_destroyed_by_their_own_actions() {
         [vec!["first", "second", ""], vec!["second", ""], vec![""]]
     );
 }
+
+#[test]
+fn failed_creation_and_wrong_destroy_class_preserve_live_handles() {
+    let source = format!(
+        r#"
+        rule("room") {{ event {{ Ongoing - Global; }} actions {{
+            Create In-World Text(Local Player, "note", Vector(0,0,0), 1, Do Not Clip, None, Color(White), Default Visibility);
+            Destroy Effect(Last Text ID);
+            {}
+            Destroy In-World Text(Last Created Entity);
+        }} }}
+        rule("full") {{ event {{ Ongoing - Each Player; }} actions {{
+            Create Effect(Event Player, Sphere, Color(Red), Vector(0,0,0), 1, None);
+            Set Player Variable(Event Player, Result, Last Created Entity);
+        }} }}
+    "#,
+        "Create Effect(Local Player, Sphere, Color(Red), Vector(0,0,0), 1, None);".repeat(127)
+    );
+    let mut vm = WorkshopVm::new(parse_workshop(&source).expect("capacity case"));
+    assert_eq!(vm.program().unknown_summary_line(), None);
+    step(&mut vm, 6);
+    assert_eq!(vm.created_entities.len(), 128);
+    assert_eq!(vm.last_text_id(), 1);
+    assert_eq!(vm.last_created(None).entity, 128);
+    assert_eq!(
+        vm.player_var(7, "Result"),
+        Some(&crate::WorkshopValue::Null)
+    );
+    assert_eq!(vm.mark_views()[0].text, "note");
+}
+
+#[test]
+fn rebinding_the_same_bot_preserves_its_waiting_creator_scope() {
+    let mut vm = WorkshopVm::new(
+        parse_workshop(
+            r#"
+        rule("wait") { event { Ongoing - Each Player; } actions {
+            Create HUD Text(Event Player, Null, Null, "private");
+            Wait(0.016, Ignore Condition);
+            Destroy HUD Text(Last Text ID);
+        } }
+    "#,
+        )
+        .expect("bot scope"),
+    );
+    step(&mut vm, 6);
+    vm.rebind_entity(7, 9);
+    assert_eq!(vm.last_created(Some(7)).text, 0);
+    assert_eq!(vm.last_created(Some(9)).text, 1);
+    vm.step_tick(&WorkshopWorldSnapshot {
+        tick: 7,
+        players: vec![WorkshopPlayerState {
+            entity: 9,
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    assert!(vm.hud_texts().is_empty());
+    assert_eq!(vm.last_created(Some(9)).text, 0);
+}

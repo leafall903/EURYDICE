@@ -1,6 +1,10 @@
 //! Match handoff admission and encrypted UDP connection state.
 
-use std::{collections::HashMap, net::SocketAddr, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    net::SocketAddr,
+    time::Duration,
+};
 
 use crate::game_link::{
     ACK, FIN, HEADER_SIZE, KIND_CONTROL, KIND_FRAME, LinkCipher, MAX_DATAGRAM, Packet,
@@ -89,6 +93,9 @@ struct Connection {
 #[derive(Default)]
 pub struct GameConnections {
     connections: HashMap<u32, Connection>,
+    // The router has removed the transport but the room still owns the seat
+    // until it consumes the corresponding FIN or timeout from its command FIFO.
+    retiring: HashSet<u32>,
 }
 
 /// A transmitter borrowed from one active connection, without the connection map.
@@ -120,7 +127,7 @@ impl GameConnections {
         cipher: LinkCipher,
         deadline: Duration,
     ) -> bool {
-        if !(1..=MAX_CONNECTION_ID).contains(&connection) {
+        if !(1..=MAX_CONNECTION_ID).contains(&connection) || self.retiring.contains(&connection) {
             return false;
         }
         let std::collections::hash_map::Entry::Vacant(entry) = self.connections.entry(connection)
@@ -149,11 +156,38 @@ impl GameConnections {
         }
     }
 
-    /// Immediately discard a waiting or active connection after a room fault.
-    /// Returns whether it existed; repeat calls have no effect. The caller owns
+    /// Discard a waiting or active connection and release any retiring seat.
+    /// Returns whether a link existed; repeat calls have no effect. The caller owns
     /// seat cleanup. No reply is encoded and no timeout notification is queued.
     pub fn revoke(&mut self, connection: u32) -> bool {
+        self.retiring.remove(&connection);
         self.connections.remove(&connection).is_some()
+    }
+
+    /// Mark the terminal event under the same lock as transport removal.
+    /// Synchronous users of receive/expire have no room-command delay.
+    pub(crate) fn receive_for_room(
+        &mut self,
+        datagram: &[u8],
+        address: SocketAddr,
+        now: Duration,
+    ) -> Result<Received, Rejected> {
+        let received = self.receive(datagram, address, now)?;
+        if received.closed {
+            self.retiring.insert(received.connection);
+        }
+        Ok(received)
+    }
+
+    pub(crate) fn expire_for_rooms(&mut self, now: Duration) -> Vec<Expired> {
+        let expired = self.expire(now, false);
+        self.retiring
+            .extend(expired.iter().map(|item| item.connection));
+        expired
+    }
+
+    pub(crate) fn retirement_pending(&self, connection: u32) -> bool {
+        self.retiring.contains(&connection)
     }
 
     pub fn handoff_pending(&self, connection: u32, now: Duration) -> bool {

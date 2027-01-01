@@ -253,6 +253,39 @@ fn worker_serves_loading_using_the_retail_schemas() {
 }
 
 #[test]
+fn late_lobby_failure_cannot_cancel_another_rooms_waiting_seat() {
+    let case: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/fixtures/behavior/room-link-retirement-v1.json"
+    )))
+    .unwrap();
+    assert_eq!(case["input"]["late_lobby_error"], true);
+    let mut server = GameService::bind(local(), Arc::new(fixture())).unwrap();
+    let replacement = serde_json::from_value(case["input"]["replacement_room"].clone()).unwrap();
+    let ticket = server
+        .open_match(replacement, GameMap::practice_range(), player())
+        .unwrap()
+        .pop()
+        .unwrap();
+    let stale = Handoff::new(ticket.conn, MATCH).unwrap();
+    assert_ne!(replacement, MATCH);
+    assert_eq!(
+        case["expected"]["stale_cancellation"],
+        server.cancel_waiting_seat(&stale).unwrap()
+    );
+    assert_eq!(
+        case["expected"]["replacement_pending"],
+        server.handoff_pending(ticket.conn).unwrap()
+    );
+    assert_eq!(
+        case["expected"]["current_cancellation"],
+        server.cancel_waiting_seat(&ticket).unwrap()
+    );
+    assert!(!server.handoff_pending(ticket.conn).unwrap());
+    server.stop().unwrap();
+}
+
+#[test]
 fn canceled_seat_is_rejected_before_tick_and_released() {
     let mut server = GameService::bind(local(), Arc::new(fixture())).unwrap();
     let ticket = server

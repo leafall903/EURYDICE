@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "target_build": 104319,
+  "case_id": "workshop-inspector.synthetic-viewer.v1",
+  "input": {
+    "room": "00000000000000050000000000000008",
+    "other_room": "0000000000000005000000000000000A",
+    "owners": [2684354816, 2684355072],
+    "other_team_script": [
+      "rule(\"Other team\") { event { Ongoing - Global; } actions {",
+      "Create Icon(All Players(Team 2), Vector(2,3,4), Poison 2, Visible To, Color(Red), False);",
+      "Create Progress Bar HUD Text(All Players(Team 2), 25, \"private HUD\", Top, 1, Color(Red), Color(White), None, Default Visibility);",
+      "Create Progress Bar In-World Text(All Players(Team 2), 75, \"private world\", Vector(1,2,3), 1, Do Not Clip, Color(Blue), Color(White), None, Default Visibility); } }"
+    ],
+    "invalid_queries": [
+      "",
+      "room=00000000000000050000000000000008",
+      "owner=1",
+      "room=5&owner=1",
+      "room=0000000000000005000000000000000G&owner=1",
+      "room=00000000000000050000000000000008&owner=4294967296",
+      "room=00000000000000050000000000000008&owner=0",
+      "room=00000000000000050000000000000008&owner=+1",
+      "room=00000000000000050000000000000008&owner=1&owner=2",
+      "room=00000000000000050000000000000008&owner=1&room=00000000000000050000000000000009",
+      "room=00000000000000050000000000000008&owner=1&all=true"
+    ]
+  },
+  "expected": {
+    "visible_beams": [2, 0],
+    "second_team": { "icon": "poison 2", "offscreen": false, "hud": 25, "world": 75 },
+    "missing_view": 404,
+    "invalid_view": 400
+  }
+}

@@ -57,7 +57,7 @@ cargo run --locked -p orpheus-runtime --bin prepare_server_runtime -- `
     --mode-rulesets 'C:\path\to\mode-rulesets.json'
 ```
 
-- `--game-graphs`: supplies the full graph bundle exported from `tools/extract_game_graphs.py` on the [`python`](https://github.com/leafall903/ORPHEUS/tree/python/tools) branch with `--mode-xml` (Practice Range / PvP / Junkenstein `0C5` mode scripts & variables) and `--entity` bot/NPC bodies (typically ~950 graphs, not ~388).
+- `--game-graphs`: supplies the full graph bundle exported from `tools/extract_game_graphs.py` on the [ORPHEUS `archive/python` snapshot](https://github.com/leafall903/ORPHEUS/tree/cedec602c41ee14f158ea9fdd9f16d60e4f51f3d/tools) with `--mode-xml` (Practice Range / PvP / Junkenstein `0C5` mode scripts & variables) and `--entity` bot/NPC bodies (typically ~950 graphs, not ~388).
 - `--target-tags-xml`: **required for playable hero spawning** — enriches all 32 hero bodies and entity records with `target_tags`, component 92 metadata, and Junkenstein NPC mover tables from local `003` XML dumps.
 - `--mode-rulesets`: embeds local mode rulesets (JSON array of mode profiles; see [mode profile schema](../docs/STATESCRIPT_DEVELOPMENT.md#set-mode-and-actor-rules)) into the graph bundle and rejects duplicate mode IDs.
 
@@ -83,7 +83,7 @@ The packer also preserves optional enriched files present in `--source` and hash
 
 ## Input Provenance (Three Categories)
 
-### 1. Tool Outputs from Local 104319 Game Files / XML (Generated via tools on [`python`](https://github.com/leafall903/ORPHEUS/tree/python/tools))
+### 1. Tool Outputs from Local 104319 Game Files / XML (Generated via tools on [ORPHEUS `archive/python`](https://github.com/leafall903/ORPHEUS/tree/cedec602c41ee14f158ea9fdd9f16d60e4f51f3d/tools))
 
 | Runtime File | Generator (`python` branch) |
 | --- | --- |

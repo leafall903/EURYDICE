@@ -4,6 +4,9 @@ use crate::script_init::{
 };
 use std::sync::Arc;
 
+mod alias_impact;
+mod prediction;
+
 const BODY: u32 = 0xa000_0101;
 const CANISTER: u64 = 0x0400_0000_0000_072d;
 const VISOR: u64 = 0x0400_0000_0000_1c86;

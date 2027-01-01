@@ -10,6 +10,7 @@ pub enum CompiledActionClass {
     SetVar,
     DeployableServerGate,
     PlayScript,
+    TargetTag { add: bool },
     Other,
 }
 
@@ -19,6 +20,8 @@ pub fn compile_action_class(class: &str) -> CompiledActionClass {
         "STUStatescriptActionSetVar" => CompiledActionClass::SetVar,
         classes::DEPLOYABLE_SERVER_GATE_STATE => CompiledActionClass::DeployableServerGate,
         "STUStatescriptActionPlayScript" => CompiledActionClass::PlayScript,
+        classes::GRAPH_CLASS_3E5D9838 => CompiledActionClass::TargetTag { add: true },
+        classes::NODE_CLASS_85438EDF => CompiledActionClass::TargetTag { add: false },
         _ => CompiledActionClass::Other,
     }
 }

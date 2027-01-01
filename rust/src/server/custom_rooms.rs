@@ -13,6 +13,8 @@ use std::{
 
 use orpheus_workshop::WorkshopProgram;
 
+mod settings_package;
+
 use super::{Lobby, match_id, workshop_scripts::read_script};
 use crate::{
     game_content::GameMap,
@@ -53,11 +55,29 @@ struct Room {
     game: Option<RoomGame>,
 }
 
+impl Room {
+    fn attach_workshop(&self, simulation: &mut crate::game_combat::RoomSimulation) {
+        if let Some(program) = &self.workshop {
+            simulation.attach_workshop_program(program.clone());
+        }
+    }
+}
+
 struct RoomGame {
     seats: BTreeMap<SessionId, Handoff>,
     spectator_capacity: u8,
     exit: Option<CustomRoomExit>,
     next_check: Instant,
+}
+
+// StartMode carries no match handle. A delayed request can arrive while a
+// replacement game's referral is still waiting for delivery to the lobby.
+fn owns_current_start(owner: SessionId, seat: Option<&LobbySeat>, handoff: &Handoff) -> bool {
+    seat.is_some_and(|seat| {
+        seat.lobby_session == owner
+            && seat.handoff.match_id == handoff.match_id
+            && seat.handoff.conn == handoff.conn
+    })
 }
 
 enum CustomRoomExit {
@@ -344,17 +364,13 @@ impl CustomRooms {
             if room.lobby.owner == actor && room.game.is_none() {
                 match lobby_custom_room::import_code(request)
                     .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not a code"))
-                    .and_then(|code| Ok((workshop_mode(&code, lobby)?, code)))
+                    .and_then(|code| room.import_code(&code, lobby))
                 {
-                    Ok(((program, map), code)) => {
-                        let messages = room.lobby.import_mode(
-                            map.map_guid,
-                            map.mode_guid,
-                            program.setting_text("Mode Name").unwrap_or(&code),
-                            program.setting_text("Description").unwrap_or_default(),
-                        );
-                        room.workshop = Some(program);
-                        self.publish(id, messages);
+                    Ok(Some(messages)) => self.publish(id, messages),
+                    Ok(None) => {
+                        // A retry gets the current snapshot without another broadcast.
+                        let snapshot = room.lobby.messages();
+                        self.send(actor, snapshot.into());
                     }
                     Err(error) => {
                         orpheus_core::log_warn!("workshop", "code not imported: {error}");
@@ -398,14 +414,20 @@ impl CustomRooms {
         }
         if let Some(action) = RoomAction::read(request) {
             if room.lobby.owner == actor {
-                self.action(lobby, id, action)?;
+                self.action(lobby, id, action, seat)?;
             }
             return Ok(true);
         }
         Ok(false)
     }
 
-    fn action(&mut self, lobby: &Lobby, id: RoomId, action: RoomAction) -> io::Result<()> {
+    fn action(
+        &mut self,
+        lobby: &Lobby,
+        id: RoomId,
+        action: RoomAction,
+        seat: Option<&LobbySeat>,
+    ) -> io::Result<()> {
         let room = self.rooms.get_mut(&id).expect("host room");
         let owner = room.lobby.owner;
         let Some(game) = &mut room.game else {
@@ -416,11 +438,21 @@ impl CustomRooms {
             }
             return Ok(());
         };
-        let handoff = &game.seats[&owner];
+        let Some(handoff) = game.seats.get(&owner) else {
+            orpheus_core::log_warn!("custom_rooms", "room owner has no reserved game seat");
+            return Ok(());
+        };
         let exit = match action {
             RoomAction::Load => return Ok(()),
             RoomAction::StartMode => {
-                lobby.game.start_custom_mode(handoff)?;
+                if !owns_current_start(owner, seat, handoff) {
+                    orpheus_core::log_debug!(
+                        "custom_rooms",
+                        "start rejected for a stale lobby seat"
+                    );
+                } else if !lobby.game.start_custom_mode(handoff)? {
+                    orpheus_core::log_debug!("custom_rooms", "start rejected by the current room");
+                }
                 return Ok(());
             }
             RoomAction::Return => CustomRoomExit::Return,
@@ -476,12 +508,7 @@ impl CustomRooms {
             let card = lobby_practice::player_card(login, &lobby.assets, &lobby.collection)?;
             players.push((player, card, Some(slot as i8)));
         }
-        if let Some(program) = &self.rooms[&id].workshop {
-            prepared
-                .scene
-                .simulation_mut()
-                .attach_workshop_program(program.clone());
-        }
+        self.rooms[&id].attach_workshop(prepared.scene.simulation_mut());
         let match_id = match_id()?;
         let tickets = match lobby.game.open_prepared(match_id, prepared.scene, players) {
             Ok(tickets) => tickets,
@@ -566,7 +593,7 @@ impl CustomRooms {
     }
 }
 
-/// A share code names a script on this server: `VAXTA` is `assets/workshop/VAXTA.ow`,
+/// A legacy code names a script on this server: `VAXTA` is `assets/workshop/VAXTA.ow`,
 /// beside the program or in the directory it was started from.
 fn workshop_mode(code: &str, lobby: &Lobby) -> io::Result<(WorkshopProgram, GameMap)> {
     let script = Path::new("assets/workshop").join(format!("{code}.ow"));
@@ -661,4 +688,40 @@ fn prepare(room: &CustomRoom, lobby: &Lobby) -> Option<PreparedRoom> {
         "Custom game could not prepare map: no enabled custom map has a prepared scene with space for the room"
     );
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn start_requires_a_delivered_seat_for_this_owner_match_and_connection() {
+        let case: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/behavior/custom-start-seat-v1.json"
+        ))
+        .unwrap();
+        let input = &case["input"];
+        let owner = input["owner"].as_u64().unwrap();
+        let handoff = Handoff::new(
+            serde_json::from_value(input["connection"].clone()).unwrap(),
+            serde_json::from_value(input["match"].clone()).unwrap(),
+        )
+        .unwrap();
+        assert!(!owns_current_start(owner, None, &handoff));
+        for row in case["expected"].as_array().unwrap() {
+            let seat = LobbySeat {
+                account_lo: 1,
+                lobby_session: row["session"].as_u64().unwrap(),
+                handoff: Handoff::new(
+                    serde_json::from_value(row["connection"].clone()).unwrap(),
+                    serde_json::from_value(row["match"].clone()).unwrap(),
+                )
+                .unwrap(),
+            };
+            assert_eq!(
+                owns_current_start(owner, Some(&seat), &handoff),
+                row["accepted"].as_bool().unwrap()
+            );
+        }
+    }
 }

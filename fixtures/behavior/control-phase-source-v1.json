@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "case_id": "control-phase-source-v1",
+  "target_build": 104319,
+  "source": "Synthetic persistent senders and prepared Control round outcomes. The authored live and summary branches share a HUD topic but bind different body states.",
+  "evidence": "synthetic-reference",
+  "client_acceptance": "pending",
+  "input": {
+    "source": 256,
+    "topic": "0x0240000000000713",
+    "map": "0x08000000000004B7",
+    "points_to_win": 3,
+    "winners": [[0, 1, 1, 0, 1], [1, 0, 0, 1, 0]]
+  },
+  "expected": {
+    "active": [3, 19, 33],
+    "summary": [4, 84, 83],
+    "terminal": [5, 21, 20],
+    "winning_team": [1, 0],
+    "accept_publications": [true, false, false, false, false, false]
+  }
+}

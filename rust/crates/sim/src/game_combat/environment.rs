@@ -121,10 +121,13 @@ impl RoomSimulation {
         limits.get(&owner).map_or(delay, |&limit| delay.min(limit))
     }
 
-    pub(crate) fn player_position(&self, wire: u32) -> Option<[f64; 3]> {
-        let &entity = self.actors_index().players_by_wire.get(&wire)?;
-        let state = self.world.get::<PlayerBodyState>(entity)?;
-        Some(state.mover.pose().position)
+    pub(crate) fn live_owner_position(
+        &self,
+        owner: u32,
+        id: crate::game_replication::BodyId,
+    ) -> Option<[f64; 3]> {
+        let state = self.player_body(id)?;
+        (state.owner == owner && state.alive()).then(|| state.mover.pose().position)
     }
 
     /// Whether this room defines hero-select zones (spawn rooms) at all.
@@ -172,16 +175,19 @@ impl RoomSimulation {
                 .spatial_frame
                 .as_ref()
                 .is_some_and(|(sf_frame, sf)| {
+                    // A body can be replaced without changing its wire or the
+                    // current tick. The frozen target must be that ECS generation.
+                    let players = &self.actors_index().players_by_wire;
                     *sf_frame != frame
-                        || self
-                            .actors_index()
-                            .players_by_wire
-                            .keys()
-                            .any(|wire| sf.actor_hero(*wire).is_none())
+                        || sf.player_wires.len() != players.len()
+                        || players.iter().any(|(wire, entity)| {
+                            sf.script_targets
+                                .get(wire)
+                                .is_none_or(|target| target.hero == 0 || target.entity != *entity)
+                        })
                 });
         if needs_spatial {
-            self.spatial_mut().spatial_frame = None;
-            self.prepare_spatial_frame(frame)?;
+            self.sample_spatial_frame(frame, true)?;
         }
         let spatial = self
             .spatial()
@@ -197,7 +203,7 @@ impl RoomSimulation {
             .world
             .resource_scope(
                 |world, mut membership: bevy_ecs::change_detection::Mut<'_, RoomMembership>| {
-                    membership.sample(world, frame, facts)
+                    membership.sample(world, frame, facts, needs_spatial)
                 },
             )
             .map_err(CombatError::RoomMembership)?;

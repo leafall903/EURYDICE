@@ -328,7 +328,8 @@ impl RoomScriptWorld<'_> {
             }
         };
 
-        // Validate full capsule clearance at the candidate landing point.
+        // The floor probe already resolved the feet. The free-anchor solver can
+        // raise them by a full capsule height and invalidate the support check.
         let validated = match frame.capsule_placement(
             site.entity,
             CapsulePlacement {
@@ -336,7 +337,7 @@ impl RoomScriptWorld<'_> {
                 height,
                 radius,
                 vertical_offset: 0.0,
-                allow_adjustment: true,
+                allow_adjustment: false,
             },
         ) {
             Some(Some(pos)) => pos,
@@ -419,17 +420,16 @@ impl RoomScriptWorld<'_> {
         {
             return None;
         }
+        self.tags_mods()?;
         let pet_id = crate::game_combat::next_pet_wire_id();
-        if spawn.possessable && self.graphs().entity_body(spawn.definition).is_some() {
+        let boardable = spawn.possessable && self.graphs().entity_body(spawn.definition).is_some();
+        // A body boards at once during its startup. One summoned in play
+        // falls first, and its own script reports the landing the owner awaits.
+        if boardable && (self.env().frame == 0 || self.env().spatial_frame.is_none()) {
             self.tags_mods_mut()?
                 .spawned_possessables
                 .insert(pet_id, spawn.definition);
-            // A body boards at once during its startup. One summoned in play
-            // (Call Mech) falls first, and its own script reports the landing
-            // the owner waits for before boarding.
-            if self.env().frame == 0 || self.env().spatial_frame.is_none() {
-                return Some(pet_id);
-            }
+            return Some(pet_id);
         }
         let (entity, own_pos, yaw) = {
             let sub = self.subject_comp()?;
@@ -495,9 +495,6 @@ impl RoomScriptWorld<'_> {
         let cached_hp = max_health
             .or_else(|| self.vitals_comp().map(|v| v.vitals.maximum()))
             .unwrap_or(0.0);
-        self.tags_mods_mut()?
-            .pet_positions
-            .insert(pet_id, (pos, cached_hp));
         let native_pose = spawn
             .bone_local_offset(self)
             .zip(effective_attach)
@@ -508,8 +505,10 @@ impl RoomScriptWorld<'_> {
                 ..crate::world::Movement::default()
             });
         let frame = self.env().spatial_frame.clone();
-        if let Some(outbox) = self.requests_mut() {
-            outbox.script_requests.queue_spawn_pet_for_owner(
+        if !self
+            .requests_mut()?
+            .script_requests
+            .queue_spawn_pet_for_owner(
                 frame.as_deref(),
                 entity,
                 pet_id,
@@ -521,7 +520,15 @@ impl RoomScriptWorld<'_> {
                 max_health,
                 local_offset,
                 native_pose,
-            );
+            )
+        {
+            return None;
+        }
+        // Position and possession queries must never see a rejected room request.
+        let tags = self.tags_mods_mut()?;
+        tags.pet_positions.insert(pet_id, (pos, cached_hp));
+        if boardable {
+            tags.spawned_possessables.insert(pet_id, spawn.definition);
         }
         Some(pet_id)
     }
@@ -530,21 +537,30 @@ impl RoomScriptWorld<'_> {
         if !self.is_owner_site(site) {
             return false;
         }
-        let Some(entity) = self.subject_comp().map(|s| s.entity) else {
+        let Some(tags) = self.tags_mods() else {
             return false;
         };
-        if let Some(tags) = self.tags_mods_mut() {
-            tags.pet_positions.remove(&pet_entity);
-            tags.spawned_possessables.remove(&pet_entity);
-            if valid_entity(pet_entity) {
-                tags.bound_projectiles.insert(pet_entity);
+        // A startup boarding handle is local. Every published summon needs
+        // its corresponding room request before forgetting its position.
+        if tags.pet_positions.contains_key(&pet_entity) {
+            let frame = self.env().spatial_frame.clone();
+            if !self.requests_mut().is_some_and(|outbox| {
+                outbox.script_requests.queue_owner_pet_retirement(
+                    frame.as_deref(),
+                    site.entity,
+                    pet_entity,
+                )
+            }) {
+                return false;
             }
         }
-        let frame = self.env().spatial_frame.clone();
-        if let (Some(frame), Some(outbox)) = (frame.as_deref(), self.requests_mut()) {
-            outbox
-                .script_requests
-                .queue_despawn_pet(frame, entity, pet_entity);
+        let Some(tags) = self.tags_mods_mut() else {
+            return false;
+        };
+        tags.pet_positions.remove(&pet_entity);
+        tags.spawned_possessables.remove(&pet_entity);
+        if valid_entity(pet_entity) {
+            tags.bound_projectiles.insert(pet_entity);
         }
         true
     }
@@ -610,13 +626,22 @@ impl RoomScriptWorld<'_> {
             }
             return false;
         }
-        let is_pet = self.tags_mods().is_some_and(|t| {
-            t.pet_positions.contains_key(&entity) || t.spawned_possessables.contains_key(&entity)
-        });
-        if is_pet {
+        let Some(tags) = self.tags_mods() else {
+            return false;
+        };
+        let placed = tags.pet_positions.contains_key(&entity);
+        if placed || tags.spawned_possessables.contains_key(&entity) {
             return self.owner_despawn_pet(site, entity);
         }
-        false
+        if !tags.bound_projectiles.contains(&entity) {
+            return false;
+        }
+        let frame = self.env().spatial_frame.clone();
+        self.requests_mut().is_some_and(|outbox| {
+            outbox
+                .script_requests
+                .queue_bound_retirement(frame.as_deref(), own_entity, entity)
+        })
     }
 
     pub(super) fn owner_duplicate_target_entity(&mut self, site: Site, target: u32) -> bool {
@@ -658,11 +683,11 @@ impl RoomScriptWorld<'_> {
         }) else {
             return false;
         };
+        if !self.update_aura_recipients(site, targets, effect, parameters) {
+            return false;
+        }
         let frame = self.env().spatial_frame.clone();
         if targets.is_empty() {
-            let removed = self
-                .tags_mods_mut()
-                .and_then(|t| t.active_auras.remove(&site));
             let hack_params = (effect != 0 && param.is_none())
                 .then(|| {
                     let forward = self
@@ -698,40 +723,19 @@ impl RoomScriptWorld<'_> {
                     Some((forward, hack_range, duration_ticks))
                 })
                 .flatten();
-            if let (Some(frame), Some(outbox)) = (frame.as_deref(), self.requests_mut()) {
-                if let Some((prev, prev_effect, _)) = removed {
-                    for prev_target in prev {
-                        if valid_entity(prev_target) {
-                            outbox.script_requests.queue_detach_aura_status(
-                                frame,
-                                prev_target,
-                                site,
-                                prev_effect,
-                            );
-                        }
-                    }
-                }
-                if let Some((forward, hack_range, duration_ticks)) = hack_params {
-                    outbox.script_requests.queue_hack_health_pack(
-                        frame,
-                        entity,
-                        position,
-                        forward,
-                        hack_range,
-                        duration_ticks,
-                    );
-                }
+            if let (Some(frame), Some(outbox), Some((forward, hack_range, duration_ticks))) =
+                (frame.as_deref(), self.requests_mut(), hack_params)
+            {
+                outbox.script_requests.queue_hack_health_pack(
+                    frame,
+                    entity,
+                    position,
+                    forward,
+                    hack_range,
+                    duration_ticks,
+                );
             }
             return true;
-        }
-        let previously_latched = self
-            .tags_mods()
-            .and_then(|t| t.active_auras.get(&site))
-            .map(|(prev, _, _)| prev.clone())
-            .unwrap_or_default();
-        if let Some(tags) = self.tags_mods_mut() {
-            tags.active_auras
-                .insert(site, (targets.to_vec(), effect, param));
         }
         let Some(frame) = frame.as_deref() else {
             return true;
@@ -739,27 +743,11 @@ impl RoomScriptWorld<'_> {
         let Some(outbox) = self.requests_mut() else {
             return true;
         };
-        for &prev_target in &previously_latched {
-            if valid_entity(prev_target) && !targets.contains(&prev_target) {
-                outbox
-                    .script_requests
-                    .queue_detach_aura_status(frame, prev_target, site, effect);
-            }
-        }
         let dt = (elapsed_ms as f64 / 1000.0).min(0.05);
         let own_team = crate::match_scene::team_from_spawn_filter(body_filter);
         for &target in targets {
             if !valid_entity(target) {
                 continue;
-            }
-            if !previously_latched.contains(&target) {
-                outbox.script_requests.queue_attach_aura_status(
-                    frame,
-                    target,
-                    site,
-                    effect,
-                    parameters.clone(),
-                );
             }
             let is_ally = target == entity
                 || frame
@@ -823,8 +811,16 @@ impl RoomScriptWorld<'_> {
         if (target == GAME_MODE_ENTITY || target == controller) && frame.is_some() {
             return true;
         }
-        if valid_entity(target) {
-            if let (Some(frame), Some(outbox)) = (frame.as_deref(), self.requests_mut()) {
+        let Some(frame) = frame.as_deref() else {
+            return false;
+        };
+        if !valid_entity(target) || message == 0 {
+            return false;
+        }
+        // A retired handle is a completed send with no recipient. An unknown
+        // handle or a refused write must remain visible to the running action.
+        frame.is_retired(target)
+            || self.requests_mut().is_some_and(|outbox| {
                 outbox.script_requests.queue_authored_message(
                     frame,
                     target,
@@ -832,11 +828,8 @@ impl RoomScriptWorld<'_> {
                         id: message,
                         parameters: parameters.clone(),
                     },
-                );
-                return true;
-            }
-        }
-        false
+                )
+            })
     }
 
     pub(super) fn owner_route_game_message(
@@ -852,7 +845,11 @@ impl RoomScriptWorld<'_> {
             return false;
         };
         let frame = self.env().spatial_frame.clone();
-        if let (Some(frame), Some(outbox)) = (frame.as_deref(), self.requests_mut()) {
+        // During local startup there is no remote recipient set yet.
+        let Some(frame) = frame.as_deref() else {
+            return message != 0;
+        };
+        self.requests_mut().is_some_and(|outbox| {
             outbox.script_requests.queue_broadcast_others(
                 frame,
                 entity,
@@ -860,9 +857,8 @@ impl RoomScriptWorld<'_> {
                     id: message,
                     parameters: parameters.clone(),
                 },
-            );
-        }
-        true
+            )
+        })
     }
 
     pub(super) fn owner_play_script(
@@ -983,11 +979,10 @@ impl RoomScriptWorld<'_> {
             EntityRelation::OwningController => self.spatial_frame()?.actor_owner(entity),
             EntityRelation::CurrentPossessor => {
                 let frame = self.spatial_frame()?;
-                if !valid_entity(entity) {
-                    Some(0)
-                } else {
-                    frame.actor_owner(entity).or(Some(0))
-                }
+                frame
+                    .current_possessor(entity)
+                    .or_else(|| frame.actor_owner(entity))
+                    .or(Some(0))
             }
             EntityRelation::CreatorBody => self.spatial_frame()?.actor_creator(entity),
             EntityRelation::Participant => {
@@ -1003,6 +998,7 @@ impl RoomScriptWorld<'_> {
                 }
             }
             EntityRelation::PossessedBody if !valid_entity(entity) => Some(0),
+            EntityRelation::PossessedBody => self.spatial_frame()?.controller_body(entity),
             EntityRelation::ControllerBodyField
                 if entity == sub.controller || entity == sub.entity || !valid_entity(entity) =>
             {
@@ -1225,6 +1221,8 @@ impl RoomScriptWorld<'_> {
 
 #[cfg(test)]
 mod landing_tests {
+    mod player;
+
     use std::sync::Arc;
 
     use crate::{
@@ -1239,7 +1237,7 @@ mod landing_tests {
             },
         },
         script_graph::{GraphStore, RoomSpatialNeeds},
-        script_init::{LandingSelection, Site},
+        script_init::{LandingSelection, Site, WorldMovement},
     };
     use serde_json::json;
 
@@ -1287,8 +1285,13 @@ mod landing_tests {
     }
 
     fn make_scene(vertices: Vec<[f32; 3]>, faces: Vec<[i32; 3]>) -> Arc<CollisionScene> {
+        let cache = make_cache(vertices, faces);
+        Arc::new(CollisionScene::movement_probe(&cache, &Default::default()).unwrap())
+    }
+
+    fn make_cache(vertices: Vec<[f32; 3]>, faces: Vec<[i32; 3]>) -> CollisionCache {
         let mask = 0x18u16 | 0x1fdfu16;
-        let cache = CollisionCache {
+        CollisionCache {
             header: serde_json::from_value(json!({
                 "meshes": [[vertices.len(), faces.len()]],
                 "hulls": 0,
@@ -1312,8 +1315,7 @@ mod landing_tests {
             hulls: vec![],
             models: vec![],
             placements: vec![],
-        };
-        Arc::new(CollisionScene::movement_probe(&cache, &Default::default()).unwrap())
+        }
     }
 
     fn run_landing(
@@ -1325,8 +1327,18 @@ mod landing_tests {
     ) -> LandingSelection {
         let mut room = RoomSimulation::new(Vec::new()).unwrap();
         room.enable_spatial_queries(false, scene, RoomSpatialNeeds::Queries);
+        select_landing(&room, landing_graph(), feet, eye_y, yaw, pitch)
+    }
+
+    fn select_landing(
+        room: &RoomSimulation,
+        graphs: Arc<GraphStore>,
+        feet: [f64; 3],
+        eye_y: f64,
+        yaw: i32,
+        pitch: i32,
+    ) -> LandingSelection {
         let frame = room.capture_spatial_frame(1).unwrap().unwrap();
-        let graphs = landing_graph();
         let mut env = ScriptEnvResource::new(graphs, 0);
         env.spatial_frame = Some(frame);
         let mut world = bevy_ecs::world::World::new();
@@ -1349,8 +1361,8 @@ mod landing_tests {
                 ScriptOwnerInputComponent::default(),
             ))
             .id();
-        let host = RoomScriptWorld::new(&mut world, subject);
-        host.owner_select_landing(Site {
+        let mut host = RoomScriptWorld::new(&mut world, subject);
+        host.select_landing(Site {
             entity: OWNER_ENTITY,
             instance: 1,
             graph: 1,

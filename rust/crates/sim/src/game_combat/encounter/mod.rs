@@ -35,6 +35,14 @@ use crate::{
 };
 
 pub const ENCOUNTER_INSTANCE: u16 = 2;
+const WINNER_BINDING: u32 = 7525;
+
+#[derive(Clone, Copy)]
+enum EncounterResult {
+    Pending,
+    Invalid,
+    Ready { winner: u8, elapsed_ms: u64 },
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EncounterPhase {
@@ -95,9 +103,29 @@ pub struct EncounterComponent {
     pub(crate) first_tick: Option<u32>,
     pub(crate) ready_heroes: Vec<u64>,
     pub(crate) result_action: Option<Site>,
+    result: EncounterResult,
     pub(crate) screens_complete: bool,
     pub(crate) phase: EncounterPhase,
     pub(crate) boss_pause: bool,
+}
+
+impl EncounterComponent {
+    /// The outcome action and its team binding may arrive in different frames.
+    /// The encounter's two team slots exclude neutral objectives and spectators.
+    fn read_result(&self, snapshot: &script_init::Snapshot) -> EncounterResult {
+        let binding = snapshot
+            .instances
+            .get(&ENCOUNTER_INSTANCE)
+            .and_then(|instance| instance.variables.get(&WINNER_BINDING));
+        match binding {
+            None => EncounterResult::Pending,
+            Some(Value::Integer(team @ (0 | 1))) => EncounterResult::Ready {
+                winner: *team as u8,
+                elapsed_ms: self.script.now_ms(),
+            },
+            Some(_) => EncounterResult::Invalid,
+        }
+    }
 }
 
 pub struct EncounterRegistration {
@@ -248,6 +276,7 @@ impl RoomSimulation {
             first_tick: None,
             ready_heroes: Vec::new(),
             result_action: registration.result_action,
+            result: EncounterResult::Pending,
             screens_complete: registration.screens_complete,
             phase,
             boss_pause,
@@ -286,11 +315,25 @@ impl RoomSimulation {
                     actual: gate.definition.entity,
                 });
             }
-            if encounter_entity.is_some() && gate.runtime.is_none() {
-                return Err(CombatError::MissingGate {
-                    wire: handle.wire,
-                    entity: handle.entity,
-                });
+            if encounter_entity.is_some() {
+                if gate.runtime.is_none() {
+                    return Err(CombatError::MissingGate {
+                        wire: handle.wire,
+                        entity: handle.entity,
+                    });
+                }
+                if self
+                    .world
+                    .get::<DestructibleObjectiveComponent>(handle.entity)
+                    .is_none_or(|objective| {
+                        objective.entity_wire != handle.wire
+                            || objective.graph != gate.definition.graph
+                    })
+                {
+                    return Err(CombatError::InvalidEncounter(
+                        "registered gate lacks its destructible objective",
+                    ));
+                }
             }
         }
         if let Some(entity) = encounter_entity {
@@ -337,6 +380,34 @@ impl RoomSimulation {
         let handle = self.actors_index().gate_handle?;
         let gate = self.world.get::<GateComponent>(handle.entity)?;
         (gate.definition.entity == handle.wire).then_some(gate)
+    }
+
+    /// Commit the VM and its sampled ECS projection together. Failed capacity
+    /// edits restore their original runtime, including its previous sample.
+    fn restore_gate_runtime(
+        &mut self,
+        handle: GateHandle,
+        runtime: GateRuntime,
+    ) -> Result<(), CombatError> {
+        let missing = || CombatError::MissingGate {
+            wire: handle.wire,
+            entity: handle.entity,
+        };
+        let mut entity = self
+            .world
+            .get_entity_mut(handle.entity)
+            .map_err(|_| missing())?;
+        let mut objective = entity
+            .get_mut::<DestructibleObjectiveComponent>()
+            .ok_or_else(missing)?;
+        if objective.health != runtime.health {
+            objective.health = runtime.health;
+        }
+        entity
+            .get_mut::<GateComponent>()
+            .ok_or_else(missing)?
+            .runtime = Some(runtime);
+        Ok(())
     }
 
     fn encounter_component(&self) -> Option<&EncounterComponent> {
@@ -437,10 +508,8 @@ impl RoomSimulation {
         } else {
             original_runtime
         };
-        self.world
-            .get_mut::<GateComponent>(handle.entity)
-            .expect("validated gate component")
-            .runtime = Some(final_runtime);
+        self.restore_gate_runtime(handle, final_runtime)
+            .map_err(io::Error::other)?;
         result
     }
 
@@ -725,26 +794,23 @@ impl RoomSimulation {
     }
 
     pub fn encounter_match_result(&self) -> Option<WireComponent> {
-        let encounter = self.encounter_component()?;
-        encounter.result_action?;
-        let snapshot = encounter.script.snapshot()?;
-        let instance = snapshot.instances.get(&ENCOUNTER_INSTANCE)?;
-        let Value::Integer(winner) = instance.variables.get(&7525)? else {
+        let EncounterResult::Ready { winner, elapsed_ms } = self.encounter_component()?.result
+        else {
             return None;
         };
-        let winner = i32::try_from(*winner).ok()?;
         // Retail MECGameMode: the winner at +168 is compared with the local
         // team; the native MatchTime binding reads the float at +170.
         let mut fields = vec![None; 10];
-        fields[7] = Some(ComponentValue::I32(winner));
-        fields[9] = Some(ComponentValue::F32(
-            encounter.script.now_ms() as f32 / 1000.0,
-        ));
+        fields[7] = Some(ComponentValue::I32(i32::from(winner)));
+        fields[9] = Some(ComponentValue::F32(elapsed_ms as f32 / 1000.0));
         Some(WireComponent { index: 114, fields })
     }
 
     pub fn encounter_post_match_wire(&self) -> io::Result<Option<BitWriter>> {
         let Some(encounter) = self.encounter_component() else {
+            return Ok(None);
+        };
+        let EncounterResult::Ready { winner, .. } = encounter.result else {
             return Ok(None);
         };
         let (Some(snapshot), Some(codecs)) =
@@ -771,12 +837,8 @@ impl RoomSimulation {
             .map(|value| (8619, value.clone()))
             .into_iter()
             .collect();
-        let instance_variables = instance
-            .variables
-            .get(&7525)
-            .map(|value| (7525, value.clone()))
-            .into_iter()
-            .collect();
+        let instance_variables =
+            Variables::from([(WINNER_BINDING, Value::Integer(i64::from(winner)))]);
         encounter_message_delta(
             graph,
             codecs,
@@ -851,6 +913,11 @@ impl RoomSimulation {
         let Some(encounter) = self.encounter_component() else {
             return Ok(None);
         };
+        // The public scene encoder and each viewer must expose the action
+        // only after the room has committed the matching native result.
+        if !matches!(encounter.result, EncounterResult::Ready { .. }) {
+            return Ok(None);
+        }
         let Some(site) = encounter.result_action else {
             return Ok(None);
         };
@@ -983,11 +1050,7 @@ impl RoomSimulation {
             heroes,
         ) {
             Ok(()) => {
-                if let Ok(mut gate_entity) = self.world.get_entity_mut(gate_handle.entity) {
-                    if let Some(mut gate_component) = gate_entity.get_mut::<GateComponent>() {
-                        gate_component.runtime = Some(gate_runtime);
-                    }
-                }
+                self.restore_gate_runtime(gate_handle, gate_runtime)?;
                 if let Ok(mut entity_mut) = self.world.get_entity_mut(encounter_entity) {
                     entity_mut.insert(encounter);
                 }
@@ -995,7 +1058,13 @@ impl RoomSimulation {
             }
             Err(fault) => {
                 self.record_diagnostic(format!("Junkenstein encounter halted: {fault}"));
+                if matches!(encounter.result, EncounterResult::Ready { .. }) {
+                    self.services_mut().pending_match_winner = None;
+                }
                 self.set_mode_boss_pause(false);
+                self.world
+                    .entity_mut(gate_handle.entity)
+                    .remove::<DestructibleObjectiveComponent>();
                 self.world.despawn(encounter_entity);
                 self.actors_index_mut().encounter_entity = None;
                 self.debug_assert_encounter_invariants();
@@ -1131,7 +1200,6 @@ impl RoomSimulation {
                 .variables
                 .clone(),
         );
-        let was_ended = encounter.result_action.is_some();
         let spawner = encounter.codecs.as_ref().map(|codecs| {
             crate::room_script_world::components::DirectorEnemySpawner {
                 graphs: Arc::clone(&encounter.graphs),
@@ -1159,18 +1227,22 @@ impl RoomSimulation {
         )?;
         // E10: publish mode variables, boss pause, match winner, and derived ECS projections.
         let mode = encounter.script.snapshot().ok_or(InitFault::Halted)?;
-        let newly_ended_winner = (!was_ended && encounter.result_action.is_some()).then(|| {
-            mode.instances
-                .get(&ENCOUNTER_INSTANCE)
-                .and_then(|instance| instance.variables.get(&7525))
-                .and_then(|value| match value {
-                    Value::Integer(winner) => u8::try_from(*winner).ok(),
-                    _ => None,
-                })
-                .unwrap_or(1)
-        });
-        if let Some(winner) = newly_ended_winner {
-            self.services_mut().pending_match_winner = Some(winner);
+        if encounter.result_action.is_some()
+            && !matches!(encounter.result, EncounterResult::Ready { .. })
+        {
+            let result = encounter.read_result(mode);
+            match result {
+                EncounterResult::Ready { winner, .. } => {
+                    self.services_mut().pending_match_winner = Some(winner);
+                }
+                EncounterResult::Invalid
+                    if !matches!(encounter.result, EncounterResult::Invalid) =>
+                {
+                    self.record_diagnostic("invalid encounter winning team binding");
+                }
+                _ => {}
+            }
+            encounter.result = result;
         }
         self.set_mode_variables(Arc::new(mode.variables.clone()));
         let boss_pause = mode.boss_pause_active();
@@ -1178,7 +1250,9 @@ impl RoomSimulation {
         encounter.boss_pause = boss_pause;
         if let Some(gate_snapshot) = gate_runtime.script.snapshot() {
             gate_runtime.health =
-                GateHealth::from_snapshot(gate_snapshot, &gate_runtime.graphs, gate.graph);
+                gate_runtime
+                    .schema
+                    .sample_health(gate_snapshot, &gate_runtime.graphs, gate.graph);
         }
         encounter.phase = EncounterPhase::from_state(
             encounter.first_tick,
@@ -1262,10 +1336,8 @@ impl RoomSimulation {
                         .sample_health(snapshot, &runtime.graphs, gate_graph);
             }
         }
-        self.world
-            .get_mut::<GateComponent>(handle.entity)
-            .expect("live gate component")
-            .runtime = Some(runtime);
+        self.restore_gate_runtime(handle, runtime)
+            .expect("live gate and objective");
         result
     }
 

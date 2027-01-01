@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "script": [
+    "rule(\"Beam\") { event { Ongoing - Global; } actions {",
+    "Global.A = Vector(1,2,3); Global.B = Vector(4,5,6); Global.C = Color(Red);",
+    "Create Beam Effect(All Players(Team 1), Good Beam, Global.A, Global.B, Global.C, Visible To, Position, and Color); Global.Live = Last Created Entity;",
+    "Create Beam Effect(All Players(Team 1), Grapple Beam, Global.A, Global.B, Global.C, None);",
+    "Wait(0.016, Ignore Condition);",
+    "Global.A = Vector(7,8,9); Global.B = Vector(10,11,12); Global.C = Color(Blue);",
+    "Wait(0.016, Ignore Condition); Destroy Effect(Global.Live);",
+    "Wait(0.016, Ignore Condition); Destroy All Effects; } }"
+  ],
+  "initial": [
+    [
+      1,
+      2,
+      3
+    ],
+    [
+      4,
+      5,
+      6
+    ]
+  ],
+  "moved": [
+    [
+      7,
+      8,
+      9
+    ],
+    [
+      10,
+      11,
+      12
+    ]
+  ],
+  "colors": [
+    [
+      230,
+      30,
+      30,
+      255
+    ],
+    [
+      60,
+      110,
+      255,
+      255
+    ]
+  ]
+}

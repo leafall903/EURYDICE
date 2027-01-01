@@ -8,7 +8,7 @@ The Workshop is its own rule engine. It reads the text Overwatch copies to the c
 
 | Step | File |
 | --- | --- |
-| Import Code finds `assets/workshop/<CODE>.ow` | `rust/src/server/custom_rooms.rs` |
+| Import Code looks up a local settings package, then a standalone script if the package is absent | `rust/src/server/custom_rooms/settings_package.rs`, `rust/src/server/custom_rooms.rs` |
 | Names in every language | `rust/crates/assets/src/workshop_names.rs`, `rust/crates/workshop/src/names.rs` |
 | Text to rules and actions | `rust/crates/workshop/src/parser.rs`, `parser_actions.rs`, `ast.rs` |
 | Names that are not supported yet | `rust/crates/workshop/src/validate.rs` |
@@ -17,11 +17,54 @@ The Workshop is its own rule engine. It reads the text Overwatch copies to the c
 | What a rule asks the room to do | `WorkshopEffect` in `rust/crates/workshop/src/world.rs` |
 | Doing it in the match | `rust/crates/sim/src/game_combat/workshop_bridge.rs`, `workshop_actions.rs` |
 | Damage, death and join events | `rust/crates/sim/src/game_combat/workshop_events.rs` |
+| Creation handles, audiences and field updates | `rust/crates/workshop/src/owner_handles.rs`, `marks.rs`, `hud.rs` |
 | Texts and effects on the client | `rust/crates/sim/src/game_replication/delivery/workshop_ui.rs` |
 | Dummy bot movement and buttons | `rust/crates/sim/src/game_bots/workshop_control.rs` |
 | Cooldowns and ability charges | `rust/crates/statescript/src/script_init/workshop_ops.rs` |
 
 `orpheus-workshop` knows nothing about the match. It gets a view of the room and returns a list of effects, so its tests need no game files.
+
+## Local custom settings
+
+An idle room's owner can use Import Code to select a file under
+`<data>/custom-settings/<CODE>.json`. Use the uppercase alphanumeric code as
+the filename stem. The limit for a local package is 1 MiB. Take **one object**
+from the `packages` array in the [synthetic examples](../fixtures/behavior/custom-package-roundtrip-v1.json)
+as a guide. The surrounding test case is a separate document.
+
+Version 1 requires `schema_version`, `target_build` (104319), `map`, `mode`,
+`slots` and `script`. Write the map and mode GUIDs and the mode's preset as
+16 hexadecimal digits each. Include both override arrays even when empty.
+Supply both team sizes, the free-for-all flag, the spectator count and the
+Workshop source string. The package carries no account or admission policy.
+
+The server stages the change, prepares the selected scene and seats and
+encodes the lobby updates before replacing the current configuration. An
+invalid file leaves the room intact. Only a missing package selects the
+existing `assets/workshop/<CODE>.ow` lookup. The file format is local to this
+server. Upload and sharing remain outside this import path.
+
+## Inspecting one player
+
+With the Inspector enabled, the loopback endpoint `/workshop/hud` keeps its
+default local-player view. To read a specific view, supply a 32-digit
+hexadecimal room ID and the nonzero decimal player entity ID. For example,
+the [synthetic room](../fixtures/behavior/workshop-inspector-view-v1.json)
+uses `/workshop/hud?room=00000000000000050000000000000008&owner=2684354816`.
+Invalid or repeated parameters return HTTP 400. An absent room or player
+returns HTTP 404. The selector is a local debugging aid.
+
+The response contains the room, eye, HUD texts and world marks for that
+player. Audience lists stay in the VM. Beams include an end point, icons
+include their kind and offscreen flag, and bars include progress and fill
+color. The current view clamps percentages to 0–100 and shows null as zero.
+The original client's limits and rendering of these new types still need
+verification. A server view alone cannot establish what the client draws.
+
+Each event player has independent last-created entity and text handles
+across waits. Global rules keep their own handles. Leaving clears the cached
+view immediately. The leaving rule can still address its objects before
+cleanup, and a replacement player starts with fresh handles.
 
 ## Adding an action
 
@@ -88,9 +131,9 @@ Follow [AGENTS.md](../AGENTS.md): no hero, map or script numbers in the code. A 
 | Moving an effect | A text follows a position that changes, an effect stays where it was created. | `effect_variables` in `workshop_ui.rs` |
 | `Custom Color` | Shown as the nearest named color. | `color` in `workshop_ui.rs` |
 | `Big Message` | Shown as a small message. | `push_workshop_message` in `workshop_bridge.rs` |
-| Texts and effects in objective modes | Not drawn in Assault, Escort, Hybrid and Control, whose own scripts drive the mode entity. Imported modes run as Skirmish and are not affected; a script loaded for the whole server is. | `step_workshop_ui` in `workshop_ui.rs` |
+| Texts and effects in objective modes | Assault, Escort, Hybrid and Control use their own scripts for the mode entity. Check client output separately when a settings package selects one of these modes. | `step_workshop_ui` in `workshop_ui.rs` |
 | `Set Move Speed` and `Set Gravity` on a bot | Work only while the bot also has a Workshop facing, throttle or button. | `is_active` in `game_bots/workshop_control.rs` |
 | `Server Load Average` and `Server Load Peak` | Both give the current load. | `missing_values.rs` |
-| Map choice | A script cannot name its map. Imported modes play in the Workshop Chamber. | `custom_rooms.rs` |
+| Map choice | Standalone scripts still use the Workshop Chamber. A local settings package can select a compatible map and mode. | `custom_rooms/settings_package.rs` |
 
 Heroes played with VAXTA so far: Soldier: 76, Cassidy, Widowmaker and Tracer. Others may have problems of their own.

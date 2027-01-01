@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "case_id": "hitscan-defense-contact-v1",
+  "target_build": 104319,
+  "source": "Synthetic encounter pellets and player ray sharing an authored forward absorption volume and a blocking receiver.",
+  "evidence": "RoomSimulation NPC and player hitscan, ordered hurt poses, terrain occlusion, live barrier health, adjusted damage, hit tags and inspector ray endpoint.",
+  "client_acceptance": "Pending player and observer checks of shield break, blocked fire and shots launched inside the volume.",
+  "input": {
+    "shooter": [-8, 0, -8],
+    "deflector": [0, 0, -12],
+    "aimed_target": [8, 0, -8],
+    "deflector_yaw": 0,
+    "reflect": false,
+    "range": 8,
+    "width": 2,
+    "damage": 34,
+    "scale": 0.5,
+    "wall_x": -4,
+    "reach": 20,
+    "inside_x": 0,
+    "break_damage": 200
+  },
+  "expected": {
+    "adjusted_damage": 17,
+    "matrix_entry": [-2, 1, -8],
+    "pellets_to_break": 1,
+    "pellets_to_actor": 1
+  }
+}

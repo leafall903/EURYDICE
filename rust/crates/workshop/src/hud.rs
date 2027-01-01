@@ -2,13 +2,14 @@
 
 use crate::{
     ast::WorkshopExpr,
-    vm::{EvalContext, WorkshopValue, WorkshopVm},
+    vm::{EvalContext, WorkshopEffect, WorkshopHudText, WorkshopValue, WorkshopVm},
     world::WorkshopWorldSnapshot,
 };
 use serde::Serialize;
 
 /// Ticks between two evaluations: about ten a second.
 const REFRESH_TICKS: u32 = 6;
+const MAX_HUD_TEXTS: usize = 128;
 /// The three lines of one text must fit a single packet.
 const MAX_TEXT_BYTES: usize = 340;
 const WHITE: [u8; 4] = [255, 255, 255, 255];
@@ -28,13 +29,19 @@ pub struct WorkshopHudView {
     pub header_color: [u8; 4],
     pub subheader_color: [u8; 4],
     pub text_color: [u8; 4],
+    /// Filled percentage, absent for ordinary text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bar_color: Option<[u8; 4]>,
 }
 
 /// Arguments of `Create HUD Text` with the players of the rule that made it. Parts that are not
 /// re-evaluated are already constants.
 #[derive(Clone, Debug)]
 pub(crate) struct HudSource {
-    visible_to: WorkshopExpr,
+    pub(crate) visible_to: WorkshopExpr,
+    progress: Option<ProgressSource>,
     strings: [WorkshopExpr; 3],
     colors: [WorkshopExpr; 3],
     sort: WorkshopExpr,
@@ -49,6 +56,7 @@ pub(crate) struct HudSource {
 
 /// Borrowed action arguments, in the game's order.
 pub(crate) struct HudArgs<'a> {
+    pub progress: Option<(&'a WorkshopExpr, &'a WorkshopExpr)>,
     pub visible_to: &'a WorkshopExpr,
     pub strings: [&'a WorkshopExpr; 3],
     pub location: &'a str,
@@ -57,8 +65,84 @@ pub(crate) struct HudArgs<'a> {
     pub reevaluation: &'a str,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct ProgressSource {
+    pub(crate) value: WorkshopExpr,
+    pub(crate) color: WorkshopExpr,
+}
+
 impl WorkshopVm {
-    pub(crate) fn track_hud(&mut self, id: u32, args: &HudArgs<'_>, ctx: &EvalContext<'_>) {
+    pub(crate) fn progress_fields(
+        &mut self,
+        source: Option<&ProgressSource>,
+        ctx: &EvalContext<'_>,
+    ) -> (Option<f64>, Option<[u8; 4]>) {
+        let Some(source) = source else {
+            return (None, None);
+        };
+        // Input is a percentage. Clamp only the view, preserving the rule's value.
+        let percent = self
+            .eval_expr(&source.value, ctx)
+            .as_f64()
+            .clamp(0.0, 100.0);
+        let color = rgba(&self.eval_expr(&source.color, ctx));
+        (Some(percent), Some(color))
+    }
+
+    pub(crate) fn create_progress_hud(
+        &mut self,
+        args: &[WorkshopExpr],
+        ctx: &EvalContext<'_>,
+        effects: &mut Vec<WorkshopEffect>,
+    ) {
+        let [
+            visible_to,
+            value,
+            text,
+            location,
+            sort,
+            bar,
+            color,
+            mode,
+            ..,
+        ] = args
+        else {
+            return;
+        };
+        let empty = WorkshopExpr::Null;
+        let args = HudArgs {
+            visible_to,
+            strings: [&empty, &empty, text],
+            location: &crate::parser::expr_as_label(location),
+            sort,
+            colors: &[WorkshopExpr::Null, WorkshopExpr::Null, color.clone()],
+            reevaluation: &crate::parser::expr_as_label(mode),
+            progress: Some((value, bar)),
+        };
+        self.create_hud(&args, ctx, effects);
+    }
+
+    pub(crate) fn create_hud(
+        &mut self,
+        args: &HudArgs<'_>,
+        ctx: &EvalContext<'_>,
+        effects: &mut Vec<WorkshopEffect>,
+    ) {
+        if self.hud_texts.len() >= MAX_HUD_TEXTS {
+            return;
+        }
+        let Some(id) = self.allocate_handle() else {
+            return;
+        };
+        let hud = WorkshopHudText {
+            id,
+            audience: self.eval_expr(args.visible_to, ctx).as_entity(),
+            header: self.eval_expr(args.strings[0], ctx).as_display_string(),
+            subheader: self.eval_expr(args.strings[1], ctx).as_display_string(),
+            text: self.eval_expr(args.strings[2], ctx).as_display_string(),
+            location: args.location.to_owned(),
+            sort_order: self.eval_expr(args.sort, ctx).as_f64(),
+        };
         let mode = args.reevaluation.to_ascii_lowercase();
         let mut part = |expr: &WorkshopExpr, live: bool| {
             if live {
@@ -69,7 +153,13 @@ impl WorkshopVm {
         };
         let source = HudSource {
             visible_to: part(args.visible_to, mode.contains("visible to")),
-            strings: args.strings.map(|e| part(e, mode.contains("string"))),
+            strings: args
+                .strings
+                .map(|e| part(e, mode.contains("string") || mode.contains("values"))),
+            progress: args.progress.map(|(value, color)| ProgressSource {
+                value: part(value, mode.contains("values")),
+                color: part(color, mode.contains("color")),
+            }),
             colors: args
                 .colors
                 .each_ref()
@@ -84,6 +174,43 @@ impl WorkshopVm {
             damage: ctx.damage,
         };
         self.hud_sources.insert(id, source);
+        self.hud_texts.insert(id, hud.clone());
+        self.latest.entry(ctx.event_player).or_default().text = id;
+        effects.push(WorkshopEffect::CreateHudText { hud });
+    }
+
+    pub(crate) fn destroy_hud(
+        &mut self,
+        target: Option<&WorkshopExpr>,
+        progress: bool,
+        ctx: &EvalContext<'_>,
+        effects: &mut Vec<WorkshopEffect>,
+    ) {
+        if let Some(target) = target {
+            let id = self.eval_expr(target, ctx).as_f64().round().max(0.0) as u32;
+            if self
+                .hud_sources
+                .get(&id)
+                .is_some_and(|s| s.progress.is_some() == progress)
+                && self.remove_hud(id)
+            {
+                effects.push(WorkshopEffect::DestroyHudText { id });
+            }
+            return;
+        }
+        let ids: Vec<_> = self
+            .hud_sources
+            .iter()
+            .filter_map(|(&id, s)| (s.progress.is_some() == progress).then_some(id))
+            .collect();
+        for id in ids {
+            if self.remove_hud(id) && progress {
+                effects.push(WorkshopEffect::DestroyHudText { id });
+            }
+        }
+        if !progress {
+            effects.push(WorkshopEffect::DestroyAllHudText);
+        }
     }
 
     /// Texts somebody sees, by location and sort order.
@@ -91,22 +218,30 @@ impl WorkshopVm {
         &self.hud_views
     }
 
-    pub(crate) fn refresh_hud(&mut self, world: &WorkshopWorldSnapshot) {
+    pub(crate) fn refresh_hud(
+        &mut self,
+        world: &WorkshopWorldSnapshot,
+        effects: &mut Vec<WorkshopEffect>,
+    ) {
         self.refresh_eye(world);
-        if world.tick % REFRESH_TICKS != 0 {
+        let full = world.tick % REFRESH_TICKS == 0;
+        if !full
+            && !self
+                .hud_sources
+                .values()
+                .any(|source| source.progress.is_some())
+        {
+            self.refresh_marks(world, false, effects);
             return;
         }
-        self.hud_views.clear();
-        self.mark_views.clear();
-        let humans: Vec<u32> = world
-            .players
-            .iter()
-            .filter(|p| !p.is_dummy_bot)
-            .map(|p| p.entity)
-            .collect();
+        self.hud_views
+            .retain(|view| !full && view.progress.is_none());
         let sources = std::mem::take(&mut self.hud_sources);
-        let mut views = Vec::new();
+        let mut views = std::mem::take(&mut self.hud_views);
         for (id, source) in &sources {
+            if !full && source.progress.is_none() {
+                continue;
+            }
             let ctx = EvalContext {
                 world,
                 event_player: source.event_player,
@@ -119,7 +254,7 @@ impl WorkshopVm {
                 current_array_index: None,
             };
             let mut audience = self.eval_expr(&source.visible_to, &ctx).as_entities();
-            audience.retain(|entity| humans.contains(entity));
+            audience.retain(|entity| self.eyes.iter().any(|(viewer, _)| viewer == entity));
             if audience.is_empty() {
                 continue;
             }
@@ -131,7 +266,10 @@ impl WorkshopVm {
                 .colors
                 .each_ref()
                 .map(|e| rgba(&self.eval_expr(e, &ctx)));
+            let (progress, bar_color) = self.progress_fields(source.progress.as_ref(), &ctx);
             views.push(WorkshopHudView {
+                progress,
+                bar_color,
                 id: *id,
                 audience,
                 location: source.location.clone(),
@@ -152,7 +290,7 @@ impl WorkshopVm {
                 .then(a.id.cmp(&b.id))
         });
         self.hud_views = views;
-        self.refresh_marks(world, &humans);
+        self.refresh_marks(world, full, effects);
     }
 
     /// Copies an expression with every `Evaluate Once(x)` replaced by its value now.

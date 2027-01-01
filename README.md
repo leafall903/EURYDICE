@@ -5,17 +5,17 @@
 [![License: OpenWatch Snapshot 1.0](https://img.shields.io/badge/License-OpenWatch_Snapshot_1.0-orange.svg)](LICENSE)
 [![Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/6TjFpGxMsW)
 
-[简体中文](README.zh-CN.md) · [Releases](https://github.com/leafall903/EURYDICE/releases) · [Architecture](docs/NATIVE_SERVER_ARCHITECTURE.md) · [Lua Mod API](docs/LUA_MOD_API.md) · [Status](docs/STATE.md) · [Roadmap](docs/ROADMAP.md)
+[简体中文](README.zh-CN.md) · [EURYDICE upstream](https://github.com/leafall903/EURYDICE) · [Releases](https://github.com/leafall903/EURYDICE/releases) · [Architecture](docs/NATIVE_SERVER_ARCHITECTURE.md) · [Lua Mod API](docs/LUA_MOD_API.md) · [Status](docs/STATE.md) · [Roadmap](docs/ROADMAP.md)
 
 > **EURYDICE** is a separate **ORPHEUS-derived** project licensed under the **OpenWatch Snapshot License — Version 1.0** (`LicenseRef-OpenWatch-Snapshot-1.0`) to port OpenWatch's `1.74.0.0.104319` implementations to Rust. Upstream [ORPHEUS](https://github.com/leafall903/ORPHEUS) remains independent under the MIT License.
 
-Open-source dedicated server for **Overwatch 1** (`1.74.0.0.104319`), written in Rust. It runs local Battle.net auth, lobby, and 62.5 Hz match servers (Practice Range, Junkenstein's Revenge, and Custom Games), reading the required game data directly from a local 1.74 client install. Supports Workshop scripts (`.ow`), Lua 5.4 mods, and a local web 3D inspector.
+Source-available dedicated server for **Overwatch 1** (`1.74.0.0.104319`), written in Rust. It runs local Battle.net auth, lobby, and 62.5 Hz match servers (Practice Range, Junkenstein's Revenge, and Custom Games), reading the required game data directly from a local 1.74 client install. Supports Workshop scripts (`.ow`), Lua 5.4 mods, and a local web 3D inspector.
 
 ## Quick Start
 
 Requires Windows and a local Overwatch `1.74.0.0.104319` client (`_retail_\Overwatch.exe`).
 
-Download the latest archive from [Releases](https://github.com/leafall903/ORPHEUS/releases), extract it, and run:
+Check [EURYDICE releases](https://github.com/leafall903/EURYDICE/releases) for an archive or [build from source](#building-from-source). For a release build, extract the archive and run the following command from its directory.
 
 ```powershell
 .\eurydice.exe play --game "D:\Overwatch" --windowed

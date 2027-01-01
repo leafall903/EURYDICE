@@ -436,6 +436,10 @@ impl Server {
             };
             let hud_worker = Arc::clone(&game);
             options.workshop_hud = Some(Box::new(move || hud_worker.workshop_hud()));
+            let view_worker = Arc::clone(&game);
+            options.workshop_view = Some(Box::new(move |viewer| {
+                view_worker.workshop_hud_for(Some(viewer))
+            }));
             if config.gm_events {
                 let publication = Arc::clone(&published_events);
                 options.event_publication = Some(Box::new(move |event| match event {
@@ -501,6 +505,7 @@ impl Server {
             assets,
             maps,
             workshop_names,
+            custom_settings: config.data.join("custom-settings"),
             first_scene: Mutex::new(Some(scene)),
             accounts,
             local,
@@ -746,6 +751,7 @@ struct Lobby {
     assets: SceneAssets,
     maps: MapCatalog,
     workshop_names: Arc<orpheus_workshop::ScriptNames>,
+    custom_settings: PathBuf,
     first_scene: Mutex<Option<PreparedScene>>,
     accounts: Arc<Accounts>,
     local: Arc<Account>,
@@ -889,10 +895,19 @@ impl<'a> LoginLease<'a> {
         if let Some(seat) = self.seat.as_ref().filter(|_| now >= self.next_seat_check) {
             self.next_seat_check = now + Duration::from_millis(100);
             if !self.lobby.game.seat_exists(&seat.handoff)? {
+                let notices = self
+                    .lobby
+                    .social
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take_disconnect_messages(&self.replaced, &seat.handoff);
                 let old_channel = self.channel();
                 self.set_seat(None);
                 transport.send_message(schemas, &leave_chat_channel(old_channel))?;
                 transport.send_message(schemas, &join_chat_channel(general_channel()))?;
+                for message in notices {
+                    transport.send_message(schemas, &message)?;
+                }
             }
         }
         let channel = Value::Struct(self.channel());
@@ -957,17 +972,28 @@ impl LoginLease<'_> {
                     }
                 }
                 RoomEvent::Enter(seat, messages) => {
-                    if self.seat.is_some() {
+                    if let Some(old) = &self.seat {
                         transport.send_message(schemas, &leave_chat_channel(self.channel()))?;
+                        let queued = self
+                            .lobby
+                            .social
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .forget_seat(&self.replaced, &old.handoff);
+                        if queued {
+                            self.lobby.game.release_seat(&old.handoff)?;
+                        }
                     }
                     self.set_seat(Some(seat));
                     for message in messages.iter() {
-                        if !transport.send_message(schemas, message)?
-                            && message.0 == crate::match_handoff::HANDOFF
-                        {
-                            return Err(invalid(
-                                "the client did not announce the game handoff protocol",
-                            ));
+                        let sent = transport.send_message(schemas, message)?;
+                        if message.0 == crate::match_handoff::HANDOFF {
+                            if !sent {
+                                return Err(invalid(
+                                    "the client did not announce the game handoff protocol",
+                                ));
+                            }
+                            transport.mark_custom_handoff();
                         }
                     }
                 }
@@ -979,6 +1005,7 @@ impl LoginLease<'_> {
 
 impl Drop for LoginLease<'_> {
     fn drop(&mut self) {
+        self.close_queue_session();
         self.lobby
             .custom_rooms
             .lock()
@@ -1244,11 +1271,13 @@ impl Lobby {
             social::poll_social_tick(
                 self,
                 login.identity.account_lo,
+                &lease.replaced,
                 &lease.social_incoming,
                 transport,
                 now,
                 wall_time,
             )?;
+            lease.poll_queue_transfer(transport)?;
             Ok(lease.current())
         })? {
             dump_lobby_message(&request);
@@ -1311,6 +1340,15 @@ impl Lobby {
     }
 
     fn seat_is_active(&self, lease: &LoginLease<'_>) -> io::Result<bool> {
+        if self
+            .social
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .owned_connection(&lease.replaced)
+            .is_some()
+        {
+            return Ok(true);
+        }
         let Some(old) = &lease.seat else {
             return Ok(false);
         };

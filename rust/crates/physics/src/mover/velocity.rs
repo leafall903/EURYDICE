@@ -45,6 +45,22 @@ impl VelocityChange {
         }
     }
 
+    /// Resolve resistance once, after same-frame impulses have merged and the
+    /// receiving body's modifier timeline has advanced to the pose being moved.
+    pub fn apply_with_knockback_scale(
+        self,
+        velocity: &mut [f64; 3],
+        jump_speed: f64,
+        scale: f64,
+    ) -> bool {
+        let change = match self {
+            Self::Impulse(_) if scale == 0.0 => return false,
+            Self::Impulse(delta) => Self::Impulse(delta.map(|axis| axis * scale)),
+            other => other,
+        };
+        change.apply_with_jump(velocity, jump_speed)
+    }
+
     /// Apply this edit with the active mover's `jump_speed` and report a positive launch that should leave the ground.
     pub fn apply_with_jump(self, velocity: &mut [f64; 3], jump_speed: f64) -> bool {
         match self {

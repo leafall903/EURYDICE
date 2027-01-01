@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "case_id": "room-start-rollback.synthetic-policy.v1",
+  "target_build": 104319,
+  "source": {
+    "revision": "39384d28ad7861f66cbf5214daa3f296f4cdbf2d",
+    "paths": ["rust/src/game_service/router.rs", "rust/src/game_service/room_thread.rs"],
+    "basis": "Synthetic resident startup failure after a complete reservation, partial reservation collision across the connection ID wrap and lost admission reply after spawn."
+  },
+  "evidence": "synthetic-recovery-policy",
+  "client_acceptance": "pending",
+  "input": {
+    "survivor_connection": 19,
+    "start_connection": 268435455,
+    "roster_size": 2,
+    "collision": 1,
+    "spawn_error": "resident factory refused startup"
+  },
+  "expected": {
+    "remaining_rooms": 1,
+    "abandoned_seats": 0,
+    "remaining_routes": 1,
+    "retry_connections": [268435455, 1],
+    "published_rooms": 2,
+    "published_routes": 3
+  }
+}

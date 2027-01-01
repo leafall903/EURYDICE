@@ -217,7 +217,6 @@ fn piledriver_raycast_and_discrete_modify_health_finish_loop() {
     );
 }
 
-
 #[test]
 fn modify_health_on_target_enter_hits_each_new_target_once_until_it_leaves() {
     let graphs = graph_store(

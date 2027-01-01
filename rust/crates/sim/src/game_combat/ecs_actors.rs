@@ -135,6 +135,7 @@ impl RoomSimulation {
     pub(super) fn remove_pet_entity(&mut self, wire: u32) -> Option<deployables::RoomPet> {
         let entity = self.actors_index_mut().pet_entities.shift_remove(&wire)?;
         self.actors_index_mut().entity_registry.remove(wire);
+        self.retire_body_status_scripts(entity);
         let pet = self
             .world
             .get_entity_mut(entity)
@@ -190,6 +191,7 @@ impl RoomSimulation {
             .deployable_entities
             .shift_remove(&wire)?;
         self.actors_index_mut().entity_registry.remove(wire);
+        self.retire_body_status_scripts(entity);
         let dep = self
             .world
             .get_entity_mut(entity)
@@ -909,6 +911,11 @@ impl RoomSimulation {
         };
         for (wire, pet) in self.iter_pets() {
             if pet.vitals.as_ref().is_none_or(|v| v.death().is_none()) {
+                if let Some(facts) = &mut entity_facts {
+                    if let Some(sample) = self.pet_script_facts(wire, pet, queries) {
+                        facts.insert(wire, sample);
+                    }
+                }
                 script_targets.insert(
                     wire,
                     RoomScriptTarget {
@@ -1031,12 +1038,22 @@ impl RoomSimulation {
 
     /// Freeze room queries at the first use of this room frame.
     pub fn prepare_spatial_frame(&mut self, frame: u32) -> Result<(), CombatError> {
-        if self
+        self.sample_spatial_frame(frame, false)
+    }
+
+    /// Also rebuild the actor query snapshot after the roster changed in an
+    /// already sampled frame. Placed message delivery still runs once per tick.
+    pub(super) fn sample_spatial_frame(
+        &mut self,
+        frame: u32,
+        roster_changed: bool,
+    ) -> Result<(), CombatError> {
+        let already_sampled = self
             .spatial()
             .spatial_frame
             .as_ref()
-            .is_some_and(|(previous, _)| *previous == frame)
-        {
+            .is_some_and(|(previous, _)| *previous == frame);
+        if already_sampled && !roster_changed {
             return Ok(());
         }
         let Some(spatial) = self.capture_spatial_frame(frame)? else {
@@ -1070,7 +1087,9 @@ impl RoomSimulation {
                 }
             }
         }
-        self.advance_placed_messages(frame, &spatial)?;
+        if !already_sampled {
+            self.advance_placed_messages(frame, &spatial)?;
+        }
         self.spatial_mut().spatial_frame = Some((frame, spatial));
         Ok(())
     }
@@ -1121,11 +1140,12 @@ impl RoomSimulation {
         Ok(Some(state))
     }
 
+    pub(crate) fn try_bodies(&self) -> impl ExactSizeIterator<Item = Result<&Bot, CombatError>> {
+        self.states().map(|state| state.map(|state| &state.bot))
+    }
+
     pub fn bodies(&self) -> Result<impl ExactSizeIterator<Item = &Bot>, CombatError> {
-        let bodies = self
-            .states()
-            .map(|state| state.map(|state| &state.bot))
-            .collect::<Result<Vec<_>, _>>()?;
+        let bodies = self.try_bodies().collect::<Result<Vec<_>, _>>()?;
         Ok(bodies.into_iter())
     }
 

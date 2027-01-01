@@ -25,6 +25,12 @@ impl WorkshopVm {
                 *entity = Some(new);
             }
         };
+        if let Some(latest) = self.latest.remove(&Some(old)) {
+            self.latest.insert(Some(new), latest);
+        }
+        for created in self.created_entities.values_mut() {
+            swap(&mut created.owner);
+        }
         if let Some(vars) = self.player_vars.remove(&old) {
             self.player_vars.insert(new, vars);
         }

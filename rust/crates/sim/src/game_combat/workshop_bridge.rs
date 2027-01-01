@@ -262,6 +262,16 @@ impl RoomSimulation {
             .unwrap_or_default()
     }
 
+    /// Only entries visible to this current human participant, in its own view.
+    pub fn workshop_hud_for(&self, owner: u32) -> orpheus_workshop::WorkshopOverlay {
+        self.services()
+            .workshop_state
+            .vm
+            .as_ref()
+            .map(|vm| vm.overlay_for(owner))
+            .unwrap_or_default()
+    }
+
     fn push_workshop_message(&mut self, audience: Vec<u32>, text: String) {
         let state = &mut self.services_mut().workshop_state;
         state.message_count += 1;
@@ -284,7 +294,7 @@ impl RoomSimulation {
             .collect()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn workshop_vm(&self) -> Option<&WorkshopVm> {
         self.services().workshop_state.vm.as_ref()
     }
@@ -1204,5 +1214,7 @@ fn runtime_ability_running_for_mask(runtime: &dyn OwnerBodyRuntime, button_mask:
     })
 }
 
+#[cfg(test)]
+mod presentation_tests;
 #[cfg(test)]
 mod tests;

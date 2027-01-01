@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "case_id": "queue-celebration-types",
+  "target_build": 104319,
+  "source": "00224f66 rust/crates/lobby/src/lobby_celebrations.rs::active_celebration_types and Celebrations::login_messages_for_events",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "pending",
+  "scope": "A map type and a login event can share their low bits.",
+  "input": {
+    "names": [
+      " 0X0D800000000100FF ",
+      "winter",
+      "0x0D80000000002168",
+      "0x0D800000000100FF",
+      "0x0D80000000000000",
+      "0x0430000000000009",
+      "winter"
+    ]
+  },
+  "expected": {
+    "map_types": ["0x0D800000000100FF", "0x0D80000000002168"],
+    "login_ids": [255, 9]
+  }
+}

@@ -119,40 +119,58 @@ fn preset(name: &str) -> Option<Event> {
     })
 }
 
-fn active_events(names: &[String]) -> io::Result<Vec<Event>> {
-    let mut events = Vec::new();
+#[derive(Default)]
+struct ActiveCelebrations {
+    events: Vec<Event>,
+    map_types: Vec<u64>,
+}
+
+impl ActiveCelebrations {
+    fn select_type(&mut self, guid: u64) {
+        if guid != CELEBRATION_TYPE_BASE && !self.map_types.contains(&guid) {
+            self.map_types.push(guid);
+        }
+    }
+}
+
+fn resolve_celebrations(names: &[String]) -> io::Result<ActiveCelebrations> {
+    let mut active = ActiveCelebrations::default();
     for name in names {
         let name = name.trim().to_ascii_lowercase();
         let event = if name.starts_with("0x") {
             let raw = parse_guid(&name).ok_or_else(|| invalid("invalid raw celebration ID"))?;
+            // A map variant type has no login record, greeting or rewards.
+            if raw >> 52 == CELEBRATION_TYPE_BASE >> 52 {
+                active.select_type(raw);
+                continue;
+            }
             Some(Event::new(raw as u16))
         } else {
             preset(&name)
         };
-        if let Some(event) = event.filter(|event| !events.contains(event)) {
-            events.push(event);
+        if let Some(event) = event.filter(|event| !active.events.contains(event)) {
+            active.select_type(CELEBRATION_TYPE_BASE | u64::from(event.kind));
+            active.events.push(event);
         }
     }
-    Ok(events)
+    Ok(active)
+}
+
+fn active_events(names: &[String]) -> io::Result<Vec<Event>> {
+    Ok(resolve_celebrations(names)?.events)
 }
 
 /// Return active seasonal celebration type GUIDs (`0x0D8...`) corresponding to
 /// the profile's enabled event names (used to resolve holiday map variants in
 /// `game_queues_174.json`).
 pub fn active_celebration_types(names: &[String]) -> Vec<u64> {
-    let Ok(events) = active_events(names) else {
-        return Vec::new();
-    };
-    let mut kinds = Vec::new();
-    for event in events {
-        if event.kind != 0 {
-            let guid = CELEBRATION_TYPE_BASE | u64::from(event.kind);
-            if !kinds.contains(&guid) {
-                kinds.push(guid);
-            }
+    match resolve_celebrations(names) {
+        Ok(active) => active.map_types,
+        Err(error) => {
+            orpheus_core::log_warn!("lobby", "cannot resolve seasonal map types: {error}");
+            Vec::new()
         }
     }
-    kinds
 }
 
 struct Challenge {
@@ -588,6 +606,56 @@ mod tests {
 
     fn names(values: &[&str]) -> Vec<String> {
         values.iter().map(|&value| value.into()).collect()
+    }
+
+    #[test]
+    fn map_types_preserve_profile_order_without_creating_login_events() {
+        #[derive(Deserialize)]
+        struct Contract {
+            input: Input,
+            expected: Expected,
+        }
+        #[derive(Deserialize)]
+        struct Input {
+            names: Vec<String>,
+        }
+        #[derive(Deserialize)]
+        struct Expected {
+            map_types: Vec<String>,
+            login_ids: Vec<u16>,
+        }
+        let case: Contract = serde_json::from_str(include_str!(
+            "../../../../fixtures/behavior/queue-celebration-types-v1.json"
+        ))
+        .unwrap();
+        let types = active_celebration_types(&case.input.names);
+        assert_eq!(
+            types
+                .iter()
+                .map(|guid| format!("0x{guid:016X}"))
+                .collect::<Vec<_>>(),
+            case.expected.map_types
+        );
+        let login = active_events(&case.input.names).unwrap();
+        assert_eq!(
+            login
+                .iter()
+                .map(|event| event.celebration)
+                .collect::<Vec<_>>(),
+            case.expected.login_ids
+        );
+        let type_only = &case.input.names[..1];
+        assert!(active_events(type_only).unwrap().is_empty());
+        let catalog = fixture();
+        let profile = Profile::default();
+        let items = ItemDb::default();
+        let login_for = |events: &[String]| {
+            catalog
+                .login_messages_for_events(&profile, events, &items, 1_700_000_000)
+                .unwrap()
+        };
+        assert_eq!(login_for(type_only), login_for(&[]));
+        assert!(active_events(&names(&["winter", "0x?"])).is_err());
     }
 
     fn fixture() -> Celebrations {

@@ -12,6 +12,10 @@ pub mod weapons;
 
 use serde_json::Value as Json;
 
+/// Reserved 16-bit schema entry in a GraphWithOverrides map. The entry's
+/// value carries the asset GUID. Other entries carry instance variables.
+pub(crate) const INLINE_ASSET_SLOT: u16 = 0x4065;
+
 /// Return the `$` STU type tag of a JSON object, if present.
 #[inline]
 pub fn stu_type(value: &Json) -> Option<&str> {

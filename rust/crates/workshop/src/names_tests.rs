@@ -269,6 +269,36 @@ fn the_scripts_own_variables_keep_their_names() {
 }
 
 #[test]
+fn modify_operations_can_share_a_name_with_a_declared_variable() {
+    let names = names(&[
+        ("Edit", "Modify Global Variable", Call),
+        ("EditItem", "Modify Player Variable At Index", Call),
+        ("Power", "Raise To Power", Plain),
+        ("Power", "Raise To Power", Call),
+        ("Rest", "Modulo", Plain),
+        ("Rest", "Modulo", Call),
+        ("Keep", "Set Global Variable", Call),
+    ]);
+    let script = r#"0: Power
+1: Rest
+Edit(Power, Power, Rest(5, 2));
+EditItem(Players In Slot(0, Team 1), Rest, Array(0,1)[0], /* ,) */ Rest, Global.Power);
+Edit(Power, Unknown, Power(2, 3));
+Keep(Rest, "Power, )");
+Keep(Power, Global.Rest);"#;
+    assert_eq!(
+        names.to_english(script),
+        r#"0: Power
+1: Rest
+Modify Global Variable(Power, Raise To Power, Modulo(5, 2));
+Modify Player Variable At Index(Players In Slot(0, Team 1), Rest, Array(0,1)[0], /* ,) */ Modulo, Global.Power);
+Modify Global Variable(Power, Unknown, Raise To Power(2, 3));
+Set Global Variable(Rest, "Power, )");
+Set Global Variable(Power, Global.Rest);"#
+    );
+}
+
+#[test]
 fn curly_quotes_match_either_way() {
     let names = names(&[
         ("如条件为”真“则循环", "Loop If Condition Is True", Plain),

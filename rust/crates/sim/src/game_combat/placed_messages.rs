@@ -1,5 +1,5 @@
-//! Passive map receivers of ordinary mode broadcasts. AREA trackers have a
-//! separate lifecycle and must not be started as message-only scripts.
+//! Static map receivers. Passive AREA listeners and authored ENTITY roots
+//! share one room clock while retaining their separate entry policies.
 use super::{CombatError, Entity, RoomSimulation, RoomSpatialFrame, World};
 use crate::{
     game_content::{AreaScriptPlacement, GameMap},
@@ -16,6 +16,8 @@ use crate::{
 };
 use bevy_ecs::resource::Resource;
 use std::{collections::BTreeSet, io, sync::Arc};
+
+pub(crate) mod direct;
 
 pub(crate) struct Binding {
     wire: u32,
@@ -120,14 +122,23 @@ struct Receivers {
     listeners: Vec<Receiver>,
     pending: Vec<(u32, RoomMessage)>,
     first_tick: Option<u32>,
+    direct: Option<direct::Registry>,
+    direct_faults: direct::Faults,
 }
 
-pub(crate) fn broadcast(world: &mut World, site: Site, id: u64, parameters: &Variables) -> bool {
+pub(crate) fn broadcast(
+    world: &mut World,
+    actor: Entity,
+    site: Site,
+    id: u64,
+    parameters: &Variables,
+) -> bool {
+    let directed = direct::broadcast(world, actor, site, id, parameters);
     let Some(mut receivers) = world.get_resource_mut::<Receivers>() else {
-        return false;
+        return directed;
     };
     if !receivers.listeners.iter().any(|r| r.topics.contains(&id)) {
-        return false;
+        return directed;
     }
     receivers.pending.push((
         site.entity,
@@ -153,7 +164,7 @@ impl RoomSimulation {
             self.world
                 .insert_resource(ScriptEnvResource::new(Arc::clone(&graphs), mode));
         }
-        let mut receivers = Receivers::default();
+        let mut listeners = Vec::new();
         for binding in bindings {
             let subject = self
                 .world
@@ -172,13 +183,14 @@ impl RoomSimulation {
                 MAX_INIT_WORK,
             )
             .map_err(io::Error::other)?;
-            receivers.listeners.push(Receiver {
+            listeners.push(Receiver {
                 subject,
                 topics: binding.topics,
                 vm,
             });
         }
-        self.world.insert_resource(receivers);
+        self.world.init_resource::<Receivers>();
+        self.world.resource_mut::<Receivers>().listeners = listeners;
         Ok(())
     }
 
@@ -190,9 +202,17 @@ impl RoomSimulation {
         let Some(mut receivers) = self.world.remove_resource::<Receivers>() else {
             return Ok(());
         };
-        let result = receivers.step(&mut self.world, tick, spatial);
+        let frame = tick.saturating_sub(*receivers.first_tick.get_or_insert(tick)) + 1;
+        let result = receivers.step(&mut self.world, frame, spatial);
+        let direct = receivers.direct.clone();
         self.world.insert_resource(receivers);
-        result.map_err(CombatError::PlacementScript)
+        result.map_err(CombatError::PlacementScript)?;
+        if let Some(registry) = direct {
+            registry
+                .step(&mut self.world, frame, spatial)
+                .map_err(CombatError::PlacementScript)?;
+        }
+        Ok(())
     }
 }
 
@@ -200,10 +220,12 @@ impl Receivers {
     fn step(
         &mut self,
         world: &mut World,
-        tick: u32,
+        frame: u32,
         spatial: &Arc<RoomSpatialFrame>,
     ) -> Result<(), crate::script_init::InitFault> {
-        let frame = tick.saturating_sub(*self.first_tick.get_or_insert(tick)) + 1;
+        if let Some(fault) = self.direct_faults.take_inbound(frame) {
+            return Err(fault);
+        }
         let pending = std::mem::take(&mut self.pending);
         for receiver in &mut self.listeners {
             world
@@ -393,6 +415,11 @@ mod tests {
                 );
                 room.prepare_spatial_frame(tick).unwrap();
                 assert_eq!(room.world.resource::<Receivers>().pending.len(), 1);
+                // A same-tick body replacement can force a fresh actor query.
+                // The placed inbox belongs to the next tick, as on a cache hit.
+                room.sample_spatial_frame(tick, true).unwrap();
+                assert_eq!(room.world.resource::<Receivers>().pending.len(), 1);
+                assert_eq!(histories(room), before);
                 tick += 1;
                 room.prepare_spatial_frame(tick).unwrap();
                 let mounted = room.world.resource::<Receivers>();

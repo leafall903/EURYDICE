@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "case_id": "recipient-velocity-v1",
+  "target_build": 104319,
+  "evidence": "rust-synthetic",
+  "input": {
+    "root": 61071,
+    "child": 61072,
+    "initial_velocity": [3.0, -11.0, -4.0],
+    "clear_all": [
+      {"$": "STU_9AF0FA80", "m_A9561CA0": 0, "m_9B7A63EA": {"$": "STUConfigVarInt", "m_value": 0}}
+    ],
+    "clear_split": [
+      {"$": "STU_9AF0FA80", "m_A9561CA0": 2, "m_9B7A63EA": {"$": "STUConfigVarInt", "m_value": 0}},
+      {"$": "STU_9AF0FA80", "m_A9561CA0": 1, "m_9B7A63EA": {"$": "STUConfigVarInt", "m_value": 0}}
+    ],
+    "signed_vertical_clamp": [
+      {"$": "STU_20E18047", "m_A9561CA0": 2, "m_8AD739CE": {"$": "STUConfigVarInt", "m_value": -100}, "m_8213EB22": {"$": "STUConfigVarInt", "m_value": -4}}
+    ],
+    "invalid_rows": [
+      {"$": "STU_20E18047", "m_A9561CA0": 1, "m_8AD739CE": {"$": "STUConfigVarInt", "m_value": -1}, "m_8213EB22": {"$": "STUConfigVarInt", "m_value": 5}},
+      {"$": "STU_20E18047", "m_A9561CA0": 3, "m_8AD739CE": {"$": "STUConfigVarInt", "m_value": -1}, "m_8213EB22": {"$": "STUConfigVarInt", "m_value": 5}},
+      {"$": "STU_20E18047", "m_A9561CA0": 2, "m_8AD739CE": {"$": "STUConfigVarInt", "m_value": -1}, "m_8213EB22": {"$": "STUConfigVarInt", "m_value": -2}},
+      {"$": "STU_20E18047", "m_A9561CA0": 2, "m_8AD739CE": {"$": "STUConfigVarVec3", "m_value": {"X": 1.0, "Y": 0.0, "Z": 2.0}}, "m_8213EB22": {"$": "STUConfigVarInt", "m_value": 5}},
+      {"$": "STU_9AF0FA80", "m_A9561CA0": 1, "m_9B7A63EA": {"$": "STUConfigVarVec3", "m_value": {"X": 1.0, "Y": 0.0, "Z": 2.0}}},
+      {"$": "STU_20E18047", "m_A9561CA0": 0, "m_8AD739CE": {"$": "STUConfigVarInt", "m_value": -1}, "m_8213EB22": {"$": "STUConfigVarInt", "m_value": 5}},
+      {"$": "STUFixtureUnsupportedVelocity"}
+    ],
+    "reset_and_add": [
+      {"$": "STU_9AF0FA80", "m_A9561CA0": 2, "m_9B7A63EA": {"$": "STUConfigVarInt", "m_value": 1}},
+      {"$": "STU_4635C5E2", "m_CFEC5F76": 1, "m_9B7A63EA": {"$": "STUConfigVarVec3", "m_value": {"X": 2.0, "Y": 6.0, "Z": 1.0}}}
+    ]
+  },
+  "expected": {
+    "scheduled_offset": 1,
+    "vertical_samples": [[-120.0, -100.0], [-11.0, -11.0], [8.0, -4.0]],
+    "cleared_velocity": [0.0, 0.0, 0.0],
+    "batch_rejection": "UnsupportedAction",
+    "before_gravity": [5.0, 7.0, -3.0],
+    "dead_rejection": "velocity impulse service"
+  },
+  "client_acceptance": "pending"
+}

@@ -325,6 +325,14 @@ impl<'a> BitReader<'a> {
         Ok(())
     }
 
+    /// Split off a record without exposing the next field or byte padding.
+    pub(crate) fn take_record(&mut self, width: usize) -> Result<Self, BitError> {
+        let mut record = *self;
+        self.advance(width)?;
+        record.limit = self.position;
+        Ok(record)
+    }
+
     pub fn raw_bits(&mut self, width: usize) -> Result<Vec<u8>, BitError> {
         ensure_remaining(width, self.left())?;
         let data = self.copy_bits(width);
@@ -483,6 +491,26 @@ mod tests {
         assert_eq!(reader.raw_bits(131).unwrap(), expected);
         assert_eq!(reader.bits(2).unwrap(), 2);
         assert_eq!(reader.left(), 0);
+    }
+
+    #[test]
+    fn nested_record_never_exposes_parent_tail_or_advances_on_overrun() {
+        let mut root = BitReader::with_range(&[0xff; 4], 3, 26).unwrap();
+        let mut record = root.take_record(17).unwrap();
+        assert_eq!(root.position(), 20);
+        assert_eq!(root.rest(), [0x3f]);
+        assert!(record.take_record(18).is_err());
+        assert_eq!(record.position(), 3);
+        let mut field = record.take_record(9).unwrap();
+        assert_eq!(field.rest(), [0xff, 1]);
+        assert_eq!(field.position(), 3);
+        assert!(field.bits(10).is_err());
+        assert_eq!(field.bits(9).unwrap(), 511);
+        assert!(field.bit().is_err());
+        assert_eq!(record.bits(8).unwrap(), 255);
+        assert!(record.bit().is_err());
+        assert_eq!(root.bits(6).unwrap(), 63);
+        assert!(root.bit().is_err());
     }
 
     #[test]

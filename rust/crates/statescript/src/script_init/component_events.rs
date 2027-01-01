@@ -8,7 +8,7 @@ use crate::script_wire::{Value, Variables};
 
 impl Component {
     /// Queue an authored elimination event (`0x0240...0093`) to complete
-    /// gameplay listeners whose required message parameters are satisfied.
+    /// gameplay and presentation listeners using the confirmed death sample.
     pub fn queue_authored_elimination_event(
         &mut self,
         target: Arc<HealthTargetFacts>,
@@ -19,6 +19,10 @@ impl Component {
         }
         if target.target == self.machine.snapshot.entity
             || !script_expr::valid_entity(target.target)
+            || target
+                .room_status
+                .as_ref()
+                .is_none_or(|status| status.alive)
             || !presentation_target_available(&target)
         {
             return Ok(0);

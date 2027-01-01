@@ -28,6 +28,8 @@ pub struct LobbyTransport {
     reader: FrameReader,
     tx: Jam,
     pending: VecDeque<Vec<u8>>,
+    before_handoff: usize,
+    event_before_handoff: bool,
     groups: Vec<u32>,
     wire_of: HashMap<u32, u8>,
     last_keepalive: Instant,
@@ -48,6 +50,8 @@ impl LobbyTransport {
             reader: FrameReader::new(channel.rx),
             tx: channel.tx,
             pending: VecDeque::new(),
+            before_handoff: 0,
+            event_before_handoff: false,
             groups: Vec::new(),
             wire_of: HashMap::new(),
             last_keepalive: Instant::now(),
@@ -65,6 +69,17 @@ impl LobbyTransport {
 
     pub fn wire_for(&self, crc: u32) -> Option<u8> {
         self.wire_of.get(&crc).copied()
+    }
+
+    /// The poll callback can deliver a new custom seat before receiving
+    /// queued input. Only frames already read by this transport have a
+    /// known ordering relative to that handoff.
+    pub fn mark_custom_handoff(&mut self) {
+        self.before_handoff = self.pending.len() + usize::from(self.reader.has_partial_frame());
+    }
+
+    pub fn event_predates_custom_handoff(&self) -> bool {
+        self.event_before_handoff
     }
 
     pub fn send(&mut self, payload: &[u8]) -> io::Result<()> {
@@ -107,7 +122,11 @@ impl LobbyTransport {
         let mut data = [0; 65_536];
         while poll(self)? {
             while let Some(frame) = self.pending.pop_front() {
+                // Every frame counts, including controls and discarded groups.
+                let old = self.before_handoff != 0;
+                self.before_handoff = self.before_handoff.saturating_sub(1);
                 if let Some(event) = self.handle_frame(frame)? {
+                    self.event_before_handoff = old;
                     return Ok(Some(event));
                 }
             }
@@ -180,6 +199,82 @@ mod tests {
     use super::*;
     use std::net::{Ipv4Addr, TcpListener};
     use std::thread;
+
+    #[test]
+    fn custom_handoff_marks_buffered_frames_and_only_the_partial_frame_already_started() {
+        let case: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../fixtures/behavior/custom-start-seat-v1.json"
+        ))
+        .unwrap();
+        let input = &case["buffered_start"];
+        let action: u8 = serde_json::from_value(input["action"].clone()).unwrap();
+        let message = [1, 18, action];
+        let mut cipher = Jam::new(&[1; 32]);
+        let mut wire = Vec::new();
+        // A control and an unknown wire must consume their positions too.
+        for payload in [
+            message.as_slice(),
+            &jam_framing::CONNECTED,
+            &[2, 18, action],
+        ] {
+            jam_framing::send_frame(&mut wire, &mut cipher, payload).unwrap();
+        }
+        let start = wire.len();
+        jam_framing::send_frame(&mut wire, &mut cipher, &message).unwrap();
+        let end = wire.len();
+        jam_framing::send_frame(&mut wire, &mut cipher, &message).unwrap();
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        for split in start..=end {
+            let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (stream, _) = listener.accept().unwrap();
+            drop(client);
+            let mut transport = LobbyTransport::new(
+                stream,
+                Channel {
+                    rx: Jam::new(&[1; 32]),
+                    tx: Jam::new(&[2; 32]),
+                    seq: 42,
+                },
+            )
+            .unwrap();
+            transport
+                .groups
+                .push(crate::lobby_custom_room::GAME_REQUEST);
+            // Seed the two reads directly to avoid relying on TCP segmentation.
+            transport
+                .pending
+                .extend(transport.reader.feed(&wire[..split]));
+            let expected = Some(Event::Message {
+                crc: crate::lobby_custom_room::GAME_REQUEST,
+                offset: 18,
+                body: vec![action],
+            });
+            assert_eq!(
+                transport
+                    .receive_until(|t| {
+                        t.mark_custom_handoff();
+                        Ok(true)
+                    })
+                    .unwrap(),
+                expected
+            );
+            let mut flags = vec![transport.event_predates_custom_handoff()];
+            transport
+                .pending
+                .extend(transport.reader.feed(&wire[split..]));
+            for _ in 0..2 {
+                assert_eq!(transport.receive().unwrap(), expected);
+                flags.push(transport.event_predates_custom_handoff());
+            }
+            let label = if split == start {
+                "started_after_handoff"
+            } else {
+                "started_before_handoff"
+            };
+            assert_eq!(serde_json::json!(flags), input[label], "split {split}");
+        }
+    }
 
     #[test]
     fn negotiates_groups_before_dispatching_and_handles_reannouncement() {

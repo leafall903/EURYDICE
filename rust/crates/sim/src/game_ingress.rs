@@ -3,7 +3,7 @@
 use std::{collections::HashMap, error::Error, fmt, time::Duration};
 
 use crate::bits::BitReader;
-use crate::commands::{Command, InputError, read_commands};
+use crate::commands::{Command, FRAME_HALF, InputError, frame_distance, read_commands};
 use crate::game_messages::{ChannelError, Message, read_channel};
 use crate::game_parameters::{CLIENT_GAME_MESSAGE, CLIENT_WHEEL_ACTION};
 use crate::jam_codec::{Fields, Schemas, Value};
@@ -90,7 +90,14 @@ impl GameIngress {
             .and_then(|commands| commands.last())
             .map(|command| command.frame);
         let wheel_frame = command_frame.or(self.last_command_frame);
-        self.last_command_frame = self.last_command_frame.max(command_frame);
+        // A wheel message keeps its own packet's frame. Only advance the
+        // fallback for later commandless packets in uint32 serial order.
+        if command_frame.is_some_and(|frame| {
+            self.last_command_frame
+                .is_none_or(|last| frame_distance(frame, last) < FRAME_HALF)
+        }) {
+            self.last_command_frame = command_frame;
+        }
         for reliable in channel.reliable {
             if u64::from(reliable.sequence) < self.expected_reliable {
                 continue;
@@ -99,7 +106,13 @@ impl GameIngress {
                 self.parked
                     .entry(reliable.sequence)
                     .or_insert((reliable.message, wheel_frame));
-            } else {
+            } else if self
+                .parked
+                .get(&reliable.sequence)
+                .is_none_or(|(message, _)| message.id != CLIENT_WHEEL_ACTION)
+            {
+                // A conflicting retry must not erase a parked wheel selection,
+                // including one received before the first complete command.
                 self.parked
                     .insert(reliable.sequence, (reliable.message, None));
             }
@@ -294,6 +307,22 @@ mod tests {
         assert_eq!(delivered, [21602, 21600, 21616, 21604, 21602]);
     }
 
+    fn append_command(packet: &mut BitWriter, supplied: Option<u64>, declared: u64) {
+        packet.bit(supplied.is_some());
+        if let Some(frame) = supplied {
+            // One command, with no throttle changes or click fields.
+            packet.bits(declared, 32).unwrap();
+            packet.bits(0, 24).unwrap();
+            packet.bits(1, 8).unwrap();
+            packet.bits(frame, 32).unwrap();
+            packet.bit(false);
+            packet.bits(0, 32).unwrap();
+            packet.bits(0, 24).unwrap();
+            packet.bits(0, 8).unwrap();
+            packet.bits(0, 16).unwrap();
+        }
+    }
+
     #[test]
     fn wheel_retries_keep_the_command_frame_from_first_receipt() {
         use serde_json::Value as Json;
@@ -303,21 +332,6 @@ mod tests {
         ))
         .unwrap();
         let schemas = schemas();
-        let append_command = |packet: &mut BitWriter, supplied: Option<u64>| {
-            packet.bit(supplied.is_some());
-            if let Some(frame) = supplied {
-                // One command, with no throttle changes or click fields.
-                packet.bits(145, 32).unwrap();
-                packet.bits(0, 24).unwrap();
-                packet.bits(1, 8).unwrap();
-                packet.bits(frame, 32).unwrap();
-                packet.bit(false);
-                packet.bits(0, 32).unwrap();
-                packet.bits(0, 24).unwrap();
-                packet.bits(0, 8).unwrap();
-                packet.bits(0, 16).unwrap();
-            }
-        };
         for (case, expected) in fixture["input"]["cases"]
             .as_array()
             .unwrap()
@@ -327,7 +341,7 @@ mod tests {
             let mut ingress = GameIngress::new();
             let reliable = [];
             let mut initial = channel(&schemas, &reliable, &[]);
-            append_command(&mut initial, case["last_frame"].as_u64());
+            append_command(&mut initial, case["last_frame"].as_u64(), 145);
             ingress
                 .receive(&schemas, initial.as_bytes(), |_, _| unreachable!())
                 .unwrap();
@@ -341,7 +355,7 @@ mod tests {
                     21600
                 };
                 let mut frame = channel(&schemas, &[(ordinal, message)], &[]);
-                append_command(&mut frame, packet[2].as_u64());
+                append_command(&mut frame, packet[2].as_u64(), 145);
                 ingress
                     .receive(&schemas, frame.as_bytes(), |message, selected| {
                         if message.id == CLIENT_WHEEL_ACTION {
@@ -352,6 +366,111 @@ mod tests {
             }
             assert_eq!(seen, [expected.as_u64()], "{}", case["name"]);
         }
+    }
+
+    #[test]
+    fn wheel_frame_survives_wrap_short_records_and_reliable_reordering() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../fixtures/behavior/command-record-limits-v1.json"
+        ))
+        .unwrap();
+        let input = &fixture["input"];
+        let bits = input["records"][0]["bits"].as_u64().unwrap();
+        let schemas = schemas();
+        let mut ingress = GameIngress::new();
+        let mut seen = Vec::new();
+        let mut receive = |messages: &[(u32, u32)], frame, declared| {
+            let mut packet = channel(&schemas, messages, &[]);
+            append_command(&mut packet, frame, declared);
+            ingress.receive(&schemas, packet.as_bytes(), |message, selected| {
+                if message.id == CLIENT_WHEEL_ACTION {
+                    seen.push(selected.expect("wheel frame"));
+                }
+            })
+        };
+        for frame in input["history"].as_array().unwrap() {
+            let commands = receive(&[], frame.as_u64(), bits).unwrap();
+            assert_eq!(u64::from(commands[0].frame), frame.as_u64().unwrap());
+        }
+        // The channel is valid. The command cannot borrow the missing bit
+        // from the datagram tail or displace the previously received frame.
+        let parked = [(1, CLIENT_WHEEL_ACTION)];
+        assert!(matches!(
+            receive(&parked, input["short_message_frame"].as_u64(), bits - 1),
+            Err(IngressError::Commands(InputError::Truncated))
+        ));
+        receive(&parked, input["retry_frame"].as_u64(), bits).unwrap();
+        receive(&[(0, 21600), (2, CLIENT_WHEEL_ACTION)], None, bits).unwrap();
+        receive(
+            &[(3, CLIENT_WHEEL_ACTION)],
+            input["late_frame"].as_u64(),
+            bits,
+        )
+        .unwrap();
+        receive(&[(4, CLIENT_WHEEL_ACTION)], None, bits).unwrap();
+        let expected: [u32; 4] =
+            serde_json::from_value(fixture["expected"]["wheel_frames"].clone()).unwrap();
+        assert_eq!(seen, expected);
+    }
+
+    #[test]
+    fn wheel_first_receipt_survives_a_short_delta_and_conflicting_replay_across_zero() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../fixtures/behavior/command-record-limits-v1.json"
+        ))
+        .unwrap();
+        let input = &fixture["input"];
+        let fields: Vec<(u64, usize)> =
+            serde_json::from_value(input["changed_delta_value_width"].clone()).unwrap();
+        let width = input["changed_delta_bits"].as_u64().unwrap();
+        let absolute = input["records"][0]["bits"].as_u64().unwrap();
+        let schemas = schemas();
+        let wheel = CLIENT_WHEEL_ACTION;
+        let delta = |declared| {
+            let mut packet = channel(&schemas, &[(1, wheel)], &[wheel]);
+            packet.bit(true);
+            packet.bits(declared, 32).unwrap();
+            for &(value, bits) in &fields {
+                packet.bits(value, bits).unwrap();
+            }
+            packet
+        };
+        let mut ingress = GameIngress::new();
+        let mut seen = Vec::new();
+        let mut receive = |packet: &BitWriter| {
+            ingress.receive(&schemas, packet.as_bytes(), |message, frame| {
+                seen.push((message.id, frame));
+            })
+        };
+        let short = delta(width - 1);
+        assert!(matches!(
+            receive(&short),
+            Err(IngressError::Commands(InputError::Truncated))
+        ));
+        let mut conflict = channel(&schemas, &[(1, 21603)], &[]);
+        append_command(&mut conflict, Some(u64::from(u32::MAX)), absolute);
+        assert_eq!(receive(&conflict).unwrap()[0].frame, u32::MAX);
+        let commands = receive(&delta(width)).unwrap();
+        assert_eq!(commands.len(), 2);
+        assert_eq!(commands[1].frame, 0);
+
+        // The missing ordinal releases the original wheel with no frame.
+        // The unreliable selection gets this packet's ambiguous half-turn,
+        // but the next commandless selection still sees frame zero.
+        let mut gap = channel(&schemas, &[(0, 21600)], &[wheel]);
+        append_command(&mut gap, Some(u64::from(FRAME_HALF)), absolute);
+        assert_eq!(receive(&gap).unwrap()[0].frame, FRAME_HALF);
+        assert!(matches!(
+            receive(&short),
+            Err(IngressError::Commands(InputError::Truncated))
+        ));
+        let mut absent = channel(&schemas, &[], &[wheel]);
+        append_command(&mut absent, None, absolute);
+        assert!(receive(&absent).unwrap().is_empty());
+        assert_eq!(
+            serde_json::json!(seen),
+            fixture["expected"]["mixed_wheel_dispatch"]
+        );
     }
 
     #[test]

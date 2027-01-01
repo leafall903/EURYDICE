@@ -1,8 +1,14 @@
 {
+  "schema_version": 1,
+  "case_id": "pending-pet-script-v1",
+  "target_build": 104319,
+  "source": "Pending entity identity and attachment in the room script request queue.",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "Check that startup actions follow the created entity.",
   "owner": 1,
   "other": 2,
   "pending_pet": 99,
   "unrelated_target": 98,
-  "definition": 1,
+  "definition": 288230376151711745,
   "graph": 1
 }

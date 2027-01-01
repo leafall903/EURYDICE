@@ -244,6 +244,91 @@ rule("spawn")
     }
 
     #[test]
+    fn workshop_direction_changes_the_bot_before_the_next_snapshot() {
+        #[derive(serde::Deserialize)]
+        struct Readback {
+            tick: u32,
+            yaw_units: i32,
+            pitch_units: i32,
+            expected: std::collections::BTreeMap<String, f64>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Fixture {
+            schema: u8,
+            script: Vec<String>,
+            expected: std::collections::BTreeMap<String, f64>,
+            yaw_units: f64,
+            pitch_units: i32,
+            follow_up: Vec<Readback>,
+        }
+        let case: Fixture = serde_json::from_str(include_str!(
+            "../../../../../fixtures/behavior/workshop-aim-math-v1.json"
+        ))
+        .expect("aim contract");
+        assert_eq!(case.schema, 1);
+        let program = parse_workshop(&case.script.join("\n")).expect("parse aim rule");
+        assert_eq!(program.unknown_summary_line(), None);
+        let heroes = crate::game_heroes::HeroCatalog::from_json(
+            r#"{"0x0000000000001001": {"name": "Dummy Alpha", "class": "Damage", "body": "0x0000000000002001"}}"#,
+        )
+        .expect("dummy catalog");
+        let mut room = RoomSimulation::new(Vec::new()).expect("room");
+        room.set_workshop_heroes(Arc::new(heroes));
+        room.attach_workshop_program(program);
+        room.step_workshop_tick(1);
+        let bot = room.services().workshop_state.dummy_bots[&(1, 0)];
+        let ecs = room.actors_index().by_wire[&bot];
+        assert_eq!(room.world.get::<BotState>(ecs).expect("spawn").bot.yaw, 0.0);
+        room.step_workshop_tick(2);
+        let state = room.world.get::<BotState>(ecs).expect("same bot");
+        assert!((state.bot.yaw - case.yaw_units).abs() < 1e-6);
+        assert_eq!(state.bot.movement(2).pitch, case.pitch_units);
+        let vm = room.workshop_vm().expect("attached VM");
+        assert_eq!(vm.global_var("Before"), Some(&WorkshopValue::Number(0.0)));
+        assert_eq!(vm.global_var("After"), None);
+        room.step_workshop_tick(3);
+        let vm = room.workshop_vm().expect("resumed VM");
+        assert_eq!(vm.global_var("P"), Some(&WorkshopValue::Entity(bot)));
+        // The numeric reader isolates non-finite results from later calls.
+        // A missing operand is a separate, null result.
+        let outside = vm.global_var("Outside").expect("domain sample");
+        assert!(matches!(outside, WorkshopValue::Number(n) if n.is_nan()));
+        assert_eq!(outside.as_f64(), 0.0);
+        assert_eq!(vm.global_var("ShortCall"), Some(&WorkshopValue::Null));
+        for (name, expected) in case.expected {
+            let Some(WorkshopValue::Number(actual)) = vm.global_var(&name) else {
+                panic!("missing numeric result for {name}");
+            };
+            assert!(
+                (actual - expected).abs() < 1e-6,
+                "{name} = {actual}, expected {expected}"
+            );
+        }
+        for sample in case.follow_up {
+            let tick = sample.tick;
+            let movement = room
+                .world
+                .get::<BotState>(ecs)
+                .unwrap()
+                .bot
+                .movement(tick - 1);
+            assert_eq!(movement.yaw, sample.yaw_units, "before tick {tick}");
+            assert_eq!(movement.pitch, sample.pitch_units, "before tick {tick}");
+            for name in sample.expected.keys() {
+                assert_eq!(room.workshop_vm().unwrap().global_var(name), None, "{name}");
+            }
+            room.step_workshop_tick(tick);
+            for (name, expected) in sample.expected {
+                assert_eq!(
+                    room.workshop_vm().unwrap().global_var(&name),
+                    Some(&WorkshopValue::Number(expected)),
+                    "{name} at tick {tick}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_wall_hides_what_is_behind_it_and_a_bot_turns_at_once() {
         let heroes = crate::game_heroes::HeroCatalog::from_json(
             r#"{"0x0000000000001001": {"name": "Dummy Alpha", "class": "Damage", "body": "0x0000000000002001"}}"#,

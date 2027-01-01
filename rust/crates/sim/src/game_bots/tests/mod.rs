@@ -30,3 +30,4 @@ pub(super) fn walker(target: [f64; 3]) -> Bot {
 
 mod combat_impulses;
 mod patrol_and_routes;
+mod return_budget;

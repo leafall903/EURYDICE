@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "case_id": "opening-possession",
+  "target_build": 104319,
+  "source": "WorldDelivery admission, selection and room retirement. Synthetic hero choices, late loading and repeated samples.",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "pending",
+  "input": {
+    "catalog": {
+      "0x02E000000000006E": {"name": "First", "class": "Damage", "body": "0x0400000000000001"},
+      "0x02E0000000000042": {"name": "Second", "class": "Damage", "body": "0x0400000000000001"}
+    },
+    "choices": ["0x02E000000000006E", "0x02E0000000000042"],
+    "samples_ms": [0, 16, 16, 32, 1600]
+  },
+  "expected": {
+    "loaded": [[false, false], [true, false], [true, true], [true, false], [true, false]],
+    "selection_replays": 0
+  }
+}

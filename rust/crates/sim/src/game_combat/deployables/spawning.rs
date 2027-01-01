@@ -1,5 +1,10 @@
 use super::*;
 
+pub(in crate::game_combat) struct LandingController {
+    wire: u32,
+    spawned_tick: u32,
+}
+
 impl RoomSimulation {
     pub(in crate::game_combat) fn initial_deployable_creates(
         &self,
@@ -215,12 +220,7 @@ impl RoomSimulation {
             definition,
             authored_body_vitals,
         );
-        let ecs_entity = self.world.spawn_empty().id();
-        if let Some(pet_owner) = effective_pet_owner {
-            self.world.entity_mut(ecs_entity).insert(
-                crate::room_script_world::components::AuthoredPetOwner(pet_owner),
-            );
-        }
+        let ecs_entity = self.spawn_actor_subject(effective_pet_owner);
         let component = if let Some((graphs, mode)) = graphs_and_mode {
             let spatial_frame = self
                 .spatial()
@@ -242,6 +242,10 @@ impl RoomSimulation {
                 false,
                 vitals.as_ref(),
             )
+            .unwrap_or_else(|error| {
+                self.record_diagnostic(format!("pet {pet_id} startup: {error}"));
+                None
+            })
         } else {
             None
         };
@@ -583,7 +587,27 @@ impl RoomSimulation {
         yaw: i32,
         tick: u32,
     ) {
-        self.spawn_impact_deployable_with_normal(owner, team, spawn, position, yaw, None, tick);
+        self.spawn_impact_deployable_with_normal(
+            owner, team, spawn, position, yaw, None, tick, None,
+        );
+    }
+
+    pub(in crate::game_combat) fn landing_controller(
+        &self,
+        wire: u32,
+        token: crate::game_projectiles::ProjectileToken,
+    ) -> Option<LandingController> {
+        let dep = self.deployable(wire)?;
+        (dep.native_projectile_token == Some(token)
+            && !dep.retirement_requested
+            && !dep.projectile_controller_stopped
+            && dep.pull.is_none()
+            && dep.fuse.is_none()
+            && dep.vitals.as_ref().is_none_or(|v| v.death().is_none()))
+        .then_some(LandingController {
+            wire,
+            spawned_tick: dep.spawned_tick,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -596,19 +620,19 @@ impl RoomSimulation {
         yaw: i32,
         normal: Option<Vec3>,
         tick: u32,
+        controller: Option<LandingController>,
     ) {
-        // Bound active deployables per owner by retiring the oldest if needed.
-        let owner_ids: Vec<u32> = self
-            .iter_deployables()
-            .filter(|(_, d)| d.owner == owner)
-            .map(|(id, _)| id)
-            .collect();
-        if owner_ids.len() >= MAX_DEPLOYABLES_PER_OWNER {
-            if let Some(&oldest) = owner_ids.first() {
-                if self.remove_deployable_entity(oldest).is_some() {
-                    self.events_mut().retired_enemies.push(oldest);
-                }
-            }
+        if !valid_entity_create(spawn.definition, position)
+            || controller.as_ref().is_some_and(|source| {
+                normal.is_none()
+                    || self.deployable(source.wire).is_some()
+                    || !self
+                        .actors_index()
+                        .retired_entity_ids
+                        .contains(&source.wire)
+            })
+        {
+            return;
         }
         let entity = next_deployable_wire_id();
         let graphs_and_mode = self.deployable_graphs();
@@ -622,10 +646,15 @@ impl RoomSimulation {
                 .get(&owner)
                 .and_then(|&e| self.world.get::<super::PlayerBodyState>(e))
                 .map_or(0, |p| p.hero);
+            // Creation-time random operands use the original component's
+            // stream. Arming and expiration still start on terrain contact.
+            let (origin, frame) = controller
+                .as_ref()
+                .map_or((entity, tick), |source| (source.wire, source.spawned_tick));
             proximity::Proximity::from_definition(
                 body?,
                 proximity::Inputs {
-                    entity,
+                    entity: origin,
                     creator: owner,
                     frame: self
                         .spatial()
@@ -635,10 +664,15 @@ impl RoomSimulation {
                     rules: graphs,
                     mode: *mode,
                     hero,
-                    tick,
+                    tick: frame,
                 },
             )
         });
+        // A retired controller already ran its creation script. If the
+        // landing profile cannot be resolved, never start that VM again.
+        if controller.is_some() && proximity.is_none() {
+            return;
+        }
         let (mut vitals, authored_body_vitals) = resolve_entity_vitals(
             graphs_and_mode.as_ref().map(|(g, _)| g.as_ref()),
             spawn.definition,
@@ -684,7 +718,7 @@ impl RoomSimulation {
                     let (sy, sp) = crate::game_combat::mine_room::surface_angles(n);
                     (sy, Some(sp))
                 });
-        let ecs_entity = self.world.spawn_empty().id();
+        let ecs_entity = self.spawn_actor_subject(pet_owner);
         let component = if proximity.is_some() {
             // The room owns the authored tracking and radial damage.
             None
@@ -694,7 +728,7 @@ impl RoomSimulation {
                 .spatial_frame
                 .as_ref()
                 .map(|(_, f)| Arc::clone(f));
-            self.start_entity_vm_ecs(
+            match self.start_entity_vm_ecs(
                 ecs_entity,
                 Arc::clone(graphs),
                 *mode,
@@ -708,7 +742,14 @@ impl RoomSimulation {
                 spawn.on_spawn_graph,
                 false,
                 vitals.as_ref(),
-            )
+            ) {
+                Ok(component) => component,
+                Err(error) => {
+                    self.world.despawn(ecs_entity);
+                    self.record_diagnostic(format!("impact actor {entity} startup: {error}"));
+                    return;
+                }
+            }
         } else {
             None
         };
@@ -755,24 +796,30 @@ impl RoomSimulation {
         let armed_effects = graphs_and_mode.as_ref().and_then(|(graphs, _)| {
             crate::script_snapshot_wire::ArmingEffects::from_definition(graphs, body?)
         });
-        // Recasting an impact barrier (e.g. Orisa Protective Barrier) replaces the
-        // owner's previous barrier of the same definition so OP_DESTROY fires cleanly.
-        if receiver.is_some() && vitals.as_ref().is_some_and(|v| v.maximum() >= 250.0) {
-            let stale: Vec<u32> = self
-                .iter_deployables()
-                .filter(|(_, d)| d.owner == owner && d.definition == spawn.definition)
-                .map(|(w, _)| w)
-                .collect();
-            for old_wire in stale {
-                if self.remove_deployable_entity(old_wire).is_some() {
-                    self.events_mut().retired_enemies.push(old_wire);
-                }
+        // Only a successful create can displace an existing actor. A recast
+        // already frees a slot, so it must not also evict an unrelated actor.
+        let replaces_barrier =
+            receiver.is_some() && vitals.as_ref().is_some_and(|v| v.maximum() >= 250.0);
+        let mut stale = Vec::new();
+        let mut oldest = None;
+        let mut count = 0;
+        for (wire, dep) in self.iter_deployables().filter(|(_, d)| d.owner == owner) {
+            oldest.get_or_insert(wire);
+            count += 1;
+            if replaces_barrier
+                && dep.definition == spawn.definition
+                && dep.native_projectile_token.is_none()
+            {
+                stale.push(wire);
             }
         }
-        let fuse = self.deployable_graphs().and_then(|(graphs, _)| {
-            let body = graphs.persistent_projectile(spawn.definition)?;
-            fuse::script(&graphs, body).map(fuse::Fuse::new)
-        });
+        if stale.is_empty() && count >= MAX_DEPLOYABLES_PER_OWNER {
+            stale.extend(oldest);
+        }
+        for wire in stale {
+            self.retire_deployable(wire);
+        }
+        let fuse = self.projectile_fuse(spawn.definition);
         let max_ticks = if let Some(p) = &proximity {
             p.lifetime
         } else if component.is_some() {
@@ -835,21 +882,26 @@ impl RoomSimulation {
             .spatial_frame
             .as_ref()
             .map(|(_, f)| Arc::clone(f));
-        let component = self.start_entity_vm_ecs(
-            ecs_entity,
-            Arc::clone(&graphs),
-            mode,
-            entity,
-            owner,
-            team,
-            definition,
-            position,
-            tick,
-            spatial_frame,
-            None,
-            false,
-            None,
-        );
+        let component = self
+            .start_entity_vm_ecs(
+                ecs_entity,
+                Arc::clone(&graphs),
+                mode,
+                entity,
+                owner,
+                team,
+                definition,
+                position,
+                tick,
+                spatial_frame,
+                None,
+                false,
+                None,
+            )
+            .unwrap_or_else(|error| {
+                self.record_diagnostic(format!("attached actor {entity} startup: {error}"));
+                None
+            });
         let create_flags = resolve_entity_create_components(Some(&graphs), definition);
         let mut create = Create::new(definition, Vec::new());
         if skin_guid != 0 && create_flags.has_skin_override {
@@ -898,181 +950,6 @@ impl RoomSimulation {
         );
         self.events_mut().created.push(update);
         Some(entity)
-    }
-
-    /// Check whether a player's shot intersects one of their own active throwable
-    /// explosive deployables (e.g. Ashe Dynamite) and detonate it immediately with
-    /// splash + burn DoT.
-    #[allow(clippy::too_many_arguments)]
-    pub(in crate::game_combat) fn detonate_owner_deployable_ray(
-        &mut self,
-        shooter: u32,
-        shooter_team: u8,
-        ffa: bool,
-        origin: Vec3,
-        direction: Vec3,
-        max_dist: f64,
-        tick: u32,
-        now: Duration,
-    ) -> Option<f64> {
-        if max_dist <= 0.0 {
-            return None;
-        }
-        let mut hit: Option<(u32, f64, Vec3, bool)> = None;
-        let graphs_opt = self.deployable_graphs().map(|(g, _)| g);
-        let mut flight_query = self.world.query::<(
-            Entity,
-            &crate::game_combat::AdmittedFlight,
-            Option<&crate::game_combat::FlightOwnerComponent>,
-        )>();
-        let mut owner_fuse_flights: Vec<(Entity, Option<u32>, Vec3, Vec3)> = Vec::new();
-        for (f_ent, active, f_owner) in flight_query.iter(&self.world) {
-            if f_owner.is_none_or(|o| o.owner.entity != shooter) {
-                continue;
-            }
-            let has_fuse = active.flight.definition().is_some_and(|def| {
-                graphs_opt.as_deref().is_some_and(|g| {
-                    g.persistent_projectile(def)
-                        .and_then(|b| fuse::script(g, b))
-                        .is_some()
-                })
-            });
-            if has_fuse {
-                let (tail, head) = active.flight.recent_lag_comp_segment();
-                owner_fuse_flights.push((f_ent, active.flight.script_entity, tail, head));
-            }
-        }
-        for (f_ent, script_wire, tail, head) in owner_fuse_flights {
-            if let Some(dist) = crate::static_ray::capsule_entry_distance(
-                origin, direction, max_dist, tail, head, 0.55,
-            ) {
-                if hit.is_none_or(|(_, prev, _, _)| dist < prev) {
-                    // Always detonate at the current authoritative position `head`, never `tail`.
-                    hit = Some((script_wire.unwrap_or(0), dist, head, true));
-                    self.world.despawn(f_ent);
-                    break;
-                }
-            }
-        }
-        for (wire, dep) in self.iter_deployables() {
-            // Only owner-shootable unarmored/low-HP throwables (not turrets/lamps with >= 100 HP,
-            // and never Wrecking Ball's own Proximity Mines).
-            if dep.owner != shooter
-                || dep.proximity.is_some()
-                || dep.vitals.as_ref().is_some_and(|v| v.maximum() >= 100.0)
-            {
-                continue;
-            }
-            let center = [dep.position[0], dep.position[1] + 0.25, dep.position[2]];
-            if let Some(dist) = crate::static_ray::capsule_entry_distance(
-                origin, direction, max_dist, center, center, 0.45,
-            ) {
-                if hit.is_none_or(|(_, prev, _, _)| dist < prev) {
-                    hit = Some((wire, dist, center, false));
-                }
-            }
-        }
-        let (wire, dist, center, from_air_flight) = hit?;
-        if wire != 0 {
-            if from_air_flight {
-                let has_vm = self.deployable(wire).is_some_and(|d| d.component.is_some());
-                if has_vm {
-                    let mut diag = None;
-                    let mut triggered = false;
-                    if let Some(mut dep) = self.deployable_mut(wire) {
-                        dep.position = center;
-                        if let Some(comp) = dep.component.as_mut() {
-                            if let Err(err) = comp.queue_entity_message(
-                                fuse::DAMAGED,
-                                crate::script_wire::Variables::new(),
-                            ) {
-                                diag = Some(format!("deployable damaged msg {wire:08X}: {err}"));
-                            }
-                            triggered = true;
-                        }
-                    }
-                    if let Some(msg) = diag {
-                        self.record_diagnostic(msg);
-                    }
-                    if triggered {
-                        return Some(dist);
-                    }
-                }
-            }
-            if self.remove_deployable_entity(wire).is_some() {
-                Arc::make_mut(&mut self.actors_index_mut().retired_entity_ids).insert(wire);
-                self.events_mut().retired_enemies.push(wire);
-            }
-        }
-        let radius = 5.0_f64;
-        if let Some(queries) = self.spatial().spatial_queries.as_ref() {
-            queries.break_in_sphere(center, radius);
-        }
-        #[cfg(any(test, feature = "inspector", feature = "test-support"))]
-        self.record_debug_explosion(tick, shooter, center, radius);
-        let targets: Vec<(u32, f64)> = self
-            .spatial()
-            .spatial_frame
-            .as_ref()
-            .map(|(_, frame)| {
-                frame
-                    .candidates()
-                    .iter()
-                    .filter(|c| ffa || c.team != Some(shooter_team) || c.entity == shooter)
-                    .filter_map(|c| {
-                        let dx = c.position[0] - center[0];
-                        let dy = (c.position[1] + 0.9) - center[1];
-                        let dz = c.position[2] - center[2];
-                        let d = dx.hypot(dy).hypot(dz);
-                        (d <= radius).then_some((c.entity, d))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let death = Death {
-            time: now.as_secs_f64(),
-            frame: tick,
-            killer: shooter,
-        };
-        let burn_ticks: u16 = 310; // ~5.0s at 62Hz
-        let burn_per_tick = 100.0 / f64::from(burn_ticks);
-        for (target, d) in targets {
-            let falloff = (1.0 - (d / radius) * 0.6).clamp(0.4, 1.0);
-            let burst = if target == shooter {
-                37.5 * falloff
-            } else {
-                75.0 * falloff
-            };
-            if let Ok(Some(outcome)) = self.apply_health(
-                target,
-                crate::game_combat::HealthEffect::Damage(burst),
-                death,
-                now,
-                None,
-            ) {
-                if outcome.delta < 0.0 {
-                    self.emit_ability_damage_feedback(
-                        shooter,
-                        target,
-                        tick,
-                        -outcome.delta,
-                        outcome.killed,
-                        outcome.elim_fire,
-                        None,
-                    );
-                }
-            }
-            if let Some(mut entry) = self.actor_status_mut(target) {
-                entry.dot_ticks = burn_ticks;
-                entry.dot_per_tick = if target == shooter {
-                    burn_per_tick * 0.5
-                } else {
-                    burn_per_tick
-                };
-                entry.dot_source = shooter;
-            }
-        }
-        Some(dist)
     }
 
     /// Teleporter interact (`F`): when an allied player presses Interact within 2.5m

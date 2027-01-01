@@ -2,6 +2,7 @@ use crate::lobby_practice;
 use crate::server::LobbyCtx;
 use crate::server::launcher::{self, MatchLaunchSpec};
 use crate::server::router::Opcode;
+use orpheus_lobby::lobby_custom_room::RoomAction;
 use orpheus_lobby::lobby_gallery::EquipRequest;
 use orpheus_lobby::lobby_lootbox::{OpenBoxRequest, PurchaseRequest};
 use orpheus_lobby::lobby_mode_rules::{CareerProfileRequest, owl_live_reply, player_names_reply};
@@ -159,6 +160,11 @@ fn handle_owl_live(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(), i
 fn handle_matchmake_cancel(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(), io::Error> {
     super::queue_handlers::handle_cancel_request(ctx, m)
 }
+
+fn stale_manual_start(message: &LobbyMessage, predates_handoff: bool) -> bool {
+    predates_handoff && RoomAction::read(message) == Some(RoomAction::StartMode)
+}
+
 #[recv(
     ReqCustomGameBrowserAll,
     ReqCustomGameBrowser1,
@@ -177,6 +183,16 @@ fn handle_matchmake_cancel(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Resu
 #[recv(ReqCustomGameMovePlayer, ReqCustomGameRoomAction, ReqCustomGameRename)]
 #[recv(ReqCustomGameImportCode)]
 fn handle_custom_game(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(), io::Error> {
+    if stale_manual_start(
+        m,
+        ctx.session.transport_mut().event_predates_custom_handoff(),
+    ) {
+        orpheus_core::log_debug!(
+            "custom_rooms",
+            "ignored start buffered before custom handoff"
+        );
+        return Ok(());
+    }
     if m.1 == orpheus_lobby::lobby_leaving::REQ_LEAVE_MATCH_LOBBY
         && super::social_handlers::handle_non_custom_leave_lobby(ctx, m)?
     {
@@ -241,4 +257,38 @@ fn handle_create_or_practice(
 #[recv(ReqArcade, ReqRoleQueueJoin, ReqRoleQueueJoinPass)]
 fn handle_matchmake_queue(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(), io::Error> {
     super::queue_handlers::handle_queue_request(ctx, m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use orpheus_lobby::lobby_custom_room::{GAME_REQUEST, ROOM_ACTION};
+    use orpheus_wire::jam_codec::{Fields, Value};
+
+    #[test]
+    fn only_a_manual_start_buffered_before_the_new_handoff_is_ignored() {
+        let case: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/behavior/custom-start-seat-v1.json"
+        ))
+        .unwrap();
+        let input = &case["buffered_start"];
+        let action = |code| {
+            (
+                GAME_REQUEST,
+                ROOM_ACTION,
+                Fields::from([(0x78, Value::Unsigned(code))]),
+            )
+        };
+        let mut start = action(input["action"].as_u64().unwrap());
+        assert!(stale_manual_start(&start, true));
+        assert!(!stale_manual_start(&start, false));
+        for other in input["adjacent_actions"].as_array().unwrap() {
+            assert!(!stale_manual_start(&action(other.as_u64().unwrap()), true));
+        }
+        start.1 += 1;
+        assert!(!stale_manual_start(&start, true));
+        start.1 = ROOM_ACTION;
+        start.0 ^= 1;
+        assert!(!stale_manual_start(&start, true));
+    }
 }

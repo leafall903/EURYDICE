@@ -2,6 +2,20 @@ use super::*;
 use crate::game_combat::PlayerSpawnVoice;
 
 impl WorldDelivery {
+    /// Keep the dead body authoritative while respawn or notice admission waits.
+    pub fn advance_player_death_wait(&mut self, simulation: &mut RoomSimulation, now: Duration) {
+        let Some(id) = self.active_body_id().filter(|&id| {
+            simulation
+                .player_body(id)
+                .is_some_and(|body| body.owner == self.owner)
+        }) else {
+            self.clear_death_spectate();
+            return;
+        };
+        simulation.sync_player_death_hud(id, now);
+        self.advance_death_spectate(simulation, now);
+    }
+
     pub fn advance_player_respawn(
         &mut self,
         scene: &mut PreparedScene,
@@ -14,8 +28,7 @@ impl WorldDelivery {
             return Ok(());
         };
         if !scene.simulation().is_player_respawn_due(body.id, now) {
-            scene.simulation_mut().sync_player_death_hud(body.id, now);
-            self.advance_death_spectate(scene.simulation(), now);
+            self.advance_player_death_wait(scene.simulation_mut(), now);
             return Ok(());
         }
         if self.input.work.iter().any(|work| {
@@ -23,14 +36,17 @@ impl WorldDelivery {
             // messages and skin choices get a chance to replace that body.
             !matches!(work, InputWork::Command { pending: None, .. })
         }) {
+            self.advance_player_death_wait(scene.simulation_mut(), now);
             return Ok(());
         }
         let Some(entity) = self.next_body(now) else {
+            self.advance_player_death_wait(scene.simulation_mut(), now);
             return Ok(());
         };
         // A startup attempt is transactional. A rejected body leaves the
         // corpse and its selection in place without repeating startup.
         scene.simulation_mut().clear_player_respawn(body.id);
+        self.clear_death_spectate();
         let hero = scene
             .heroes()
             .get(body.hero)
@@ -74,94 +90,42 @@ impl WorldDelivery {
         let Some(body) = self.body else {
             return Ok(());
         };
-        if self.input.work.iter().any(|work| {
-            matches!(
-                work,
-                InputWork::Command {
-                    pending: Some(_),
-                    ..
-                }
-            )
-        }) {
+        if self.input.has_partial_command() {
             return Ok(());
         }
         let Some(entity) = self.next_body(now) else {
             return Ok(());
         };
-        let mut pending_revert = None;
-        let swap = {
-            let duplicate_revert = scene
-                .simulation_mut()
-                .take_pending_duplicate_revert_entry(self.owner);
-            let is_revert = duplicate_revert.is_some();
-            if let Some(pending) = duplicate_revert {
-                pending_revert = Some(pending);
-            }
-            let duplicate_revert = duplicate_revert.map(|p| p.original_body);
-            let old_body_template = scene
-                .simulation()
-                .player_body(body.id)
-                .map(|s| s.body_template);
-            let is_possessable_entity = old_body_template.is_some_and(|old_body| {
-                scene
-                    .simulation()
-                    .config()
-                    .script_graphs
-                    .as_ref()
-                    .is_some_and(|(g, _)| g.entity_body(old_body).is_some())
-            });
-            let Some(state) = scene.simulation_mut().player_body_mut(body.id) else {
-                return Ok(());
-            };
-            let Some(new_body) = duplicate_revert.or_else(|| {
-                state
-                    .runtime
-                    .as_mut()
-                    .and_then(|runtime| runtime.take_body_swap())
-            }) else {
-                return Ok(());
-            };
-            if new_body == state.body_template {
-                return Ok(());
-            }
-            let pose = state.mover.pose();
-            let old_body = state.body_template;
-            let detached_component = if !is_revert && is_possessable_entity {
-                state.runtime.take().and_then(|rt| rt.into_component())
-            } else {
-                None
-            };
-            (
-                new_body,
-                old_body,
-                pose.position,
-                pose.velocity,
-                pose.yaw,
-                detached_component,
-            )
+        let Some(state) = scene.simulation().player_body_by_owner(self.owner) else {
+            return Ok(());
         };
-        scene
-            .simulation_mut()
-            .retire_boarded_pet(body.id.entity, swap.0);
-        if let Some(component) = swap.5 {
-            scene.simulation_mut().retain_unpossessed_entity_pet(
-                body.id.entity,
-                body.hero,
-                viewer.team,
-                swap.1,
-                swap.2,
-                swap.3,
-                swap.4,
-                component,
-                tick,
-            );
+        if state.id != body.id {
+            return Ok(());
         }
+        let pose = state.mover.pose();
+        let current = state.body_template;
+        let revert = scene
+            .simulation_mut()
+            .take_pending_duplicate_revert_entry(self.owner);
+        // Consume a request once. A failed candidate cannot detach the active
+        // VM, board its pet or apply revert health to the old generation.
+        let requested = revert.map(|pending| pending.original_body).or_else(|| {
+            // Only explicit combat reversions can replace a zero-health body.
+            let state = scene.simulation_mut().player_body_mut(body.id)?;
+            if !state.alive() {
+                return None;
+            }
+            state.runtime.as_mut()?.take_body_swap()
+        });
+        let Some(target) = requested.filter(|&target| target != current) else {
+            return Ok(());
+        };
         let mut hero = scene
             .heroes()
             .get(body.hero)
             .cloned()
             .ok_or_else(|| invalid("active player hero is absent from the scene catalog"))?;
-        hero.body = swap.0;
+        hero.body = target;
         self.switch_at(
             scene,
             viewer,
@@ -169,15 +133,12 @@ impl WorldDelivery {
             quanta,
             entity,
             (&hero, body.skin),
-            Some((swap.2, swap.4)),
-            BodyTransition::Transfer,
-        )?;
-        if let (Some(pending), Some(new_body)) = (pending_revert, self.body) {
-            scene
-                .simulation_mut()
-                .apply_pending_duplicate_revert(new_body.id, pending, tick);
-        }
-        Ok(())
+            Some((pose.position, pose.yaw)),
+            BodyTransition::Transfer {
+                source: body.id,
+                revert,
+            },
+        )
     }
 
     pub fn advance_auto_practice_hero(
@@ -228,6 +189,9 @@ impl WorldDelivery {
         quanta: u32,
         now: Duration,
     ) -> io::Result<()> {
+        if self.input.has_partial_command() {
+            return Ok(());
+        }
         let Some(target_hero) = scene.simulation_mut().take_mod_hero_switch(self.owner) else {
             return Ok(());
         };
@@ -249,13 +213,7 @@ impl WorldDelivery {
             .map(|state| state.mover.pose())
             .filter(|pose| pose.position.into_iter().all(f64::is_finite))
             .map(|pose| (pose.position, pose.yaw));
-        // Clear pending wheel/emote inputs targeting the retiring body before switching heroes.
-        self.input.work.retain(|item| {
-            !matches!(
-                item,
-                InputWork::WheelAction { .. } | InputWork::WheelUse { .. }
-            )
-        });
+        let previous = self.active_body_id();
         let transition = if self.body.is_some_and(|body| body.hero == hero.guid) {
             BodyTransition::SkinRefresh
         } else {
@@ -270,7 +228,17 @@ impl WorldDelivery {
             (&hero, skin),
             current_pose,
             transition,
-        )
+        )?;
+        // A rejected startup keeps the old body and its ordered wheel input.
+        if self.active_body_id() != previous {
+            self.input.work.retain(|item| {
+                !matches!(
+                    item,
+                    InputWork::WheelAction { .. } | InputWork::WheelUse { .. }
+                )
+            });
+        }
+        Ok(())
     }
 
     #[cfg(feature = "lua-mods")]
@@ -282,6 +250,9 @@ impl WorldDelivery {
         quanta: u32,
         now: Duration,
     ) -> io::Result<()> {
+        if self.input.has_partial_command() {
+            return Ok(());
+        }
         let Some(override_opt) = scene.simulation_mut().take_mod_skin_update(self.owner) else {
             return Ok(());
         };
@@ -432,13 +403,16 @@ impl WorldDelivery {
                     Ok((runtime, script))
                 })
         };
-        let candidate = start_candidate(
-            &effective_hero,
-            &mover,
-            movement,
-            transition == BodyTransition::Transfer,
-        );
+        let transfer = matches!(transition, BodyTransition::Transfer { .. });
+        let candidate = start_candidate(&effective_hero, &mover, movement, transfer);
         let (mut runtime, mut script) = match candidate {
+            Ok((None, _)) if transfer => {
+                self.record_diagnostic(format!(
+                    "body transfer rejected for controller {:08X}: no runtime for {:016X}",
+                    self.owner, effective_hero.body
+                ));
+                return Ok(());
+            }
             Ok(candidate) => candidate,
             Err(error) => {
                 self.record_diagnostic(format!(
@@ -451,7 +425,7 @@ impl WorldDelivery {
         // If startup statescript immediately requested possession of an authored alternate
         // hero body (e.g. STU_B6E3C77D + STU_CA861E44), swap directly before creating on wire.
         // A mid-life possession transfer already selected its alternate body.
-        if transition != BodyTransition::Transfer {
+        if !transfer {
             if let Some(swap_body) = runtime
                 .as_mut()
                 .and_then(|rt| rt.take_body_swap())
@@ -516,7 +490,7 @@ impl WorldDelivery {
                     }
                 }
             }
-            BodyTransition::SkinRefresh | BodyTransition::Transfer => PlayerSpawnVoice::None,
+            BodyTransition::SkinRefresh | BodyTransition::Transfer { .. } => PlayerSpawnVoice::None,
         };
         let pose = owner_pose(movement);
         let hero = &effective_hero;
@@ -563,8 +537,19 @@ impl WorldDelivery {
         };
         let mut controller = self.controller.clone();
         let open = self.assembly_confirmed;
-        let frame = self.selection_frame(scene, open, Some(hero.guid))?;
+        let mut frame = self.selection_frame(scene, open, Some(hero.guid))?;
+        // The retiring body cannot keep its interaction on a new controller frame.
+        if let Some((picker, _)) = &mut frame.target_console {
+            *picker = 0;
+        }
         let controller_full = controller.latest_data() == 0;
+        // A scripted startup without command history will drop stale offers
+        // at commit. Its controller must advertise the same initial clock.
+        let command_frame = if script.is_some() {
+            start_frame
+        } else {
+            self.command_ack(tick)
+        };
         let close = if (controller_full || frame.skins != self.controller_skins)
             && !self.controller_phase_ready(scene)
         {
@@ -573,7 +558,7 @@ impl WorldDelivery {
             Self::controller_chunk(
                 &mut controller,
                 scene,
-                self.command_ack(tick),
+                command_frame,
                 frame,
                 self.controller_skins,
             )?
@@ -591,24 +576,23 @@ impl WorldDelivery {
             Some(observer_create),
         )
         .with_body_template(hero.body);
-        if transition == BodyTransition::Transfer {
-            scene.simulation_mut().swap_player_body(state)?;
-        } else {
-            if let Some(control) = self.temporary_control.take() {
-                if control.active {
-                    scene
-                        .simulation_mut()
-                        .stop_temporary_control(control.source, control.lease.target);
-                }
-            }
-            if transition == BodyTransition::Create {
-                scene
-                    .simulation_mut()
-                    .clear_owner_duplicate_reverts(self.owner);
-            }
+        if let BodyTransition::Transfer { source, revert } = transition {
             scene
                 .simulation_mut()
-                .spawn_player_body_with_voice(state, spawn_voice)?;
+                .transfer_player_body(state, source, revert, tick)?;
+        } else {
+            let release = self
+                .temporary_control
+                .as_ref()
+                .filter(|control| control.active)
+                .map(|control| (control.source, control.lease.target));
+            scene.simulation_mut().replace_player_body(
+                state,
+                spawn_voice,
+                release,
+                matches!(transition, BodyTransition::Create),
+            )?;
+            self.temporary_control = None;
         }
         if let Err(err) = scene.simulation_mut().step_room_membership(tick) {
             self.record_diagnostic(format!("room membership on spawn: {err}"));
@@ -619,8 +603,12 @@ impl WorldDelivery {
         self.created.remove(&entity);
         self.control_body_round = scene.control_round().map(|round| round.round_index);
         let old = self.body.replace(body);
+        self.practice_target_picker_open = false;
         self.cancel_body_script(None);
         self.body_script = script;
+        if let Some(script) = &self.body_script {
+            self.input.anchor_first_commands(script.frame);
+        }
         self.bound = None;
         self.death_started_at = None;
         self.death_view_target = None;
@@ -892,13 +880,19 @@ impl WorldDelivery {
     }
 
     pub(in crate::game_replication) fn near_practice_console(&self, scene: &PreparedScene) -> bool {
-        let Some(body) = self.body else {
-            return false;
-        };
-        let Some(pos) = scene.simulation().player_position(body.id.entity) else {
-            return false;
-        };
-        self.near_practice_console_at(pos)
+        self.body
+            .is_some_and(|body| self.can_use_console(scene.simulation(), body.id))
+    }
+
+    pub(in crate::game_replication) fn can_use_console(
+        &self,
+        simulation: &RoomSimulation,
+        id: BodyId,
+    ) -> bool {
+        self.practice_console_pos.is_some()
+            && simulation
+                .live_owner_position(self.owner, id)
+                .is_some_and(|pos| self.near_practice_console_at(pos))
     }
 
     pub(in crate::game_replication) fn sync_allow_select(

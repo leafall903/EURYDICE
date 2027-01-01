@@ -244,7 +244,9 @@ impl RoomSpatialFrame {
             let Some((_, target)) = self.actor_sample(entity) else {
                 continue;
             };
-            let flags = target.filter_flags? | 0x40;
+            let Some(flags) = self.actor_filter_flags(entity) else {
+                continue;
+            };
             if (any != 0 && flags & any == 0) || flags & all != all || flags & exclude != 0 {
                 continue;
             }
@@ -298,10 +300,12 @@ impl RoomSpatialFrame {
     ) -> Option<bool> {
         for &height in &profile.samples {
             let point = along(pose.feet, [0.0, 1.0, 0.0], pose.height * height);
-            if !self
-                .ground
-                .segment_clear(origin, point, profile.static_mask)?
-            {
+            if !self.ground.segment_clear_with_breakables(
+                origin,
+                point,
+                profile.static_mask,
+                self.sight_breakables.as_deref(),
+            )? {
                 continue;
             }
             let ray = delta(point, origin);
@@ -315,7 +319,12 @@ impl RoomSpatialFrame {
                 if actor.entity == source || actor.entity == candidate {
                     continue;
                 }
-                let flags = self.actor_sample(actor.entity)?.1.filter_flags?;
+                let Some(flags) = self
+                    .actor_sample(actor.entity)
+                    .and_then(|(_, target)| target.filter_flags)
+                else {
+                    continue;
+                };
                 if flags & profile.block_actor_flags == 0 {
                     continue;
                 }

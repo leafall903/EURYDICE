@@ -121,7 +121,10 @@ pub(super) fn normal_common_enemy_death_updates_authored_team_score() {
             if let Some(entity) = common {
                 if tick > *first_seen.get_or_insert(tick) + 20 {
                     let now = Duration::from_millis(u64::from(tick - FIRST_TICK) * 16);
-                    RoomSimulation::damage_bot(
+                    let identity = Arc::clone(&state(room, entity).unwrap().bot.spawn);
+                    let controller = room.encounter_possessor(entity).unwrap();
+                    assert!(!identity.name.trim().is_empty());
+                    let damage = RoomSimulation::damage_bot(
                         room.state_mut(entity).unwrap().unwrap(),
                         10000.0,
                         Death {
@@ -130,6 +133,18 @@ pub(super) fn normal_common_enemy_death_updates_authored_team_score() {
                             killer: defender.entity,
                         },
                         now,
+                    )
+                    .unwrap();
+                    assert!(damage.killed);
+                    assert!(!room.encounter_body_alive(entity));
+                    assert_eq!(room.encounter_possessor(entity), None);
+                    assert_eq!(room.encounter_enemy_hero(entity), Some(identity.hero));
+                    let corpse = state(room, entity).unwrap();
+                    assert!(corpse.bot.dead);
+                    assert_eq!(corpse.bot.spawn.name, identity.name);
+                    assert_eq!(
+                        corpse.enemy.as_ref().unwrap().binding.controller,
+                        controller
                     );
                     killed_at = Some(tick);
                 }

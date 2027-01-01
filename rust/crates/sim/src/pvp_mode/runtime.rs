@@ -1,4 +1,9 @@
 use super::*;
+use crate::game_combat::RoomSimulation;
+
+#[cfg(test)]
+#[path = "runtime/credit_tests.rs"]
+mod credit;
 
 /// Unified data-driven PvP objective runtime selectable purely by mode GUID
 /// (`MODE_ASSAULT`, `MODE_ESCORT`, `MODE_HYBRID`, `MODE_CONTROL`).
@@ -605,7 +610,7 @@ impl PvpObjectiveRuntime {
         }
     }
 
-    pub(crate) fn advance_with_cart_sample<C, E>(
+    pub(crate) fn advance_with_cart_sample<C: std::borrow::Borrow<RoomSimulation>, E>(
         &mut self,
         now: f64,
         actors: &[ActorSample],
@@ -624,6 +629,16 @@ impl PvpObjectiveRuntime {
             }
             Self::Hybrid(round) => {
                 round.advance_with_cart_sample(now, actors, context, sample_cart, resolve_arrival)
+            }
+            Self::Deathmatch(round) => {
+                round.settle_deaths(context.borrow());
+                round.advance(now, actors);
+                Ok(())
+            }
+            Self::Ctf(round) => {
+                let room: &RoomSimulation = context.borrow();
+                round.advance_with_carriers(now, actors, |wire| room.actor_entity_for_wire(wire));
+                Ok(())
             }
             _ => {
                 self.advance(now, actors);

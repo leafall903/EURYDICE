@@ -756,6 +756,42 @@ pub(super) struct InputQueue {
 }
 
 impl InputQueue {
+    /// Only the front command can have consumed part of its pose sequence.
+    /// That recovery state belongs to the mover that began the command.
+    pub(super) fn has_partial_command(&self) -> bool {
+        matches!(
+            self.work.front(),
+            Some(InputWork::Command {
+                pending: Some(_),
+                ..
+            })
+        )
+    }
+
+    /// A pick and its command burst can be queued before the new VM exists.
+    /// Within a lease the admitted frames are strictly increasing (no wrap).
+    /// Recheck that prefix only after startup succeeds. Once a command has
+    /// completed, its clock continues through replacements, even behind room time.
+    pub(super) fn anchor_first_commands(&mut self, frame: u32) {
+        if self.processed.is_some() || self.first_admitted.is_none_or(|first| first > frame) {
+            return;
+        }
+        let mut first = None;
+        self.work.retain(|work| {
+            if let InputWork::Command { command, pending } = work {
+                if pending.is_none() && command.frame <= frame {
+                    return false;
+                }
+                first.get_or_insert(command.frame);
+            }
+            true
+        });
+        self.first_admitted = first;
+        if first.is_none() {
+            self.admitted = None;
+        }
+    }
+
     pub(super) fn push(&mut self, work: InputWork) -> bool {
         if self.closing {
             return false;

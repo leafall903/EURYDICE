@@ -462,6 +462,7 @@ impl State {
                 Ok(Some((
                     game_debug::Room {
                         id: format!("{:016X}{:016X}", id[0], id[1]),
+                        timing: None,
                         map: format!("{:016X}", room.map.map_guid),
                         name: room.map.name.clone(),
                         actors,

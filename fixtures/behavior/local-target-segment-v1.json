@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "case_id": "local-target-segment-v1",
+  "target_build": 104319,
+  "source": "Synthetic TrackTargets with explicit reference, two body-local offsets and an on-enter ModifyHealth consumer",
+  "evidence": "synthetic-native",
+  "client_acceptance": "Check both swing directions with targets near each end, in the middle and outside the arc.",
+  "input": {
+    "origin": [8.0, 0.0, 9.0],
+    "positions": [[12.0, 0.0, 9.0], [12.0, 0.0, 12.0], [12.0, 0.0, 6.0], [8.0, 0.0, 13.0], [5.0, 0.0, 13.0], [12.0, 0.0, 3.0]],
+    "state": {
+      "m_2BBEEAB8": 1,
+      "m_0297060F": 1,
+      "m_08285CD6": 1,
+      "m_DD792FF0": 0,
+      "m_32AFE9AA": 0,
+      "m_8DCA77B6": {"$": "STU_B5A0CAF0"},
+      "m_05BE62DD": {"$": "STUConfigVarVec3", "m_value": {"X": -3.0, "Y": 1.0, "Z": 4.0}},
+      "m_B3A77CD0": {"$": "STUConfigVarVec3", "m_value": {"X": 3.0, "Y": 1.0, "Z": 4.0}},
+      "m_radius": {"$": "STUConfigVarFloat", "m_value": 0.5},
+      "m_filter": {"$": "STUConfigVarFilter", "m_84065FD1": 1073741823},
+      "m_8A2905A0": {"$": "STUConfigVarDynamic", "m_identifier": 701, "m_60DB8F99": false}
+    },
+    "health": {
+      "m_2BBEEAB8": 1,
+      "m_DD792FF0": 3, "m_7B2B3F5C": 0, "m_8B707686": 0,
+      "m_FA3ECC43": {"$": "STUConfigVarDynamic", "m_identifier": 701, "m_60DB8F99": false},
+      "m_modifyHealth": {
+        "m_93CDFD2F": 1,
+        "m_amount": {"$": "STUConfigVarFloat", "m_value": 17.0},
+        "m_instigator": {"$": "STU_B5A0CAF0"}
+      }
+    }
+  },
+  "expected": {
+    "turned": [83.0, 83.0, 83.0, 100.0, 100.0, 100.0],
+    "forward": [100.0, 100.0, 100.0, 83.0, 83.0, 100.0],
+    "point": [100.0, 100.0, 100.0, 100.0, 83.0, 100.0]
+  }
+}

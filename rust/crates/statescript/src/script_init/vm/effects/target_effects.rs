@@ -1,6 +1,105 @@
 use super::*;
 
+// Inline resources become ordinary maps in the evaluator. Check the schema
+// keys before that conversion removes their asset type.
+fn valid_subscript_resource(config: &Json) -> bool {
+    match field(config, "$").as_str() {
+        Some("STUConfigVarDynamic") => {
+            script_expr::dynamic(config)
+                .is_ok_and(|variable| variable.is_some_and(|v| v.scope == Scope::Instance))
+                && script_expr::native_fields(
+                    config,
+                    &["m_identifier", fields::MODIFIER_VALUE_EXPR],
+                )
+        }
+        Some(classes::DEPLOYABLE_HEALTH_DESC | "STUConfigVarExpression") => true,
+        Some(classes::EXPR_CLASS_9DB46B98) => {
+            let resource = field(config, fields::HEALTH_SPEC_INNER);
+            let mode = field(resource, fields::OWNER_WIRE_PARAM_C);
+            (mode.is_null() || mode.as_u64() == Some(0))
+                && array_field(resource, fields::HEALTH_POOL_CAPACITY)
+                    .iter()
+                    .all(|row| {
+                        asset_guid(field(row, fields::HEALTH_POOL_DESCRIPTOR)).is_some_and(|key| {
+                            key >> 48 == 0x0d80
+                                && u16::try_from(key & 0x0000_ffff_ffff_ffff).is_ok_and(|slot| {
+                                    slot != 0 && slot != crate::schema::INLINE_ASSET_SLOT
+                                })
+                        })
+                    })
+        }
+        _ => false,
+    }
+}
+
+fn subscript_binding(rows: Vec<(Value, Value)>) -> Option<(u32, Variables)> {
+    let mut graph = None;
+    let mut variables = Variables::new();
+    for (slot, value) in rows {
+        let Value::Integer(key) = slot else {
+            return None;
+        };
+        let key = u16::try_from(key).ok()?;
+        if key == crate::schema::INLINE_ASSET_SLOT {
+            let Value::Asset(asset) = value else {
+                return None;
+            };
+            if graph.is_some() {
+                return None;
+            }
+            graph = Some(crate::script_graph::graph_asset_index(asset).filter(|&id| id != 0)?);
+        } else if key == 0 || variables.insert(u32::from(key), value).is_some() {
+            return None;
+        }
+    }
+    Some((graph?, variables))
+}
+
 impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
+    // The caller restores the target overlay before acting on success or failure.
+    pub(super) fn target_health_terms(
+        &mut self,
+        site: Site,
+        node: &Node,
+        effect: &Json,
+        elapsed_ms: Option<u64>,
+    ) -> Option<(f64, crate::script_init::HitTags)> {
+        let id = site.instance;
+        let mut amount = self
+            .evaluate(id, node, field(effect, "m_amount"), None)
+            .as_ref()
+            .and_then(script_expr::first_scalar)
+            .cloned()
+            .and_then(pool_number)
+            .filter(|amount| amount.is_finite() && *amount > 0.0)
+            .unwrap_or(0.0);
+        if let Some(ms) = elapsed_ms {
+            let Some(period) = self.modify_health_period(id, node) else {
+                self.report(site, Issue::UnsupportedField("modify health period"));
+                return None;
+            };
+            amount = f64::from((amount / period * (ms as f64 / 1000.0)) as f32);
+            if !amount.is_finite() || amount <= 0.0 {
+                amount = 0.0;
+            }
+        }
+        let mut hit_tags = crate::script_init::HitTags::EMPTY;
+        for row in array_field(effect, fields::MODIFY_HEALTH_DAMAGE_TAGS) {
+            let tag_cfg = field(row, fields::DAMAGE_TAG_ASSET);
+            if let Some(guid) = asset_guid(field(tag_cfg, "m_identifier")).or_else(|| {
+                match self.evaluate(id, node, tag_cfg, None) {
+                    Some(Value::Asset(g)) if g != 0 => Some(g),
+                    _ => None,
+                }
+            }) {
+                if !hit_tags.push(guid) {
+                    self.report(site, Issue::UnsupportedField("hit tag capacity"));
+                }
+            }
+        }
+        Some((amount, hit_tags))
+    }
+
     pub(in crate::script_init) fn tick_summoner_beam_damage(
         &mut self,
         key: StateKey,
@@ -14,6 +113,28 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             .state(usize::from(key.raw))
             .expect("Summoner beam damage");
         let site = self.site(key.instance, node);
+        // Keep the registered beam's tick clock. For owner-authored direct
+        // damage, the same target scope must feed the amount and its hit tags.
+        // The NPC service owns its own contact and pause admission.
+        let effect = field(&node.fields, "m_modifyHealth");
+        if self
+            .world
+            .combat()
+            .is_some_and(|combat| combat.supports_owner_beam_damage(site))
+            && matches!(
+                script_expr::dynamic(field(&node.fields, fields::PROXIMITY_PARAM_C)),
+                Ok(Some(_))
+            )
+            && script_expr::native_shape(
+                field(effect, "m_instigator"),
+                classes::TARGET_ARRAY_FILTER,
+                None,
+            )
+            && asset_guid(field(field(effect, "m_loadout"), "m_loadout")).is_some()
+            && !array_field(effect, fields::MODIFY_HEALTH_DAMAGE_TAGS).is_empty()
+        {
+            return self.apply_generic_modify_health(key, node, Some(elapsed_ms));
+        }
         let target = self.creation_scalar(
             key.instance,
             node,
@@ -282,6 +403,28 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             self.register_tick(key, self.machine.now_ms);
             return Ok(());
         }
+        if let Some(config) = node.field(fields::SUBGRAPH_WRAPPER) {
+            let site = self.site(id, node);
+            if !valid_subscript_resource(config) {
+                self.report(site, Issue::InvalidSubScript);
+                return Ok(());
+            }
+            let Some(value) = self.evaluate(id, node, config, None) else {
+                return Ok(());
+            };
+            let Value::Map(rows) = value else {
+                self.report(site, Issue::InvalidSubScript);
+                return Ok(());
+            };
+            for _ in &rows {
+                self.spend("subscript override")?;
+            }
+            let Some((graph, variables)) = subscript_binding(rows) else {
+                self.report(site, Issue::InvalidSubScript);
+                return Ok(());
+            };
+            return self.create_target_child(key, graph, variables);
+        }
         let graph_guid =
             asset_guid(field(field(&node.fields, "m_script"), "m_graph")).or_else(|| {
                 asset_guid(field(
@@ -299,16 +442,28 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         if self.graphs.graph(graph).is_none() {
             return Ok(());
         }
+        self.create_target_child(key, graph, Variables::new())
+    }
+
+    fn create_target_child(
+        &mut self,
+        key: StateKey,
+        graph: u32,
+        variables: Variables,
+    ) -> Result<(), InitFault> {
+        let id = key.instance;
         let scope = self.instance_scope(id);
         let child = self.machine.next_instance_id(scope.is_isolated())?;
-        self.create(
+        if !self.create(
             child,
             graph,
             Some((id, key.raw)),
-            Variables::new(),
+            variables,
             crate::script_init::Startup::Ordinary,
             scope,
-        )?;
+        )? {
+            return Ok(());
+        }
         if let Some(state) = self.state_mut(key) {
             state.kind = StateKind::TargetSubScript { child: Some(child) };
         }

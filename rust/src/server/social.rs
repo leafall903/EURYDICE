@@ -2,7 +2,11 @@
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
-    sync::{Arc, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 
@@ -19,18 +23,20 @@ use orpheus_lobby::{
     lobby_ranked::LeaderboardPlaces,
     lobby_social::{OFFLINE_REFRESH_SECONDS, SocialState, effective_status, presence_update_27113},
     lobby_transport::LobbyMessage,
-    match_handoff::party_channel,
+    match_handoff::{Handoff, party_channel},
 };
 use orpheus_wire::jam_codec::Fields;
 
 use super::Lobby;
 use crate::game_service::{SeatLifecycleEvent, SeatLifecycleKind};
 
-#[derive(Clone, Debug)]
 pub(super) struct ActiveNonCustomLobby {
     pub account_lo: u32,
-    pub match_lobby_id: [u64; 2],
+    pub owner: Arc<AtomicBool>,
+    pub handoff: Handoff,
     pub ranked: bool,
+    pub pending: Option<Vec<LobbyMessage>>,
+    pub leaving: bool,
 }
 
 pub(super) struct SocialHub {
@@ -38,6 +44,8 @@ pub(super) struct SocialHub {
     pub match_lobbies: HashMap<u32, ActiveNonCustomLobby>,
     pub pending_lifecycle: VecDeque<SeatLifecycleEvent>,
     pub queue_tickets: BTreeMap<u64, Vec<QueueTicket>>,
+    /// Party -> (card, ticket generation) across the unlocked game service call.
+    pub opening_tickets: HashMap<[u64; 2], (u64, u64)>,
     pub next_ticket_id: u64,
     pub next_offline_refresh: Instant,
 }
@@ -49,6 +57,7 @@ impl Default for SocialHub {
             match_lobbies: HashMap::new(),
             pending_lifecycle: VecDeque::new(),
             queue_tickets: BTreeMap::new(),
+            opening_tickets: HashMap::new(),
             next_ticket_id: 1,
             next_offline_refresh: Instant::now() + Duration::from_secs(OFFLINE_REFRESH_SECONDS),
         }
@@ -62,30 +71,97 @@ impl SocialHub {
 
     pub fn register_non_custom_lobby(
         &mut self,
-        connection: u32,
         account_lo: u32,
-        match_lobby_id: [u64; 2],
+        owner: &Arc<AtomicBool>,
+        handoff: &Handoff,
         ranked: bool,
+        pending: Option<Vec<LobbyMessage>>,
     ) {
         self.match_lobbies.insert(
-            connection,
+            handoff.conn,
             ActiveNonCustomLobby {
                 account_lo,
-                match_lobby_id,
+                owner: Arc::clone(owner),
+                handoff: handoff.clone(),
                 ranked,
+                pending,
+                leaving: false,
             },
         );
     }
 
-    pub fn clear_non_custom_for_account(
-        &mut self,
-        account_lo: u32,
-    ) -> Option<ActiveNonCustomLobby> {
-        let conn = self
-            .match_lobbies
+    pub fn owned_connection(&self, owner: &Arc<AtomicBool>) -> Option<u32> {
+        self.match_lobbies
             .iter()
-            .find_map(|(&c, info)| (info.account_lo == account_lo).then_some(c))?;
-        self.match_lobbies.remove(&conn)
+            .find_map(|(&conn, info)| Arc::ptr_eq(&info.owner, owner).then_some(conn))
+    }
+
+    fn remove_owned_seat(
+        &mut self,
+        owner: &Arc<AtomicBool>,
+        handoff: &Handoff,
+    ) -> Option<ActiveNonCustomLobby> {
+        if self.match_lobbies.get(&handoff.conn).is_some_and(|info| {
+            Arc::ptr_eq(&info.owner, owner) && info.handoff.match_id == handoff.match_id
+        }) {
+            return self.match_lobbies.remove(&handoff.conn);
+        }
+        None
+    }
+
+    pub fn forget_seat(&mut self, owner: &Arc<AtomicBool>, handoff: &Handoff) -> bool {
+        self.remove_owned_seat(owner, handoff).is_some()
+    }
+
+    /// A room-wide fault revokes the routes without invoking each seat's
+    /// callback. Whichever observer finds the loss first owns the notices.
+    pub fn take_disconnect_messages(
+        &mut self,
+        owner: &Arc<AtomicBool>,
+        handoff: &Handoff,
+    ) -> Vec<LobbyMessage> {
+        let Some(info) = self.remove_owned_seat(owner, handoff) else {
+            return Vec::new();
+        };
+        let mut messages = vec![match_disconnected(info.handoff.match_id)];
+        if info.ranked {
+            messages.push(ranked_empty_roster());
+        }
+        messages
+    }
+
+    pub fn close_session(&mut self, owner: &Arc<AtomicBool>) -> Option<Handoff> {
+        owner.store(true, Ordering::Release);
+        let conn = self.owned_connection(owner)?;
+        self.match_lobbies.remove(&conn).map(|info| info.handoff)
+    }
+
+    pub fn request_leave(
+        &mut self,
+        owner: &Arc<AtomicBool>,
+        requested: [u64; 2],
+        group: bool,
+    ) -> bool {
+        let Some(conn) = self.owned_connection(owner) else {
+            return false;
+        };
+        let own = &self.match_lobbies[&conn];
+        let mid = own.handoff.match_id;
+        if owner.load(Ordering::Acquire) || (requested != [0, 0] && requested != mid) {
+            return true;
+        }
+        let party = self.state.party_for(own.account_lo);
+        for (&other, info) in &mut self.match_lobbies {
+            if other == conn
+                || (group
+                    && info.handoff.match_id == mid
+                    && !info.owner.load(Ordering::Acquire)
+                    && party.is_some_and(|p| p.members.contains(&info.account_lo)))
+            {
+                info.leaving = true;
+            }
+        }
+        true
     }
 }
 
@@ -305,6 +381,7 @@ fn build_party_state_fields_inner(
 pub(super) fn poll_social_tick(
     lobby: &Lobby,
     account_lo: u32,
+    owner: &Arc<AtomicBool>,
     social_incoming: &mpsc::Receiver<LobbyMessage>,
     transport: &mut orpheus_lobby::lobby_transport::LobbyTransport,
     now: Instant,
@@ -320,19 +397,40 @@ pub(super) fn poll_social_tick(
 
         let mut lifecycle_pushes = Vec::new();
         while let Some(ev) = social.pending_lifecycle.pop_front() {
+            if !social
+                .match_lobbies
+                .get(&ev.connection)
+                .is_some_and(|info| {
+                    info.handoff.match_id == ev.match_id
+                        && !info.leaving
+                        && !info.owner.load(Ordering::Acquire)
+                })
+            {
+                continue;
+            }
             match ev.kind {
                 SeatLifecycleKind::Connected => {
                     if let Some(info) = social.match_lobbies.get(&ev.connection) {
-                        lifecycle_pushes
-                            .push((info.account_lo, match_connected(info.match_lobby_id)));
+                        lifecycle_pushes.push((
+                            info.account_lo,
+                            Arc::clone(&info.owner),
+                            match_connected(info.handoff.match_id),
+                        ));
                     }
                 }
                 SeatLifecycleKind::Disconnected => {
                     if let Some(info) = social.match_lobbies.remove(&ev.connection) {
-                        lifecycle_pushes
-                            .push((info.account_lo, match_disconnected(info.match_lobby_id)));
+                        lifecycle_pushes.push((
+                            info.account_lo,
+                            Arc::clone(&info.owner),
+                            match_disconnected(info.handoff.match_id),
+                        ));
                         if info.ranked {
-                            lifecycle_pushes.push((info.account_lo, ranked_empty_roster()));
+                            lifecycle_pushes.push((
+                                info.account_lo,
+                                info.owner,
+                                ranked_empty_roster(),
+                            ));
                         }
                     }
                 }
@@ -351,11 +449,22 @@ pub(super) fn poll_social_tick(
         (lifecycle_pushes, expired_parties, offline_refresh)
     };
 
-    for (target_lo, msg) in lifecycle_pushes {
-        if target_lo == account_lo {
+    for (target_lo, target, msg) in lifecycle_pushes {
+        if target.load(Ordering::Acquire) {
+            continue;
+        }
+        if Arc::ptr_eq(owner, &target) {
             transport.send_message(schemas, &msg)?;
         } else {
-            let _ = push_to_peer(lobby, target_lo, msg);
+            let active = lobby.active.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(peer) = active
+                .get(&target_lo)
+                .filter(|peer| Arc::ptr_eq(&target, &peer.replaced))
+            {
+                if peer.social_outgoing.try_send(msg).is_err() {
+                    orpheus_core::log_warn!("lobby", "could not deliver seat lifecycle event");
+                }
+            }
         }
     }
     for pid in expired_parties {

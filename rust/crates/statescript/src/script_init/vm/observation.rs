@@ -42,6 +42,14 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         #[cfg(feature = "node-observations")]
         {
             let graph = self.graph(id).index;
+            if self.machine.snapshot.node_observations.window.is_some() {
+                let site = self.site(id, node);
+                self.machine
+                    .observe_execution(crate::script_init::ExecutionEvent::Target {
+                        site,
+                        client_only: !runs_on_server,
+                    });
+            }
             self.machine
                 .snapshot
                 .node_observations

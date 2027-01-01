@@ -89,6 +89,7 @@ impl ProjectileFlight {
         self.velocity = direction.map(|v| v * speed);
         self.last_tick = Some(tick);
         self.ended = false;
+        self.intercepted_actor = None;
         self.stuck = None;
         self.hit_actors.clear();
         self.contact_interceptors.clear();
@@ -148,6 +149,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(end.contact, Some(2));
+        assert_eq!(flight.intercepted_actor, Some(2));
         assert!(end.impacts.is_empty());
         assert!(flight.drain_piercing_impacts().is_empty());
         assert!(
@@ -157,6 +159,7 @@ mod tests {
         let remaining = flight.remaining;
         assert!(remaining < 2.);
         assert!(flight.redirect(2, 0, end.point, [1., 0., 0.], 20));
+        assert_eq!(flight.intercepted_actor, None);
         assert_eq!(flight.script_entity, Some(0x70000123));
         assert_eq!(flight.combat_owner(), Some((2, 0)));
         assert_eq!(flight.remaining, remaining);

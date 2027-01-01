@@ -123,12 +123,13 @@ impl RoomScriptWorld<'_> {
         if ops.is_empty() {
             return true;
         }
-        let mut applied = false;
-        for &op in ops {
-            applied |=
-                self.owner_queue_velocity_change(site, frame, VelocityChange::from_script_op(op));
-        }
-        applied
+        let server_only = self.owner_is_server_only_site(site);
+        let Some(motion) = self.motion_outbox_mut() else {
+            return false;
+        };
+        super::pose_and_motion::queue_velocity_ops(&mut motion.velocity_changes, ops, |change| {
+            (frame.saturating_add(1), change, server_only)
+        })
     }
 
     pub(super) fn owner_queue_blink(
@@ -469,10 +470,8 @@ impl RoomScriptWorld<'_> {
         let pose = &pose_comp.movement;
         Some(MovementSample {
             flags: sample_movement_flags(pose)?
-                | (u16::from(
-                    !pose_comp.wall_contacts.is_empty()
-                        || (pose.flags & crate::mover_posture::TOUCHING) != 0,
-                ) << 8),
+                | (u16::from(!pose_comp.wall_contacts.is_empty())
+                    << MovementSample::WALL_CONTACT_BIT),
             air_ticks: pose.air_ticks,
             pose_frame: pose.frame,
         })
@@ -672,67 +671,55 @@ impl RoomScriptWorld<'_> {
         };
         let start = to_world(start_offset);
         let end = end_offset.map(to_world);
-        let own_team = crate::match_scene::team_from_spawn_filter(sub.body_filter);
-        let team_mode = filter
-            .get(crate::schema::fields::ENTITY_FILTER_RELATION)
-            .and_then(Json::as_u64)
-            .unwrap_or(0);
-        let hostile_flag = filter
-            .get(crate::schema::fields::ENTITY_FILTER_CATEGORY)
-            .and_then(Json::as_u64)
-            .unwrap_or(0);
-        let has_tag_filter = !filter
-            .get(crate::schema::fields::ENTITY_FILTER_MAX_RANGE)
-            .is_none_or(Json::is_null);
-        let excludes_self = filter
-            .get(crate::schema::fields::ENTITY_FILTER_TAGS)
-            .and_then(Json::as_u64)
-            == Some(1);
-        let relation = match (team_mode, hostile_flag) {
-            (1, _) => 1u64,
-            (2, _) => 2u64,
-            (_, f) if (f & 1) != 0 && (f & 2) == 0 => 2u64,
-            (_, f) if (f & 2) != 0 && (f & 1) == 0 => 1u64,
-            _ => 0u64,
-        };
-        let any_mask = filter
-            .get(crate::schema::fields::ENTITY_FILTER_ALIVE_MASK)
-            .and_then(Json::as_u64)
-            .unwrap_or(0);
-        let all_mask = filter
-            .get(crate::schema::fields::ENTITY_FILTER_INCLUDE_SELF)
-            .and_then(Json::as_u64)
-            .unwrap_or(0);
-        let exclude_mask = filter
-            .get(crate::schema::fields::ENTITY_FILTER_TYPE_MASK)
-            .and_then(Json::as_u64)
-            .unwrap_or(0);
-        let mut matches = Vec::new();
-        for candidate in frame
-            .candidates()
-            .iter()
-            .filter(|candidate| match relation {
-                1 => own_team.is_some() && candidate.team == own_team,
-                2 => {
-                    candidate.entity != sub.entity
-                        && (own_team.is_none() || candidate.team != own_team)
-                }
-                _ if has_tag_filter => own_team.is_some() && candidate.team == own_team,
-                _ => !excludes_self || candidate.entity != sub.entity,
-            })
+        // A class-any hit OR a relationship-any hit admits a candidate.
+        // Excluded tags are evaluated by the VM and imply no team relation.
+        use crate::schema::fields;
+        let relationships = [
+            fields::ENTITY_FILTER_TAGS,
+            fields::ENTITY_FILTER_RELATION,
+            fields::ENTITY_FILTER_CATEGORY,
+        ]
+        .map(|name| filter[name].as_u64().unwrap_or(0));
+        if relationships.iter().any(|&mask| mask & !7 != 0) {
+            return None;
+        }
+        let mut masks = [
+            fields::ENTITY_FILTER_ALIVE_MASK,
+            fields::ENTITY_FILTER_INCLUDE_SELF,
+            fields::ENTITY_FILTER_TYPE_MASK,
+        ]
+        .map(|name| filter[name].as_u64().unwrap_or(0));
+        // A sparse filter with no any-clause only constrains all/exclude.
+        if masks[0] == 0
+            && relationships[0] == 0
+            && (relationships == [0; 3] || filter[fields::ENTITY_FILTER_ALIVE_MASK].is_null())
         {
-            if (any_mask | all_mask | exclude_mask) != 0 {
-                let flags = frame
-                    .actor_filter_flags(candidate.entity)
-                    .or_else(|| self.ecs_entity_filter_flags(site, candidate.entity))
-                    .unwrap_or(crate::match_scene::HERO_BIT)
-                    | 0x40;
-                if !((any_mask == 0 || any_mask == 0x3fff_ffff || (flags & any_mask) != 0)
-                    && (flags & all_mask) == all_mask
-                    && (flags & exclude_mask) == 0)
-                {
+            masks[0] = 0x3fff_ffff;
+        }
+        let mut matches = Vec::new();
+        for candidate in frame.candidates() {
+            let Some(flags) = frame.actor_filter_flags(candidate.entity) else {
+                continue;
+            };
+            let same = candidate.entity == sub.entity;
+            let hostile = if same || relationships == [0; 3] {
+                false
+            } else {
+                let Some(hostile) =
+                    self.ecs_entities_hostile(site, sub.entity, candidate.entity, false)
+                else {
                     continue;
-                }
+                };
+                hostile
+            };
+            if !crate::script_expr::matches_native_filter_masks(
+                flags,
+                masks,
+                relationships,
+                hostile,
+                same,
+            ) {
+                continue;
             }
             let target = frame.actor_target_pose(candidate.entity, candidate.position);
             let distance = target.surface_distance(start, end);
@@ -1167,13 +1154,7 @@ impl RoomScriptWorld<'_> {
             return false;
         }
         if delta > 0.0 {
-            if let Some(source) = instigator.filter(|source| {
-                // Entity kind zero addresses authored placements. Actor IDs use
-                // the same high bit with a different wire kind.
-                const ENTITY_KIND_MASK: u32 = 0xe000_0000;
-                source & ENTITY_KIND_MASK == crate::room_primitives::MAP_ENTITY_BIT
-                    && *source != crate::room_primitives::MAP_ENTITY_BIT
-            }) {
+            if let Some(source) = instigator.filter(|&source| Self::is_placement_source(source)) {
                 let frame = self.env().spatial_frame.clone();
                 return frame.as_deref().is_some_and(|frame| {
                     self.requests_mut().is_some_and(|outbox| {

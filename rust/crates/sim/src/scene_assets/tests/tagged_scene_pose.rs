@@ -615,6 +615,35 @@ fn prepared_mode_collects_static_anchors_with_authored_facing() {
 }
 
 #[test]
+#[ignore = "tier:t3a-runtime: requires 104319 arena maps and their authored mode presets"]
+fn queued_area_mounts_the_selected_overrides_without_a_custom_slot() {
+    use crate::room_script_world::components::AreaModeRules;
+    let runtime = crate::test_support::runtime::shared_runtime_104319();
+    let assets = runtime.scene_assets();
+    let maps = runtime.maps();
+    let contract: Json = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/tagged-placement-pose-v1.json"
+    ))
+    .unwrap();
+    let case = &contract["prepared_cases"][0];
+    let mut map = maps
+        .game_map(
+            asset_guid(&case["map"]).unwrap(),
+            asset_guid(&case["mode"]).unwrap(),
+            "⟦模式⟧",
+            false,
+            &[3, 3],
+        )
+        .unwrap();
+    map.preset_guid = 0x0fd0_0000_0000_0106;
+    let scene = assets.prepare(map).unwrap();
+    let rules = &scene.simulation().world.resource::<AreaModeRules>().0;
+    assert_eq!(rules.get(&29232), Some(&Value::Integer(10)));
+    assert_eq!(rules.get(&29717), Some(&Value::Integer(40)));
+    assert!(!rules.contains_key(&crate::pvp_mode::SETTING_START_MODE));
+}
+
+#[test]
 #[ignore = "tier:t3a-runtime: requires prepared 104319 arena mode defaults and placements"]
 fn prepared_area_rules_drive_the_authored_opening_assignments() {
     use crate::room_script_world::components::{AreaModeRules, RoomPublicationRules};

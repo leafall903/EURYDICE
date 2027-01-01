@@ -154,6 +154,7 @@ enum Request {
     },
     Cancel {
         connection: u32,
+        id: Option<MatchId>,
         reply: mpsc::SyncSender<bool>,
     },
     Seat {
@@ -235,6 +236,7 @@ enum Request {
     },
     #[cfg(feature = "inspector")]
     WorkshopHud {
+        viewer: Option<crate::debug_http::WorkshopViewer>,
         reply: mpsc::SyncSender<Vec<u8>>,
     },
     #[cfg(any(test, feature = "inspector"))]
@@ -488,7 +490,21 @@ impl GameService {
     }
 
     pub fn cancel_handoff(&self, connection: u32) -> io::Result<bool> {
-        self.request(|reply| Request::Cancel { connection, reply })
+        self.request(|reply| Request::Cancel {
+            connection,
+            id: None,
+            reply,
+        })
+    }
+
+    /// Cancel only the original reservation. A late lobby error must not
+    /// retire an active peer or a different match using a recycled ID.
+    pub(crate) fn cancel_waiting_seat(&self, handoff: &Handoff) -> io::Result<bool> {
+        self.request(|reply| Request::Cancel {
+            connection: handoff.conn,
+            id: Some(handoff.match_id),
+            reply,
+        })
     }
 
     pub fn seat_exists(&self, handoff: &Handoff) -> io::Result<bool> {
@@ -662,12 +678,24 @@ impl GameService {
     }
 
     #[cfg(feature = "inspector")]
-    /// JSON for the HUD overlay: the first room's Workshop texts, without the full snapshot.
+    /// Keep the original first-responder endpoint for local overlays.
     pub(crate) fn workshop_hud(&self) -> io::Result<Vec<u8>> {
+        self.workshop_hud_for(None)
+    }
+
+    #[cfg(feature = "inspector")]
+    pub(crate) fn workshop_hud_for(
+        &self,
+        viewer: Option<crate::debug_http::WorkshopViewer>,
+    ) -> io::Result<Vec<u8>> {
         let (reply, receive) = mpsc::sync_channel(1);
-        self.enqueue(Request::WorkshopHud { reply })?;
+        self.enqueue(Request::WorkshopHud { viewer, reply })?;
         match receive.recv_timeout(DEBUG_WAIT) {
             Ok(body) => Ok(body),
+            Err(mpsc::RecvTimeoutError::Disconnected) if viewer.is_some() => Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "Workshop viewer unavailable",
+            )),
             // Every room let the request go: none has a world yet.
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 Ok(workshop_hud_json(None, &Default::default()))
@@ -791,7 +819,7 @@ fn stopped() -> io::Error {
     io::Error::new(io::ErrorKind::BrokenPipe, "game worker has stopped")
 }
 
-/// The overlay's answer: room id and its texts.
+/// Serialize only the selected overlay. Audience lists stay in the VM.
 #[cfg(feature = "inspector")]
 fn workshop_hud_json(id: Option<MatchId>, overlay: &orpheus_workshop::WorkshopOverlay) -> Vec<u8> {
     let room = id.map_or_else(String::new, |id| format!("{:016X}{:016X}", id[0], id[1]));

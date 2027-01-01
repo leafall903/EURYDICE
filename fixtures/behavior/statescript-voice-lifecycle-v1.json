@@ -462,6 +462,20 @@
         "handle": 0
       },
       {
+        "name": "rejection-then-accepted-submission",
+        "handles": [0, 17],
+        "steps": [
+          {"op": "begin"},
+          {"op": "advance", "frame": 1},
+          {"op": "poll"},
+          {"op": "poll"},
+          {"op": "drain"},
+          {"op": "advance", "frame": 2},
+          {"op": "poll", "clock": 100.25},
+          {"op": "drain"}
+        ]
+      },
+      {
         "name": "six-duration-attempts",
         "steps": [
           {
@@ -1271,6 +1285,16 @@
         {"events":[["context"],["manager"],["clock"],["load","0x0EE000000000001F"],["allow",false],["submit",[2684354817]],["clock"]],"exists":true,"active":true,"registered":1,"voice":{"handle":0,"attempts":0,"duration":{"bits64":"0000000000000000"},"part":1,"started_at":{"bits64":"4059000000000000"},"delay":{"bits64":"0000000000000000"},"cooldown":{"bits64":"0000000000000000"},"retry_at":{"bits64":"0000000000000000"},"submitted":false,"failed":true},"values":{"79":null,"80":0,"81":0,"82":0,"83":{"bits64":"3ff0000000000000"}},"outcome":null},
         {"events":[["context"],["manager"],["clock"],["load","0x0EE000000000001F"],["allow",false],["submit",[2684354817]],["clock"]],"exists":true,"active":true,"registered":1,"voice":{"handle":0,"attempts":0,"duration":{"bits64":"0000000000000000"},"part":1,"started_at":{"bits64":"4059000000000000"},"delay":{"bits64":"0000000000000000"},"cooldown":{"bits64":"0000000000000000"},"retry_at":{"bits64":"0000000000000000"},"submitted":false,"failed":true},"values":{"79":null,"80":0,"81":0,"82":0,"83":{"bits64":"3ff0000000000000"}},"outcome":null},
         {"events":[["context"]],"exists":true,"active":false,"registered":0,"voice":{"handle":0,"attempts":0,"duration":{"bits64":"0000000000000000"},"part":1,"started_at":{"bits64":"4059000000000000"},"delay":{"bits64":"0000000000000000"},"cooldown":{"bits64":"0000000000000000"},"retry_at":{"bits64":"0000000000000000"},"submitted":false,"failed":true},"values":{"79":null,"80":0,"81":{"bits64":"3ff0000000000000"},"82":0,"83":{"bits64":"3ff0000000000000"}},"outcome":null}
+      ]},
+      {"name": "rejection-then-accepted-submission", "steps": [
+        {"events":[["context"],["manager"],["clock"]],"exists":true,"active":true,"registered":1,"voice":{"handle":0,"attempts":0,"duration":{"bits64":"0000000000000000"},"part":1,"started_at":{"bits64":"4059000000000000"},"delay":{"bits64":"0000000000000000"},"cooldown":{"bits64":"0000000000000000"},"retry_at":{"bits64":"0000000000000000"},"submitted":false,"failed":false},"values":{"79":null,"80":0,"81":0,"82":0,"83":{"bits64":"3ff0000000000000"}},"outcome":null},
+        {"events":[],"exists":true,"active":true,"registered":1,"voice":{"handle":0,"attempts":0,"duration":{"bits64":"0000000000000000"},"part":1,"started_at":{"bits64":"4059000000000000"},"delay":{"bits64":"0000000000000000"},"cooldown":{"bits64":"0000000000000000"},"retry_at":{"bits64":"0000000000000000"},"submitted":false,"failed":false},"values":{"79":null,"80":0,"81":0,"82":0,"83":{"bits64":"3ff0000000000000"}},"outcome":null},
+        {"events":[["context"],["manager"],["clock"],["load","0x0EE000000000001F"],["allow",false],["submit",[2684354817]],["clock"]],"exists":true,"active":true,"registered":1,"voice":{"handle":0,"attempts":0,"duration":{"bits64":"0000000000000000"},"part":1,"started_at":{"bits64":"4059000000000000"},"delay":{"bits64":"0000000000000000"},"cooldown":{"bits64":"0000000000000000"},"retry_at":{"bits64":"0000000000000000"},"submitted":false,"failed":true},"values":{"79":null,"80":0,"81":0,"82":0,"83":{"bits64":"3ff0000000000000"}},"outcome":null},
+        {"events":[["context"],["manager"],["clock"],["load","0x0EE000000000001F"],["allow",false],["submit",[2684354817]],["load","0x0EE000000000001F"],["duration",17,false],["clock"]],"exists":true,"active":true,"registered":1,"voice":{"handle":0,"attempts":1,"duration":{"bits64":"3fd0000000000000"},"part":1,"started_at":{"bits64":"4059000000000000"},"delay":{"bits64":"0000000000000000"},"cooldown":{"bits64":"0000000000000000"},"retry_at":{"bits64":"4059100000000000"},"submitted":true,"failed":false},"values":{"79":null,"80":0,"81":0,"82":0,"83":{"bits64":"3ff0000000000000"}},"outcome":null},
+        {"events":[["context"]],"exists":true,"active":true,"registered":1,"voice":{"handle":0,"attempts":1,"duration":{"bits64":"3fd0000000000000"},"part":1,"started_at":{"bits64":"4059000000000000"},"delay":{"bits64":"0000000000000000"},"cooldown":{"bits64":"0000000000000000"},"retry_at":{"bits64":"4059100000000000"},"submitted":true,"failed":false},"values":{"79":{"bits64":"3fd0000000000000"},"80":{"bits64":"3ff0000000000000"},"81":0,"82":0,"83":{"bits64":"3ff0000000000000"}},"outcome":null},
+        {"events":[],"exists":true,"active":true,"registered":1,"voice":{"handle":0,"attempts":1,"duration":{"bits64":"3fd0000000000000"},"part":1,"started_at":{"bits64":"4059000000000000"},"delay":{"bits64":"0000000000000000"},"cooldown":{"bits64":"0000000000000000"},"retry_at":{"bits64":"4059100000000000"},"submitted":true,"failed":false},"values":{"79":{"bits64":"3fd0000000000000"},"80":{"bits64":"3ff0000000000000"},"81":0,"82":0,"83":{"bits64":"3ff0000000000000"}},"outcome":null},
+        {"events":[["context"],["manager"],["clock"],["part",2],["part",1]],"exists":true,"active":true,"registered":1,"voice":{"handle":0,"attempts":1,"duration":{"bits64":"3fd0000000000000"},"part":1,"started_at":{"bits64":"4059000000000000"},"delay":{"bits64":"0000000000000000"},"cooldown":{"bits64":"0000000000000000"},"retry_at":{"bits64":"4059100000000000"},"submitted":true,"failed":false},"values":{"79":{"bits64":"3fd0000000000000"},"80":{"bits64":"3ff0000000000000"},"81":0,"82":0,"83":{"bits64":"3ff0000000000000"}},"outcome":null},
+        {"events":[["context"]],"exists":true,"active":false,"registered":0,"voice":{"handle":0,"attempts":1,"duration":{"bits64":"3fd0000000000000"},"part":1,"started_at":{"bits64":"4059000000000000"},"delay":{"bits64":"0000000000000000"},"cooldown":{"bits64":"0000000000000000"},"retry_at":{"bits64":"4059100000000000"},"submitted":true,"failed":false},"values":{"79":{"bits64":"3fd0000000000000"},"80":{"bits64":"3ff0000000000000"},"81":{"bits64":"3ff0000000000000"},"82":0,"83":{"bits64":"3ff0000000000000"}},"outcome":null}
       ]},
       {"name": "six-duration-attempts", "steps": [
         {"events":[["context"],["manager"],["clock"]],"exists":true,"active":true,"registered":1,"voice":{"handle":0,"attempts":0,"duration":{"bits64":"0000000000000000"},"part":1,"started_at":{"bits64":"4059000000000000"},"delay":{"bits64":"0000000000000000"},"cooldown":{"bits64":"0000000000000000"},"retry_at":{"bits64":"0000000000000000"},"submitted":false,"failed":false},"values":{"79":null,"80":0,"81":0,"82":0,"83":{"bits64":"3ff0000000000000"}},"outcome":null},

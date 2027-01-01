@@ -146,6 +146,8 @@ mod encounter_ecs;
 mod faulted_owner_vitals;
 mod hardpoint_fallback;
 mod junkenstein;
+mod knockback_scale;
+mod local_sweep;
 mod mine_presentation;
 mod placed_radius;
 mod placement_recipients;
@@ -828,7 +830,7 @@ fn attach_pulled_controller_flight(
 mod barrier_combat;
 mod bot_lifecycle;
 mod hitscan_combat;
-mod practice_range_combat;
+pub(super) mod practice_range_combat;
 mod projectile_combat;
 mod repro_and_environment;
 mod status_and_cc;

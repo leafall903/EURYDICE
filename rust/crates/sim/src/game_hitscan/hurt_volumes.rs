@@ -277,6 +277,29 @@ impl HurtPose {
         let is_engine_profile = self
             .active_profile()
             .is_some_and(|profile| profile.capsules.is_some());
+        // The neck and recessed-head rules resolve overlapping bone volumes.
+        // Once the sweep has left the first capsule, a second, separate bone
+        // cannot change the first contact or move it behind an intervening wall.
+        if is_engine_profile {
+            if let (Some(head), Some(body)) = (&best_head, &best_body) {
+                let (front, back) = if head.hit.distance < body.hit.distance {
+                    (head, body)
+                } else {
+                    (body, head)
+                };
+                let entry = crate::static_ray::along(origin, direction, back.hit.distance);
+                let [a, b] = front.capsule.ends;
+                if front.hit.distance < back.hit.distance
+                    && norm(segment_separation(entry, a, b)) > front.capsule.radius + padding
+                {
+                    if front.head {
+                        best_body = None;
+                    } else {
+                        best_head = None;
+                    }
+                }
+            }
+        }
         let mut contact = match (best_head, best_body) {
             (Some(head), Some(body)) => {
                 // Only allow a recessed head capsule to win over a wider overlapping torso
@@ -390,7 +413,10 @@ impl HurtPose {
             }
         }
         let mut contact = contact?;
-        if self.active_profile().is_none() && !self.has_receiver() {
+        if self.active_profile().is_none()
+            && !self.has_receiver()
+            && self.stance.is_none_or(|stance| !stance.head_protected)
+        {
             // Compatibility for bodies that have no separately measured combat profile.
             let impact_y = origin[1] + direction[1] * contact.hit.distance;
             contact.head =
@@ -760,6 +786,8 @@ impl HurtVolumeCatalog {
 
 #[cfg(test)]
 mod tests {
+    mod precision;
+
     use serde_json::Value;
 
     use super::*;

@@ -116,6 +116,29 @@ fn prepared_worker_timing_two_solo_rooms() {
         let after = service.debug_snapshot().unwrap();
         let observed_window_us = micros(began.elapsed());
         assert_eq!(after.rooms.len(), 2);
+        let bounds = after.timing.as_ref().unwrap().bin_upper_exclusive_us;
+        let stages: Vec<_> = after.rooms.iter().map(|room| {
+            let initial = before.rooms.iter().find(|old| old.id == room.id).unwrap();
+            let a = initial.timing.as_ref().unwrap();
+            let b = room.timing.as_ref().unwrap();
+            let recovery = (b.recovery_us.samples > a.recovery_us.samples).then(|| {
+                interval_histogram(&a.recovery_us, &b.recovery_us, bounds)
+            });
+            json!({
+                "room": room.id,
+                "queue_wait_us": interval_histogram(&a.queue_wait_us, &b.queue_wait_us, bounds),
+                "receive_us": interval_histogram(&a.receive_us, &b.receive_us, bounds),
+                "input_us": interval_histogram(&a.input_us, &b.input_us, bounds),
+                "simulation_us": interval_histogram(&a.simulation_us, &b.simulation_us, bounds),
+                "peer_frame_us": interval_histogram(&a.peer_frame_us, &b.peer_frame_us, bounds),
+                "schedule_lateness_us": interval_histogram(&a.schedule_lateness_us, &b.schedule_lateness_us, bounds),
+                "missed_ticks": b.missed_ticks - a.missed_ticks,
+                "input_steps": b.input_steps - a.input_steps,
+                "turns_with_backlog": b.turns_with_backlog - a.turns_with_backlog,
+                "lifetime_peak_pending_items": b.peak_pending_items,
+                "recovery_us": recovery,
+            })
+        }).collect();
         let before = before.timing.unwrap();
         let after = after.timing.unwrap();
         let tick_duration = interval_histogram(
@@ -136,6 +159,7 @@ fn prepared_worker_timing_two_solo_rooms() {
             "warm_up_seconds": WARM_UP.as_secs(),
             "prepare_scene_us": prepare_scene_us,
             "observed_window_us": observed_window_us,
+            "room_stages": stages,
             "tick_duration_us": tick_duration,
             "schedule_lateness_us": schedule_lateness,
             "missed_ticks": after.missed_ticks - before.missed_ticks,
@@ -322,6 +346,7 @@ fn gap_summary(mut values: Vec<u64>) -> Json {
     let quantile = |percent: usize| values[(values.len() * percent).div_ceil(100) - 1];
     json!({
         "samples": values.len(),
+        "p50": quantile(50),
         "p95": quantile(95),
         "p99": quantile(99),
         "max": values.last(),
@@ -355,6 +380,7 @@ fn interval_histogram(before: &DurationBins, after: &DurationBins, upper_us: &[u
     };
     json!({
         "samples": samples,
+        "p50_us_bin": interval(50),
         "p95_us_bin": interval(95),
         "p99_us_bin": interval(99),
         "bin_upper_exclusive_us": upper_us,

@@ -766,7 +766,7 @@ fn prepared_payload_uses_authored_routes_and_acknowledged_objective_frames() {
                     scene.payload_round().unwrap().deadline - 30.0,
                 ),
             },
-            0,
+            (0, None),
             scene.simulation().timed_objectives().unwrap(),
         )
         .unwrap();

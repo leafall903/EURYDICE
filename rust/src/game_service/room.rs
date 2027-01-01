@@ -376,6 +376,7 @@ impl Room {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum RoomStage {
     Admission,
+    Resident,
     #[cfg(test)]
     Routing,
     Receive,
@@ -396,6 +397,7 @@ impl RoomStage {
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Admission => "admission",
+            Self::Resident => "resident",
             #[cfg(test)]
             Self::Routing => "routing",
             Self::Receive => "receive",
@@ -705,7 +707,7 @@ impl Room {
                     .get_mut(&connection)
                     .and_then(|member| member.peer.as_mut())
                 {
-                    peer.world.change_viewer_team(team, simulation);
+                    peer.change_viewer_team(team, simulation);
                 }
             }
         }
@@ -1327,17 +1329,20 @@ impl Room {
                 let Some(due) = world.scene.simulation().pending_player_respawn(victim) else {
                     continue;
                 };
-                // Keep the victim notice eligible until reliable admission.
-                // An unavailable UI identity cannot block respawn indefinitely.
-                if now < due
-                    || (now < due.saturating_add(SILENCE_TIME) && peer.death_notice_pending(victim))
-                {
-                    continue;
-                }
                 let Some(player) = self.players.get(member.slot).filter(|player| !player.gone)
                 else {
                     continue;
                 };
+                // Keep the victim notice eligible until reliable admission.
+                // Only body replacement waits for admission, never the dead
+                // owner's HUD or camera. Bound that wait if the UI is absent.
+                if now < due
+                    || (now < due.saturating_add(SILENCE_TIME) && peer.death_notice_pending(victim))
+                {
+                    peer.world
+                        .advance_player_death_wait(world.scene.simulation_mut(), now);
+                    continue;
+                }
                 let viewer = PlayerAppearance {
                     entity: player.entity,
                     slot: player

@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "case_id": "pet-transfer-clock-v1",
+  "target_build": 104319,
+  "source": "Synthetic retained body with a delayed self-retirement action. Command time may lead room time when possession ends.",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "pending",
+  "room_frame": 100,
+  "command_leads": [0, 1, 4],
+  "timeout_seconds": 0.16,
+  "timeout_frames": 10
+}

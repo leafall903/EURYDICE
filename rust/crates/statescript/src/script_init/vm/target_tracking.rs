@@ -100,10 +100,13 @@ impl Vm<'_, '_, '_> {
             source,
             offset,
             eye_heading,
+            // GetViewPitch is positive above the horizon. Input angles use
+            // the opposite sign, including the actor-pose path in the host.
             eye_pitch: eye_heading
                 .filter(|_| track.profile.is_some())
                 .and_then(|_| self.world.movement().and_then(|__w| __w.pitch(source)))
-                .filter(|value| value.is_finite()),
+                .filter(|value| value.is_finite())
+                .map(|elevation| -elevation),
             range,
             aperture,
             limit: if filtered && limit > 0 {

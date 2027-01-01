@@ -648,43 +648,97 @@ fn load_captured(
     install: &Install,
     cards: &BTreeMap<u64, Asset>,
 ) -> Result<HashMap<u64, Vec<u64>>> {
+    // Queues also run independently of the lobby_templates derivation. Its
+    // on-disk output may belong to a previous run or still be in progress.
     let outputs = lobby_templates::derive(install, Path::new(""))?;
-    let templates: Json = serde_json::from_slice(&outputs[0].bytes)
+    captured_maps(template_bytes(&outputs)?, |card_guid| {
+        cards
+            .get(&card_guid)
+            .and_then(Asset::root)
+            .map(|r| r.guid("m_catalog"))
+            .filter(|&c| c != 0)
+    })
+}
+
+fn template_bytes(outputs: &[Output]) -> Result<&[u8]> {
+    let mut matching = outputs
+        .iter()
+        .filter(|output| output.path == lobby_templates::RETAIL_TEMPLATES);
+    let templates = matching
+        .next()
+        .ok_or_else(|| asset_error("missing retail_templates output for queues"))?;
+    if matching.next().is_some() {
+        return Err(asset_error("duplicate retail_templates output for queues"));
+    }
+    Ok(&templates.bytes)
+}
+
+fn captured_maps(
+    bytes: &[u8],
+    catalog_for: impl Fn(u64) -> Option<u64>,
+) -> Result<HashMap<u64, Vec<u64>>> {
+    let templates: Json = serde_json::from_slice(bytes)
         .map_err(|e| asset_error(format!("retail_templates decode failed: {e}")))?;
-    let ranked = templates
+    if templates.get("format").and_then(Json::as_u64) != Some(1) {
+        return Err(asset_error("unsupported retail_templates format"));
+    }
+    let mut ranked = templates
         .get("server")
         .and_then(Json::as_array)
-        .and_then(|rows| {
-            rows.iter()
-                .find(|row| row.get(1).and_then(Json::as_u64) == Some(36300))
-        })
+        .into_iter()
+        .flatten()
+        .filter(|row| {
+            row.get(0).and_then(Json::as_str) == Some(lobby_templates::RANKED)
+                && row.get(1).and_then(Json::as_u64) == Some(36300)
+        });
+    let history = ranked
+        .next()
+        .and_then(Json::as_array)
+        .filter(|row| row.len() == 3)
         .and_then(|row| row.get(2))
+        .and_then(|ranked| ranked.get("+0x98"))
+        .and_then(Json::as_array)
         .ok_or_else(|| asset_error("prepared retail templates are missing the ranked map table"))?;
+    if ranked.next().is_some() {
+        return Err(asset_error(
+            "duplicate ranked map table in retail_templates",
+        ));
+    }
 
     let mut maps = HashMap::new();
-    if let Some(entries) = ranked.get("+0x98").and_then(Json::as_array) {
-        for entry in entries {
-            let Some(card_id) = entry.get("+0x18").and_then(Json::as_u64) else {
-                continue;
-            };
-            let card_guid = guid_from_parts(0x0C7, card_id & INDEX_MASK);
-            let Some(catalog) = cards
-                .get(&card_guid)
-                .and_then(Asset::root)
-                .map(|r| r.guid("m_catalog"))
-                .filter(|&c| c != 0)
-            else {
-                continue;
-            };
-            let map_list: Vec<u64> = entry
-                .get("+0xD8")
-                .and_then(Json::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(Json::as_u64)
-                .collect();
-            maps.insert(catalog, map_list);
+    for (index, entry) in history.iter().enumerate() {
+        let entry = entry
+            .as_object()
+            .ok_or_else(|| asset_error(format!("invalid ranked entry at +0x98[{index}]")))?;
+        let Some(card) = entry.get("+0x18") else {
+            continue;
+        };
+        let card_id = card
+            .as_u64()
+            .ok_or_else(|| asset_error(format!("invalid ranked card at +0x98[{index}].+0x18")))?;
+        // The producer supplies full card GUIDs. Rebuilding the type from
+        // the index would let an unrelated asset overwrite a bound card.
+        let Some(catalog) = catalog_for(card_id) else {
+            continue;
+        };
+        // An explicitly empty rotation is authoritative. Dropping malformed
+        // items here would instead publish a different, partial rotation.
+        let items = entry.get("+0xD8").and_then(Json::as_array).ok_or_else(|| {
+            asset_error(format!("invalid ranked map list at +0x98[{index}].+0xD8"))
+        })?;
+        let mut rotation = Vec::with_capacity(items.len());
+        for (slot, item) in items.iter().enumerate() {
+            let map = item
+                .as_u64()
+                .filter(|&guid| guid >> 48 == 0x0800)
+                .ok_or_else(|| {
+                    asset_error(format!(
+                        "invalid ranked map at +0x98[{index}].+0xD8[{slot}]"
+                    ))
+                })?;
+            rotation.push(map);
         }
+        maps.insert(catalog, rotation);
     }
     Ok(maps)
 }
@@ -858,3 +912,6 @@ fn title_case(text: &str) -> String {
     }
     out
 }
+
+#[cfg(test)]
+mod tests;

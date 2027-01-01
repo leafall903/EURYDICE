@@ -27,15 +27,32 @@ use crate::game_debug;
 use crate::patrol_script::PatrolScript;
 use crate::{
     game_clock::{GameClock, Step, next_tick_after},
-    game_connection::{GameConnections, Outgoing, Received, SILENCE_TIME, Timeout},
+    game_connection::{GameConnections, Outgoing, Received, Timeout},
     game_egress::SendError,
     game_ingress::MapReadiness,
     game_link::{ACK, KIND_FRAME, Packet},
-    game_timing::WorkerTiming,
+    game_timing::{RoomTiming, WorkerTiming},
     jam_codec::Schemas,
 };
 
 pub(super) const MAX_RECENT_FAULTS: usize = 64;
+
+mod load;
+#[cfg(test)]
+mod load_tests;
+#[cfg(test)]
+mod tests;
+
+enum FrameSendError {
+    Retiring,
+    Fault(RoomError),
+}
+
+impl From<RoomError> for FrameSendError {
+    fn from(error: RoomError) -> Self {
+        Self::Fault(error)
+    }
+}
 
 /// Shared lightweight tables accessed for sub-microsecond cipher/route ops.
 #[derive(Clone)]
@@ -48,7 +65,7 @@ pub(super) struct SharedRouterTables {
     pub(super) career_recorder: Arc<Mutex<Option<CareerRecorder>>>,
     pub(super) timing: Option<Arc<Mutex<WorkerTiming>>>,
     pub(super) start: Instant,
-    pub(super) exited_tx: mpsc::Sender<MatchId>,
+    pub(super) exited_tx: mpsc::Sender<(MatchId, thread::ThreadId)>,
     pub(super) seat_lifecycle_sink: Arc<Mutex<Option<super::SeatLifecycleSink>>>,
 }
 
@@ -77,6 +94,7 @@ pub(super) enum RoomCommand {
     Receive {
         received: Received,
         now: Duration,
+        queued_at: Option<Instant>,
     },
     Expire {
         connection: u32,
@@ -157,6 +175,7 @@ pub(super) enum RoomCommand {
     },
     #[cfg(feature = "inspector")]
     WorkshopHud {
+        owner: Option<u32>,
         reply: mpsc::SyncSender<Vec<u8>>,
     },
     #[cfg(any(test, feature = "inspector"))]
@@ -188,6 +207,8 @@ pub(super) enum RoomCommand {
     QueryThreadId {
         reply: mpsc::SyncSender<thread::ThreadId>,
     },
+    #[cfg(test)]
+    UnwindWorker,
     Shutdown,
 }
 
@@ -198,6 +219,10 @@ pub(super) struct ResidentRoomHandle {
 }
 
 impl ResidentRoomHandle {
+    pub(super) fn worker_id(&self) -> Option<thread::ThreadId> {
+        self.handle.as_ref().map(|worker| worker.thread().id())
+    }
+
     pub(super) fn spawn(id: MatchId, room: Room, tables: SharedRouterTables) -> io::Result<Self> {
         let (tx, rx) = mpsc::channel();
         let name = format!("orpheus-room-{:08x}", id[0] as u32);
@@ -217,15 +242,22 @@ impl ResidentRoomHandle {
     }
 
     pub(super) fn shutdown_and_join(&mut self) {
+        if self.handle.is_none() {
+            return;
+        }
         if let Err(err) = self.tx.send(RoomCommand::Shutdown) {
             orpheus_core::log_warn!("game_service", "room shutdown channel closed: {err}");
         }
+        self.join_exited();
+    }
+
+    /// Once the resident has reported its exit, its command receiver is no
+    /// longer serviced. Joining still observes any panic during teardown.
+    pub(super) fn join_exited(&mut self) {
         if let Some(handle) = self.handle.take() {
+            let worker = handle.thread().clone();
             if let Err(err) = handle.join() {
-                orpheus_core::log_warn!(
-                    "game_service",
-                    "room thread panicked on shutdown: {err:?}"
-                );
+                orpheus_core::log_warn!("game_service", "room thread {worker:?} panicked: {err:?}");
             }
         }
     }
@@ -245,11 +277,19 @@ struct ResidentRoom {
     order: IndexMap<u32, ()>,
     next_input_peer: Option<u32>,
     alive: bool,
+    timing: Option<Box<RoomTiming>>,
+    last_pressure_report: Option<Duration>,
+    #[cfg(test)]
+    simulation_gate: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl ResidentRoom {
     fn new(id: MatchId, room: Room, tables: SharedRouterTables) -> Self {
         Self {
+            timing: tables.timing.as_ref().map(|_| Box::default()),
+            last_pressure_report: None,
+            #[cfg(test)]
+            simulation_gate: None,
             id,
             room,
             tables,
@@ -261,6 +301,29 @@ impl ResidentRoom {
     }
 
     fn run(&mut self, rx: mpsc::Receiver<RoomCommand>) {
+        // A callback outside the per-stage guards can still unwind. Retire
+        // its seats before publishing the exit and preserve the join error.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.run_commands(rx);
+        }));
+        if result.is_err() {
+            self.fault_and_retire(RoomStage::Resident, None, RoomError::Panicked);
+        }
+        orpheus_core::log_debug!("room", "exiting resident thread match={:016x}", self.id[0]);
+        if self
+            .tables
+            .exited_tx
+            .send((self.id, thread::current().id()))
+            .is_err()
+        {
+            // Service shut down while room thread was exiting.
+        }
+        if let Err(payload) = result {
+            std::panic::resume_unwind(payload);
+        }
+    }
+
+    fn run_commands(&mut self, rx: mpsc::Receiver<RoomCommand>) {
         let _timer_guard = orpheus_launcher::HighResTimerGuard::acquire();
         let mut due = self.tables.start.elapsed();
         while self.alive {
@@ -304,15 +367,7 @@ impl ResidentRoom {
                     break;
                 };
                 due = next;
-                let sample =
-                    self.tables.timing.is_some() && !self.clock.draining() && self.world_started();
-                let began = sample.then(Instant::now);
-                self.tick(now, missed);
-                if let (Some(timing_lock), Some(began)) = (&self.tables.timing, began) {
-                    if let Ok(mut timing) = timing_lock.lock() {
-                        timing.record_tick(began.elapsed(), now - scheduled, missed);
-                    }
-                }
+                self.scheduled_tick(now, now - scheduled, missed);
                 if !self.alive {
                     break;
                 }
@@ -330,10 +385,6 @@ impl ResidentRoom {
                     self.alive = false;
                 }
             }
-        }
-        orpheus_core::log_debug!("room", "exiting resident thread match={:016x}", self.id[0]);
-        if self.tables.exited_tx.send(self.id).is_err() {
-            // Service shut down while room thread was exiting.
         }
     }
 
@@ -358,9 +409,35 @@ impl ResidentRoom {
         self.order.shift_remove(&connection);
     }
 
-    fn retire_all_links(&mut self) {
-        let mut connections: Vec<u32> = self.room.members.keys().copied().collect();
-        if let Ok(mut routes) = self.tables.routes.write() {
+    // Admission also locks routes before links. Keep the route guard until
+    // revocation finishes so a wrapped cursor cannot see a free route paired
+    // with an old transport. A stale member cannot revoke another room's seat.
+    fn revoke_links(&self, member: Option<u32>) {
+        let mut routes = self.tables.routes.write().unwrap_or_else(|error| {
+            orpheus_core::log_warn!("game_service", "route table poisoned during retirement");
+            error.into_inner()
+        });
+        let mut connections = Vec::new();
+        if let Some(conn) = member {
+            if routes.get(&conn).is_some_and(|owner| *owner != self.id) {
+                orpheus_core::log_warn!(
+                    "game_service",
+                    "retired seat {conn:08X} has another owner"
+                );
+                return;
+            }
+            routes.remove(&conn);
+            connections.push(conn);
+        } else {
+            // Members missing their route and routes missing their member
+            // must both be cleaned up on a fault.
+            connections.extend(
+                self.room
+                    .members
+                    .keys()
+                    .copied()
+                    .filter(|conn| !routes.contains_key(conn)),
+            );
             routes.retain(|&conn, &mut owner| {
                 if owner == self.id {
                     connections.push(conn);
@@ -370,13 +447,17 @@ impl ResidentRoom {
                 }
             });
         }
-        connections.sort_unstable();
-        connections.dedup();
-        if let Ok(mut links) = self.tables.links.lock() {
-            for conn in connections {
-                links.revoke(conn);
-            }
+        let mut links = self.tables.links.lock().unwrap_or_else(|error| {
+            orpheus_core::log_warn!("game_service", "link table poisoned during retirement");
+            error.into_inner()
+        });
+        for conn in connections {
+            links.revoke(conn);
         }
+    }
+
+    fn retire_all_links(&mut self) {
+        self.revoke_links(None);
         self.order.clear();
         self.next_input_peer = None;
         self.room.members.clear();
@@ -456,6 +537,9 @@ impl ResidentRoom {
         });
         self.flush_career_records();
         if done.is_some() {
+            if self.timing.is_some() {
+                self.observe_input_depth(self.tables.start.elapsed());
+            }
             super::host_control::emit_seat_lifecycle(
                 &self.tables,
                 self.id,
@@ -463,12 +547,7 @@ impl ResidentRoom {
                 player_name,
                 super::SeatLifecycleKind::Disconnected,
             );
-            if let Ok(mut links) = self.tables.links.lock() {
-                links.revoke(connection);
-            }
-            if let Ok(mut routes) = self.tables.routes.write() {
-                routes.remove(&connection);
-            }
+            self.revoke_links(Some(connection));
             self.remove_order(connection);
             if self.room.members.is_empty() {
                 self.alive = false;
@@ -545,10 +624,12 @@ impl ResidentRoom {
     }
 
     fn advance_input(&mut self, now: Duration) -> bool {
+        let depth = self.observe_input_depth(now);
         let ordered: Vec<_> = self.order.keys().copied().collect();
         if ordered.is_empty() || self.clock.draining() || self.room.is_paused() {
             return false;
         }
+        let input_sample = (depth > 0).then(Instant::now);
         let start = self
             .next_input_peer
             .and_then(|next| ordered.iter().position(|&id| id == next))
@@ -606,6 +687,15 @@ impl ResidentRoom {
                 .values()
                 .filter_map(|member| member.peer.as_ref())
                 .any(|peer| peer.world.has_input_work());
+        if let (Some(timing), Some(start)) = (&mut self.timing, input_sample) {
+            timing.record_input_turn(
+                now,
+                start.elapsed(),
+                depth,
+                INPUT_PER_TURN - remaining,
+                backlog,
+            );
+        }
         if let Some(timing_lock) = &self.tables.timing {
             if let Ok(mut timing) = timing_lock.lock() {
                 timing.record_input(
@@ -707,6 +797,11 @@ impl ResidentRoom {
                 }
             }
             if simulate {
+                let began = self.timing.as_ref().map(|_| Instant::now());
+                #[cfg(test)]
+                if let Some(wait) = self.simulation_gate.take() {
+                    wait();
+                }
                 self.run_stage(RoomStage::Bots, None, |room| {
                     room.advance_custom_mode(room_now)?;
                     if let Some(world) = &mut room.world {
@@ -796,6 +891,9 @@ impl ResidentRoom {
                 finish_out = self.run_stage(RoomStage::FinishTick, None, |room| {
                     room.finish_simulation(room_tick, room_now)
                 });
+                if let (Some(timing), Some(start)) = (&mut self.timing, began) {
+                    timing.simulation_us.record(start.elapsed());
+                }
                 if !self.alive {
                     return;
                 }
@@ -879,9 +977,11 @@ impl ResidentRoom {
                                 peer.world.queue_health(record.clone());
                             }
                         }
-                        for record in &res.health {
-                            peer.world.queue_health(record.clone());
-                        }
+                        peer.queue_replacements_and_health(
+                            &res.replacements,
+                            &res.health,
+                            room_now,
+                        );
                         for event in &res.player_events {
                             if let crate::game_combat::PlayerBodyEvent::ScriptHalted {
                                 owner,
@@ -893,13 +993,7 @@ impl ResidentRoom {
                             }
                         }
                         for &entity in &res.retired {
-                            peer.world.retire_enemy(entity);
-                        }
-                        if peer.world.world_started() {
-                            let expires = room_now.saturating_add(SILENCE_TIME);
-                            for replacement in &res.replacements {
-                                peer.queue_bot_replacement(replacement.clone(), expires);
-                            }
+                            peer.retire_enemy(entity);
                         }
                     }
                     Ok(leave)
@@ -924,10 +1018,11 @@ impl ResidentRoom {
             let links = Arc::clone(&self.tables.links);
             let tx_socket = Arc::clone(&self.tables.tx_socket);
             let schemas = Arc::clone(&self.tables.schemas);
-            self.run_stage(RoomStage::Send, Some(connection), |room| {
+            let began = self.timing.as_ref().map(|_| Instant::now());
+            let sent = self.run_stage(RoomStage::Send, Some(connection), |room| {
                 room.with_peer(connection, |room, peer, _| {
                     if !peer.open {
-                        return Ok(());
+                        return Ok(false);
                     }
                     let peer_high_rate = peer
                         .world
@@ -941,7 +1036,7 @@ impl ResidentRoom {
                             peer_high_rate,
                         );
                     if !send_frames && !high_rate {
-                        return Ok(());
+                        return Ok(false);
                     }
                     let reliable_only = drain || (!send_world && !high_rate);
                     if !reliable_only {
@@ -988,26 +1083,36 @@ impl ResidentRoom {
                                     RoomError::Invariant("link table lock poisoned")
                                 })?;
                                 let Some(mut sender) = guard.sender(connection) else {
-                                    return Err(RoomError::Invariant(
+                                    // The router can retire the link mid-tick. Do not
+                                    // commit a frame or detach the peer ahead of the
+                                    // queued terminal command (which may carry an ACK).
+                                    if guard.retirement_pending(connection) {
+                                        return Err(FrameSendError::Retiring);
+                                    }
+                                    return Err(FrameSendError::Fault(RoomError::Invariant(
                                         "scheduled peer has no active link",
-                                    ));
+                                    )));
                                 };
                                 sender.transmit(packet).map_err(RoomError::Link)?
                             };
-                            send_std(&tx_socket, outgoing).map_err(RoomError::Transport)
+                            send_std(&tx_socket, outgoing)
+                                .map_err(RoomError::Transport)
+                                .map_err(FrameSendError::Fault)
                         },
                     ) {
-                        Ok(_) => Ok(()),
+                        Ok(_) => Ok(true),
+                        Err(SendError::Transport(FrameSendError::Retiring)) => Ok(false),
                         Err(SendError::Select(error)) => Err(RoomError::Frame(error)),
-                        Err(SendError::Transport(RoomError::Transport(error)))
-                            if is_transient_udp_error(&error) =>
-                        {
-                            Ok(())
-                        }
-                        Err(SendError::Transport(error)) => Err(error),
+                        Err(SendError::Transport(FrameSendError::Fault(RoomError::Transport(
+                            error,
+                        )))) if is_transient_udp_error(&error) => Ok(false),
+                        Err(SendError::Transport(FrameSendError::Fault(error))) => Err(error),
                     }
                 })
             });
+            if let (Some(timing), Some(start), Some(true)) = (&mut self.timing, began, sent) {
+                timing.peer_frame_us.record(start.elapsed());
+            }
             if !self.alive {
                 return;
             }
@@ -1018,7 +1123,13 @@ impl ResidentRoom {
 
     fn handle_command(&mut self, command: RoomCommand) {
         match command {
-            RoomCommand::Receive { received, now } => self.handle_receive(received, now),
+            RoomCommand::Receive {
+                received,
+                now,
+                queued_at,
+            } => {
+                self.dispatch_receive(received, now, queued_at);
+            }
             RoomCommand::Expire { connection, reason } => {
                 orpheus_core::log_warn!(
                     "game_service",
@@ -1222,10 +1333,17 @@ impl ResidentRoom {
                 if reply.send(swapped).is_err() { /* receiver disconnected */ }
             }
             #[cfg(feature = "inspector")]
-            RoomCommand::WorkshopHud { reply } => {
+            RoomCommand::WorkshopHud { owner, reply } => {
                 let id = self.id;
                 if let Some(world) = &self.room.world {
-                    let overlay = world.scene.simulation().workshop_hud();
+                    let simulation = world.scene.simulation();
+                    let overlay = match owner {
+                        None => simulation.workshop_hud(),
+                        Some(id) if simulation.player_body_by_owner(id).is_some() => {
+                            simulation.workshop_hud_for(id)
+                        }
+                        Some(_) => return,
+                    };
                     if reply
                         .try_send(super::workshop_hud_json(Some(id), &overlay))
                         .is_err()
@@ -1240,6 +1358,7 @@ impl ResidentRoom {
             } => {
                 let id = self.id;
                 let room_clock_frame = self.clock.frame();
+                let timing = self.timing.clone();
                 let snapshot = self
                     .run_stage(RoomStage::Debug, None, |room| {
                         let Some(world) = &room.world else {
@@ -1261,6 +1380,7 @@ impl ResidentRoom {
                         Ok(Some((
                             game_debug::Room {
                                 id: format!("{:016X}{:016X}", id[0], id[1]),
+                                timing,
                                 map: format!("{:016X}", room.map.map_guid),
                                 name: room.map.name.clone(),
                                 actors,
@@ -1358,6 +1478,10 @@ impl ResidentRoom {
             #[cfg(test)]
             RoomCommand::QueryThreadId { reply } => {
                 if reply.send(thread::current().id()).is_err() { /* receiver disconnected */ }
+            }
+            #[cfg(test)]
+            RoomCommand::UnwindWorker => {
+                std::panic::resume_unwind(Box::new("synthetic resident failure"));
             }
             RoomCommand::Shutdown => {
                 self.retire_all_links();

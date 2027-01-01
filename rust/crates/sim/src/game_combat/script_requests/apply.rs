@@ -246,7 +246,10 @@ impl RoomSimulation {
         let boost_sources = request.apply_projectile_amplification();
         if request.entity == Entity::PLACEHOLDER
             && request.wire == source.wire
-            && matches!(request.effect, ScriptEffect::SpawnPet { .. })
+            && matches!(
+                request.effect,
+                ScriptEffect::SpawnPet { .. } | ScriptEffect::DespawnPet { .. }
+            )
         {
             request.entity = source.entity;
         }
@@ -283,11 +286,18 @@ impl RoomSimulation {
                         .clear(token);
                 }
             }
-            ScriptEffect::Health(effect, tags, scene_source) => {
-                let death = Death {
-                    killer: scene_source.unwrap_or(source.wire),
-                    ..death
+            ScriptEffect::Health(effect, tags, health_source) => {
+                let killer = match health_source {
+                    None => source.wire,
+                    Some(HealthSource::Placement(wire)) => wire,
+                    Some(HealthSource::Actor(actor)) => {
+                        if !self.room_body_generation_current(actor.wire, actor.entity) {
+                            return Ok(());
+                        }
+                        actor.wire
+                    }
                 };
+                let death = Death { killer, ..death };
                 if let HealthEffect::Damage(damage) = effect {
                     if self.pet(request.wire).is_some() || self.deployable(request.wire).is_some() {
                         let is_pet = self.pet(request.wire).is_some();
@@ -696,7 +706,20 @@ impl RoomSimulation {
                 }
             }
             ScriptEffect::DespawnPet { pet_id } => {
-                self.despawn_room_pet(pet_id);
+                if self.pet(pet_id).is_some_and(|pet| pet.owner == source.wire) {
+                    self.despawn_room_pet(pet_id);
+                }
+            }
+            ScriptEffect::RetireProjectile(actor) => {
+                if request.wire == source.wire
+                    && self.deployable(actor.wire).is_some_and(|dep| {
+                        dep.ecs_entity == actor.entity
+                            && dep.owner == source.wire
+                            && dep.native_projectile_token.is_some()
+                    })
+                {
+                    self.retire_projectile_controller(actor.wire);
+                }
             }
             ScriptEffect::Stun { ticks } => {
                 let same_team_other = source.wire != request.wire && {
@@ -1061,9 +1084,12 @@ impl RoomSimulation {
         if is_bot && !self.actors_index().players_by_wire.contains_key(&attacker) {
             return;
         }
+        let Some(speaker) = self.sample_health_body(speaker_wire) else {
+            return;
+        };
         let prev = self
-            .actor_entity_for_wire(speaker_wire)
-            .and_then(|e| self.world.get::<super::super::HurtVoiceHistoryComponent>(e))
+            .world
+            .get::<super::super::HurtVoiceHistoryComponent>(speaker.entity)
             .map(|h| (h.last_tick, h.variant));
         let cooldown = self.config().combat_voice.hurt_cooldown_ticks();
         if !killed
@@ -1078,23 +1104,13 @@ impl RoomSimulation {
             .count();
         let pick = prev.map_or(history_count, |(_, count)| count);
         let body = if is_bot {
-            self.actors_index()
-                .by_wire
-                .get(&speaker_wire)
-                .and_then(|&entity| {
-                    self.world
-                        .get::<BotState>(entity)
-                        .map(|state| state.bot.spawn.body)
-                })
+            self.world
+                .get::<BotState>(speaker.entity)
+                .map(|state| state.bot.spawn.body)
         } else {
-            self.actors_index()
-                .players_by_wire
-                .get(&speaker_wire)
-                .and_then(|&entity| {
-                    self.world
-                        .get::<PlayerBodyState>(entity)
-                        .map(|state| state.body_template)
-                })
+            self.world
+                .get::<PlayerBodyState>(speaker.entity)
+                .map(|state| state.body_template)
         };
         let Some((stimulus, line)) = self
             .config()
@@ -1104,24 +1120,23 @@ impl RoomSimulation {
             return;
         };
         let last_frame = prev.map_or(frame, |(last, _)| last.max(frame));
-        if let Some(entity) = self.actor_entity_for_wire(speaker_wire) {
-            self.world
-                .entity_mut(entity)
-                .insert(super::super::HurtVoiceHistoryComponent {
-                    last_tick: last_frame,
-                    variant: pick.wrapping_add(1),
-                });
-        }
-        self.push_voice_to_players(speaker_wire, stimulus, line, false);
+        self.world
+            .entity_mut(speaker.entity)
+            .insert(super::super::HurtVoiceHistoryComponent {
+                last_tick: last_frame,
+                variant: pick.wrapping_add(1),
+            });
+        self.push_voice_to_players(speaker.identity(), stimulus, line, false);
     }
 
     fn push_voice_to_players(
         &mut self,
-        speaker_wire: u32,
+        source: RoomBodyIdentity,
         stimulus: u64,
         line: u64,
         include_dead_speaker: bool,
     ) {
+        let speaker_wire = source.wire;
         let listeners: Vec<(u32, Entity)> = self
             .actors_index()
             .players_by_wire
@@ -1143,10 +1158,7 @@ impl RoomSimulation {
             self.events_mut().player_cues.push(PlayerRoomCue {
                 owner,
                 listener,
-                source: RoomBodyIdentity {
-                    wire: listener_wire,
-                    generation: player_entity.to_bits(),
-                },
+                source,
                 notice: CombatNotice::Voice {
                     anchor: speaker_wire,
                     speaker: speaker_wire,
@@ -1165,10 +1177,16 @@ impl RoomSimulation {
         victim_team: u8,
         frame: u32,
     ) {
+        let killer = self.resolve_player_owner(killer_wire);
+        crate::pvp_mode::PvpObjectiveRuntime::stage_death(
+            self,
+            killer.map_or(killer_wire, |(_, body)| body),
+            victim_wire,
+        );
         if killer_wire == victim_wire || !crate::script_expr::valid_entity(killer_wire) {
             return;
         }
-        let Some((_, killer_wire)) = self.resolve_player_owner(killer_wire) else {
+        let Some((_, killer_wire)) = killer else {
             return;
         };
         if killer_wire == victim_wire {

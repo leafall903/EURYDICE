@@ -1028,8 +1028,12 @@ impl RoomSimulation {
                                 pet.published_movement = true;
                             }
                         }
+                        // Possession can end on an admitted command ahead of
+                        // room time. Never replay a frame already run by the
+                        // owner or discard its remaining timers on FrameOrder.
+                        let frame_start = u64::from(tick) * crate::script_runtime::FRAME_MS;
                         (
-                            pet.component.take(),
+                            pet.component.take_if(|vm| vm.now_ms() <= frame_start),
                             pet.position,
                             pet.yaw,
                             pet.vitals.clone(),
@@ -1066,8 +1070,9 @@ impl RoomSimulation {
                     }
                     let mut host =
                         crate::room_script_world::RoomScriptWorld::new(&mut self.world, entity);
-                    let adv = component.advance_unposed(tick, false, &mut host);
-                    if adv.is_ok() {
+                    if let Err(error) = component.advance_unposed(tick, false, &mut host) {
+                        self.record_diagnostic(format!("pet {id:08X} tick {tick}: {error}"));
+                    } else {
                         let pose_update = graphs.as_deref().and_then(|graphs| {
                             pet_model_attachment::evaluate_pet_script_controls(
                                 &component, graphs, &mut host,

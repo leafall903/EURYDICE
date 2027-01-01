@@ -607,7 +607,11 @@ impl Evaluator {
                     return Ok(Value::Integer(0));
                 };
                 let mut buckets = vec![None; 8];
-                self.insert_authored_map(&mut buckets, 0x4065, Value::Asset(graph))?;
+                self.insert_authored_map(
+                    &mut buckets,
+                    u32::from(crate::schema::INLINE_ASSET_SLOT),
+                    Value::Asset(graph),
+                )?;
                 for row in array_field(definition, fields::HEALTH_POOL_CAPACITY)? {
                     if self::class(row) != Some("STUStatescriptSchemaEntry")
                         || !native_fields(row, &[fields::HEALTH_POOL_DESCRIPTOR, "m_value"])

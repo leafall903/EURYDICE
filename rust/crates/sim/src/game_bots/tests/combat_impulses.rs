@@ -347,6 +347,158 @@ fn stationary_bot_returns_to_anchor_and_restores_spawn_yaw_after_impulse() {
 }
 
 #[test]
+fn second_impulse_invalidates_the_return_leg_without_losing_home() {
+    let case: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/stock-anchor-recovery-v1.json"
+    ))
+    .unwrap();
+    let input = &case["input"];
+    let vector = |key: &str| serde_json::from_value::<[f64; 3]>(input[key].clone()).unwrap();
+    let mut bot = walker([0.0; 3]);
+    Arc::get_mut(&mut bot.spawn).unwrap().route.clear();
+    let settings = MoverSettings::default();
+    let floor = |_, _, top, bottom| (bottom <= 0.0 && 0.0 <= top).then_some(0.0);
+    bot.attach_collision(
+        &settings,
+        Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+        0x08,
+        floor,
+    );
+    let settle = |bot: &mut Bot, start: u32, impulse| {
+        bot.queue_velocity_changes(vec![(start, VelocityChange::Impulse(impulse))]);
+        let mut ground = floor;
+        for tick in start..start + 100 {
+            if !bot
+                .step_combat_motion(tick, &settings, &mut ground)
+                .unwrap()
+            {
+                assert!(tick > start);
+                return tick;
+            }
+        }
+        panic!("combat motion did not settle");
+    };
+    let home = bot.spawn.position;
+    let waypoint = vector("return_waypoint");
+    let first = settle(&mut bot, 12, vector("impulse"));
+    let landing = bot.position;
+    assert!(bot.rejoin_patrol(first, |start, goal| {
+        assert_eq!((start, goal), (landing, home));
+        PathQuery::Found(vec![start, waypoint, goal])
+    }));
+    assert_eq!(bot.target, Some(waypoint));
+    assert_eq!(bot.waypoints.front(), Some(&home));
+
+    bot.queue_velocity_changes(vec![(first + 1, VelocityChange::Impulse([0.0; 3]))]);
+    let mut ground = floor;
+    assert!(
+        !bot.step_combat_motion(first + 1, &settings, &mut ground)
+            .unwrap()
+    );
+    assert_eq!(bot.target, Some(waypoint));
+    assert_eq!(bot.waypoints.front(), Some(&home));
+
+    let second = settle(&mut bot, first + 2, vector("repeat_impulse"));
+    assert!(bot.position[2] < landing[2] - ARRIVED);
+    assert_eq!(bot.anchor_return, Some(home));
+    assert!(!bot.walking());
+    assert!(bot.waypoints.is_empty());
+    let retry = second.max(bot.rejoin_retry_tick);
+    let displaced = bot.position;
+    assert!(bot.rejoin_patrol(retry, |start, goal| {
+        assert_eq!((start, goal), (displaced, home));
+        PathQuery::NoPath
+    }));
+    let delay = u32::try_from(case["expected"]["retry_delay"].as_u64().unwrap()).unwrap();
+    assert_eq!(bot.rejoin_retry_tick, retry + delay);
+    assert!(bot.has_anchor_return());
+    assert!(!bot.rejoin_patrol(retry + 1, |_, _| panic!("retry before deadline")));
+    assert!(bot.rejoin_patrol(retry + delay, |start, goal| {
+        PathQuery::Found(vec![start, waypoint, goal])
+    }));
+    assert!(bot.walking());
+    bot.died(retry + delay + 1);
+    let replacement = bot.respawned(bot.entity + 1, retry + delay + 2);
+    for body in [&bot, &replacement] {
+        assert!(body.anchor_return.is_none());
+        assert!(!body.walking());
+        assert!(body.waypoints.is_empty());
+        assert_eq!(body.rejoin_retry_tick, 0);
+        assert_eq!(body.rejoin_failures, 0);
+    }
+}
+
+#[test]
+fn return_requires_the_anchor_floor_and_retries_a_missing_last_step() {
+    let case: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/stock-anchor-recovery-v1.json"
+    ))
+    .unwrap();
+    let point =
+        |name: &str| serde_json::from_value::<[f64; 3]>(case["input"][name].clone()).unwrap();
+    let delay = u32::try_from(case["expected"]["retry_delay"].as_u64().unwrap()).unwrap();
+    let patrol = PatrolScript::load().unwrap();
+    let make_bot = |position: [f64; 3]| {
+        let mut bot = walker([0.0; 3]);
+        Arc::get_mut(&mut bot.spawn).unwrap().route.clear();
+        bot.position = position;
+        bot.attach_collision(
+            &MoverSettings::default(),
+            Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+            0x08,
+            |_, _, _, _| Some(position[1]),
+        );
+        bot.yaw = 1.0;
+        bot.anchor_return = Some(bot.spawn.position);
+        bot
+    };
+
+    let landing = point("lower_landing");
+    let mut lower = make_bot(landing);
+    let home = lower.spawn.position;
+    let start = 10;
+    lower
+        .step(start, &patrol, |_, _, _, _| Some(landing[1]))
+        .unwrap();
+    assert_eq!((lower.anchor_return, lower.yaw), (Some(home), 1.0));
+    assert!(lower.rejoin_patrol(start + 1, |from, goal| {
+        assert_eq!((from, goal), (landing, home));
+        PathQuery::Found(vec![from])
+    }));
+    assert!(!lower.walking(), "a path snapped to the lower floor");
+    assert_eq!(lower.rejoin_retry_tick, start + 1 + delay);
+    assert!(!lower.rejoin_patrol(start + delay, |_, _| panic!("early replan")));
+    let waypoint = point("return_waypoint");
+    assert!(lower.rejoin_patrol(start + 1 + delay, |from, goal| {
+        PathQuery::Found(vec![from, waypoint, goal])
+    }));
+    assert_eq!(lower.target, Some(waypoint));
+    assert_eq!(lower.anchor_return, Some(home));
+
+    let near = point("near_anchor");
+    let mut bot = make_bot(near);
+    let mut anchor_checks = 0;
+    for tick in start..start + delay {
+        bot.step(tick, &patrol, |x, _, _, _| {
+            if x == home[0] {
+                anchor_checks += 1;
+                None
+            } else {
+                Some(near[1])
+            }
+        })
+        .unwrap();
+        assert_eq!((bot.anchor_return, bot.yaw), (Some(home), 1.0));
+    }
+    assert_eq!(anchor_checks, 1, "missing anchor must back off");
+    bot.step(start + delay, &patrol, |_, _, _, _| Some(home[1]))
+        .unwrap();
+    assert!(!bot.has_anchor_return());
+    assert_eq!(bot.yaw, f64::from(bot.spawn.yaw));
+    assert_eq!((bot.rejoin_retry_tick, bot.rejoin_failures), (0, 0));
+}
+
+#[test]
 fn respawned_bot_delays_hitbox_until_records_from() {
     let bot = self::walker([0.0, 0.0, 10.0]);
     assert!(bot.spawn_hitbox_ready(0));

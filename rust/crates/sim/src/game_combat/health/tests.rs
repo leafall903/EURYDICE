@@ -636,6 +636,14 @@ fn scripted_health_damage_emits_bot_and_player_hurt_voice_cues_and_ignores_heal(
     let cues = room.take_player_cues();
     assert_eq!(cues.len(), 2);
     assert_eq!(
+        cues[0].source,
+        room.sample_health_body(bot).unwrap().identity()
+    );
+    assert_eq!(
+        cues[1].source,
+        room.sample_health_body(player.entity).unwrap().identity()
+    );
+    assert_eq!(
         cues[0].notice,
         crate::game_combat_messages::CombatNotice::Voice {
             anchor: bot,
@@ -655,6 +663,72 @@ fn scripted_health_damage_emits_bot_and_player_hurt_voice_cues_and_ignores_heal(
             line: 0x0760_0000_0000_0006,
         }
     );
+}
+
+#[test]
+fn hurt_voice_delivery_tracks_speaker_and_listener_generations_independently() {
+    use crate::{
+        combat_voice::CombatVoiceCatalog, contact_world::ContactWorld, game_heroes::SOLDIER,
+        game_replication::BodyId, mover::Mover, mover_settings::MoverSettings,
+    };
+
+    let contract: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/hurt-voice-generation-v1.json"
+    ))
+    .unwrap();
+    assert_eq!(contract["case_id"], "hurt-voice-generation");
+    assert_eq!(contract["target_build"], 104319);
+    let catalog = CombatVoiceCatalog::from_json(&contract["input"]["catalog"].to_string()).unwrap();
+    let ticks: [u32; 5] = serde_json::from_value(contract["input"]["ticks"].clone()).unwrap();
+    let mut room = RoomSimulation::new(Vec::new()).unwrap();
+    room.set_combat_voice(Arc::new(catalog));
+    let player = |slot: u8, generation| {
+        let mover = Mover::new(
+            MoverSettings::default(),
+            Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+            [0.0; 3],
+            0,
+            0x08,
+        )
+        .unwrap();
+        let owner = 0xa000_0100 + (u32::from(slot) << 8);
+        let id = BodyId {
+            entity: owner + 1,
+            generation,
+        };
+        PlayerBodyState::new(id, owner, slot, 0, SOLDIER, mover, None, 1, None)
+    };
+    let speaker = room.spawn_player_body(player(0, 1)).unwrap().id;
+    let listener = room.spawn_player_body(player(1, 1)).unwrap().id;
+    let hurt = |room: &mut RoomSimulation, tick| {
+        room.record_actor_hurt_voice(speaker.entity, false, listener.entity, false, false, tick);
+    };
+    let mut counts = Vec::new();
+    for tick in &ticks[..2] {
+        hurt(&mut room, *tick);
+        counts.push(room.take_player_cues().len());
+    }
+
+    // At expiry both deliveries are queued. Reusing the speaker's wire before
+    // delivery invalidates both, even for the listener who stayed in the room.
+    hurt(&mut room, ticks[2]);
+    assert_eq!(room.events().player_cues.len(), 2);
+    let replacement = room.spawn_player_body(player(0, 2)).unwrap().id;
+    counts.push(room.take_player_cues().len());
+    hurt(&mut room, ticks[3]);
+    counts.push(room.take_player_cues().len());
+
+    // A listener change affects that delivery only.
+    hurt(&mut room, ticks[4]);
+    assert_eq!(room.events().player_cues.len(), 2);
+    room.spawn_player_body(player(1, 2)).unwrap();
+    let cues = room.take_player_cues();
+    counts.push(cues.len());
+    assert_eq!(
+        serde_json::json!(counts),
+        contract["expected"]["delivery_counts"]
+    );
+    assert_eq!(cues[0].listener, replacement);
 }
 
 #[test]

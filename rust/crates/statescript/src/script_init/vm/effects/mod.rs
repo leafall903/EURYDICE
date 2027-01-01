@@ -50,6 +50,30 @@ pub(in crate::script_init) fn timed_health_spread(node: &Node) -> bool {
         && !field(&node.fields, fields::SHAPE_FIELD_95F1FB0B).is_null()
 }
 
+/// A shared recipient state can continuously heal its own body on behalf
+/// of the actor that applied the status. Keep other self effects opt-in.
+pub(in crate::script_init) fn sourced_recipient_heal(node: &Node) -> bool {
+    let effect = field(&node.fields, "m_modifyHealth");
+    let period = field(&node.fields, fields::SHAPE_FIELD_95F1FB0B);
+    !node.server_only
+        && !node.client_only
+        && crate::script_init::shapes::is_self_target(node, fields::PROXIMITY_PARAM_C)
+        && field(&node.fields, fields::CART_TRACKING_PARAM_A).as_u64() == Some(1)
+        && field(&node.fields, fields::GRAPH_FIELD_DD792FF0).as_u64() == Some(3)
+        && field(&node.fields, fields::SPATIAL_QUERY_RADIUS).as_u64() == Some(0)
+        && script_expr::native_shape(period, "STUConfigVarInt", Some("m_value"))
+        && field(period, "m_value").as_i64().is_some_and(|v| v > 0)
+        && field(effect, fields::MODIFY_HEALTH_TYPE).as_u64() == Some(0)
+        && !field(effect, "m_loadout").is_null()
+        && matches!(
+            script_expr::dynamic(field(effect, "m_instigator")),
+            Ok(Some(Variable {
+                scope: Scope::Instance,
+                id: SCRIPT_SOURCE
+            }))
+        )
+}
+
 impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
     /// The authored spread period of a continuous ModifyHealth, in seconds.
     pub(in crate::script_init) fn modify_health_period(
@@ -893,6 +917,9 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         let id = key.instance;
         let site = self.site(id, node);
         let effect = field(&node.fields, "m_modifyHealth");
+        let beam = self
+            .state(key)
+            .is_some_and(|state| state.kind == StateKind::SummonerBeamDamage);
         let target_lvalue = script_expr::lvalue(field(&node.fields, fields::PROXIMITY_PARAM_C))
             .ok()
             .flatten()
@@ -947,6 +974,10 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         };
         let instigator = match self.evaluate(id, node, field(effect, "m_instigator"), None) {
             Some(Value::Entity(entity)) if script_expr::valid_entity(entity) => Some(entity),
+            _ if sourced_recipient_heal(node) => {
+                self.report(site, Issue::UnsupportedField("recipient heal source"));
+                return Ok(());
+            }
             _ => match self
                 .machine
                 .value(VarKey::Instance(key.instance, SCRIPT_SOURCE), None)
@@ -971,45 +1002,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                         stack: false,
                     });
             }
-            let mut amount = self
-                .evaluate(id, node, field(effect, "m_amount"), None)
-                .as_ref()
-                .and_then(script_expr::first_scalar)
-                .cloned()
-                .and_then(pool_number)
-                .filter(|amount| amount.is_finite() && *amount > 0.0)
-                .unwrap_or(0.0);
-            if let Some(ms) = elapsed_ms {
-                let Some(period) = self.modify_health_period(id, node) else {
-                    self.report(site, Issue::UnsupportedField("modify health period"));
-                    return Ok(());
-                };
-                amount = f64::from((amount / period * (ms as f64 / 1000.0)) as f32);
-                if !amount.is_finite() || amount <= 0.0 {
-                    amount = 0.0;
-                }
-            }
-            let delta = if amount > 0.0 {
-                if damage { -amount } else { amount }
-            } else {
-                0.0
-            };
-            let mut hit_tags = crate::script_init::HitTags::EMPTY;
-            for row in array_field(effect, fields::MODIFY_HEALTH_DAMAGE_TAGS) {
-                let tag_cfg = field(row, fields::DAMAGE_TAG_ASSET);
-                if let Some(guid) =
-                    asset_guid(field(tag_cfg, "m_identifier")).or_else(|| {
-                        match self.evaluate(id, node, tag_cfg, None) {
-                            Some(Value::Asset(g)) if g != 0 => Some(g),
-                            _ => None,
-                        }
-                    })
-                {
-                    if !hit_tags.push(guid) {
-                        self.report(site, Issue::UnsupportedField("hit tag capacity"));
-                    }
-                }
-            }
+            let terms = self.target_health_terms(site, node, effect, elapsed_ms);
             if let Some(tk) = target_lvalue {
                 if let Some(list) = self.machine.links.get_mut(&tk) {
                     list.pop();
@@ -1018,15 +1011,31 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                     }
                 }
             }
+            let Some((amount, hit_tags)) = terms else {
+                return Ok(());
+            };
+            if beam && amount == 0.0 {
+                self.report(
+                    site,
+                    Issue::UnsupportedField("Summoner beam damage service"),
+                );
+                return Ok(());
+            }
+            let delta = if amount > 0.0 {
+                if damage { -amount } else { amount }
+            } else {
+                0.0
+            };
             let impulse = direct_knockback.or_else(|| {
                 let kb = knockback.as_ref()?;
                 let origin = kb_origin?;
                 let target_pos = self.world.position(target)?;
-                let target_scale = self
-                    .world
-                    .combat()
-                    .map_or(0.0, |__w| __w.entity_knockback_scale(site, target))
-                    as f32;
+                // A fully resisted radial effect must not publish a contact
+                // solely for knockback. Positive scaling belongs to the mover.
+                let scale = self.world.combat()?.entity_knockback_scale(site, target);
+                if !scale.is_finite() || scale <= 0.0 {
+                    return None;
+                }
                 let [dx, dy, dz] = std::array::from_fn(|axis| target_pos[axis] - origin[axis]);
                 let distance = dx.hypot(dy).hypot(dz);
                 if dx == 0.0 && dz == 0.0 {
@@ -1035,16 +1044,22 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                         .movement()
                         .and_then(|__w| __w.forward(site.entity))
                         .unwrap_or([0.0; 3]);
-                    kb.radial_delta([forward[0], forward[2]], distance, true, target_scale)
+                    kb.radial_delta([forward[0], forward[2]], distance, true, 1.0)
                 } else {
-                    kb.radial_delta([dx, dz], distance, true, target_scale)
+                    kb.radial_delta([dx, dz], distance, true, 1.0)
                 }
             });
             if delta != 0.0 || impulse.is_some() {
                 if let Some(combat) = self.world.combat_mut() {
-                    let _applied = combat.queue_modify_health_with_instigator(
+                    let applied = combat.queue_modify_health_with_instigator(
                         site, instigator, target, delta, impulse, loadout, hit_tags,
                     );
+                    if beam && !applied {
+                        self.report(
+                            site,
+                            Issue::UnsupportedField("Summoner beam damage service"),
+                        );
+                    }
                 } else {
                     self.report(site, Issue::UnsupportedField("modify health service"));
                 }
@@ -1186,6 +1201,10 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         } else {
             match self.evaluate(id, node, end_field, None) {
                 Some(Value::Vector(v)) if v.iter().all(|a| a.is_finite()) => Some(v),
+                _ if origin == 0 => {
+                    self.report(site, Issue::UnsupportedField("tracked target sweep end"));
+                    return self.publish_tracked_targets(key, node, Vec::new());
+                }
                 _ => None,
             }
         };

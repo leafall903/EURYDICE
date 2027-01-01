@@ -3,6 +3,11 @@ use std::{collections::HashMap, sync::Arc};
 use super::*;
 use crate::game_combat::tests::fixture_ground;
 
+mod beam_ticks;
+mod owner_messages;
+mod pet_admission;
+mod projectile_retirement;
+
 #[test]
 fn room_cues_reach_only_selected_live_player_generations() {
     use crate::{

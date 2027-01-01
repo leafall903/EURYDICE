@@ -2,6 +2,7 @@ use super::*;
 
 const TARGET: u32 = 1;
 const CONTINUED: u32 = 2;
+const TAG_VARIABLE: u32 = 3;
 const ADD_TAG: &str = "STU_3E5D9838";
 const REMOVE_TAG: &str = "STU_85438EDF";
 
@@ -114,12 +115,7 @@ fn action_graph(index: u32, add: &str, remove: &str, tag: &Json, target: &Json) 
     graph(index, nodes, json!([]), json!([0, 3]))
 }
 
-#[test]
-fn message_action_grants_an_entity_lifetime_tag_before_continuing() {
-    fn entity(value: &Json) -> Option<u32> {
-        u32::try_from(value.as_u64()?).ok()
-    }
-
+fn contract() -> Json {
     let fixture: Json = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../../fixtures/behavior/statescript-entity-lifetime-target-tag-v1.json"
@@ -131,6 +127,218 @@ fn message_action_grants_an_entity_lifetime_tag_before_continuing() {
         "statescript-entity-lifetime-target-tag.synthetic.v1"
     );
     assert_eq!(fixture["evidence"], "synthetic-rust");
+    fixture
+}
+
+#[test]
+fn target_tag_actions_read_live_instance_overrides_and_same_frame_writes() {
+    let fixture = contract();
+    let owner = fixture["owner"].as_u64().unwrap() as u32;
+    let guid =
+        |key: &str| orpheus_runtime::format::parse_guid(fixture[key].as_str().unwrap()).unwrap();
+    let a = guid("tag");
+    let b = guid("other_tag");
+    assert_ne!(a, b);
+    let index = fixture["graphs"][0].as_u64().unwrap() as u32;
+    let mut graph = action_graph(
+        index,
+        fixture["message"].as_str().unwrap(),
+        fixture["remove_message"].as_str().unwrap(),
+        &fixture["tag"],
+        &json!({"$":"STU_B5A0CAF0"}),
+    );
+    for pos in [1, 4] {
+        graph["nodes"][pos]["fields"]["m_targetTags"] = var(TAG_VARIABLE, false);
+    }
+    graph["nodes"][3]["fields"]["m_params"] = json!([{
+        "m_B5051BCE":"0x0A40000000000007","m_out_Var":var(TAG_VARIABLE,false)
+    }]);
+    let mut roots = vec![Root::new(1, index), Root::new(2, index)];
+    for (root, tag) in roots.iter_mut().zip([a, b]) {
+        root.variables.insert(TAG_VARIABLE, Value::Asset(tag));
+    }
+    let mut world = TagWorld {
+        admitted: true,
+        live_tags: BTreeMap::from([(owner, BTreeSet::new())]),
+        requests: Vec::new(),
+    };
+    let mut component = Component::start(
+        Arc::new(store(vec![graph])),
+        owner,
+        Variables::new(),
+        roots,
+        0,
+        &mut world,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    for id in [1, 2] {
+        assert_eq!(
+            component
+                .queue_message(id, guid("message"), Variables::new())
+                .unwrap(),
+            1
+        );
+        component.run_now(&mut world).unwrap();
+    }
+    assert_eq!(world.live_tags[&owner], BTreeSet::from([a, b]));
+    assert_eq!(
+        component
+            .queue_message(
+                2,
+                guid("remove_message"),
+                Variables::from([(7, Value::Asset(a))])
+            )
+            .unwrap(),
+        1
+    );
+    component.run_now(&mut world).unwrap();
+    assert_eq!(world.live_tags[&owner], BTreeSet::from([b]));
+    let requests: Vec<_> = world
+        .requests
+        .iter()
+        .map(|(site, target, tag, add)| (site.instance, *target, *tag, *add))
+        .collect();
+    assert_eq!(
+        requests,
+        vec![
+            (1, owner, a, true),
+            (2, owner, b, true),
+            (2, owner, a, false)
+        ]
+    );
+    let snapshot = component.snapshot().unwrap();
+    assert!(
+        snapshot.diagnostics.is_empty(),
+        "{:?}",
+        snapshot.diagnostics
+    );
+    assert_eq!(snapshot.variables[&CONTINUED], Value::Bool(false));
+    assert!(!snapshot.variables.contains_key(&TAG_VARIABLE));
+}
+
+#[test]
+fn retiring_one_tag_subgraph_discards_its_override_and_preserves_its_sibling() {
+    let fixture = contract();
+    let owner = fixture["owner"].as_u64().unwrap() as u32;
+    let guid =
+        |key: &str| orpheus_runtime::format::parse_guid(fixture[key].as_str().unwrap()).unwrap();
+    let parent_index = fixture["graphs"][1].as_u64().unwrap() as u32;
+    let mut child = action_graph(
+        fixture["graphs"][0].as_u64().unwrap() as u32,
+        fixture["message"].as_str().unwrap(),
+        fixture["remove_message"].as_str().unwrap(),
+        &fixture["other_tag"],
+        &json!({"$":"STU_B5A0CAF0"}),
+    );
+    for pos in [1, 4] {
+        child["nodes"][pos]["fields"]["m_targetTags"] = var(TAG_VARIABLE, false);
+    }
+    let parent = graph(
+        parent_index,
+        vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({
+                    "m_outPlug":plug(&[(1,"m_beginPlug")], &[])
+                }),
+            ),
+            node(
+                1,
+                "STU_818FAE46",
+                Some(0),
+                json!({
+                    "m_36F7B64C":{"$":"STU_9DB46B98","m_6525E98B":{
+                        "$":"STUStatescriptGraphWithOverrides","m_graph":fixture["child_graph"],
+                        "m_75408640":0,"m_1EB5A024":[{
+                            "$":"STUStatescriptSchemaEntry","m_0D09D2D9":fixture["child_tag_slot"],
+                            "m_value":var(77,false)
+                        }]
+                    }}
+                }),
+            ),
+        ],
+        json!([1]),
+        json!([0]),
+    );
+    let a = guid("tag");
+    let b = guid("other_tag");
+    let mut roots = vec![Root::new(1, parent_index), Root::new(2, parent_index)];
+    for (root, tag) in roots.iter_mut().zip([a, b]) {
+        root.variables.insert(77, Value::Asset(tag));
+    }
+    let mut world = TagWorld {
+        admitted: true,
+        live_tags: BTreeMap::from([(owner, BTreeSet::new())]),
+        requests: Vec::new(),
+    };
+    let mut vm = Component::start_with_public_schema(
+        Arc::new(store(vec![parent, child])),
+        owner,
+        Variables::new(),
+        roots,
+        0,
+        &mut world,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    let snapshot = vm.snapshot().unwrap();
+    assert!(
+        snapshot.diagnostics.is_empty(),
+        "{:?}",
+        snapshot.diagnostics
+    );
+    let [retired, live] = [1, 2].map(|root| {
+        snapshot
+            .instances
+            .iter()
+            .find_map(|(&id, item)| (item.parent == Some((root, 0))).then_some(id))
+            .unwrap()
+    });
+    assert_eq!(
+        snapshot.instances[&retired].variables[&TAG_VARIABLE],
+        Value::Asset(a)
+    );
+    assert_eq!(
+        snapshot.instances[&live].variables[&TAG_VARIABLE],
+        Value::Asset(b)
+    );
+    vm.end_state(1, 0, &mut world).unwrap();
+    vm.run_now(&mut world).unwrap();
+    assert_eq!(
+        vm.queue_message(retired, guid("message"), Variables::new())
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        vm.queue_entity_message(guid("message"), Variables::new())
+            .unwrap(),
+        1
+    );
+    vm.run_now(&mut world).unwrap();
+    assert_eq!(world.requests.len(), 1);
+    assert_eq!(world.requests[0].0.instance, live);
+    assert_eq!(world.live_tags[&owner], BTreeSet::from([b]));
+    let snapshot = vm.snapshot().unwrap();
+    assert!(
+        snapshot.diagnostics.is_empty(),
+        "{:?}",
+        snapshot.diagnostics
+    );
+    assert!(!snapshot.instances.contains_key(&retired));
+    assert!(!snapshot.variables.contains_key(&TAG_VARIABLE));
+    assert_eq!(snapshot.variables[&CONTINUED], Value::Bool(true));
+}
+
+#[test]
+fn message_action_grants_an_entity_lifetime_tag_before_continuing() {
+    fn entity(value: &Json) -> Option<u32> {
+        u32::try_from(value.as_u64()?).ok()
+    }
+
+    let fixture = contract();
     let owner = entity(&fixture["owner"]).unwrap();
     let second = entity(&fixture["second_entity"]).unwrap();
     let add = fixture["message"].as_str().unwrap();
@@ -142,27 +350,40 @@ fn message_action_grants_an_entity_lifetime_tag_before_continuing() {
     for index in fixture["graphs"].as_array().unwrap() {
         let index = entity(index).unwrap();
         for case in fixture["cases"].as_array().unwrap() {
-            if case["generic_player_runtime"] == true {
-                // Dual-engine `admits_generic_player_runtime` bypass was removed in C-01:
-                // unadmitted hosts must strictly reject with `UnsupportedAction`.
-                continue;
-            }
             let removes = case["remove"] == true;
             let input = entity(&case["entity"])
                 .map(Value::Entity)
                 .or_else(|| case["integer_operand"].as_i64().map(Value::Integer));
-            let target = if input.is_some() {
+            let mut target = if input.is_some() {
                 var(TARGET, true)
             } else {
                 json!({"$":"STU_B5A0CAF0"})
             };
-            let graph = action_graph(
-                index,
-                add,
-                remove,
-                case.get("tag").unwrap_or(&fixture["tag"]),
-                &target,
-            );
+            if let Some(slot) = case.get("target_slot") {
+                target["m_identifier"] = slot.clone();
+            }
+            let operand = case.get("tag").unwrap_or(&fixture["tag"]);
+            let mut graph = action_graph(index, add, remove, operand, &target);
+            let mut initial: Variables = input.into_iter().map(|value| (TARGET, value)).collect();
+            if let Some(kind) = case["dynamic"].as_str() {
+                let guid = orpheus_runtime::format::parse_guid(operand.as_str().unwrap()).unwrap();
+                let value = match kind {
+                    "asset" => Value::Asset(guid),
+                    "integer" => Value::Integer(i64::try_from(guid).unwrap()),
+                    _ => panic!("unknown tag input {case}"),
+                };
+                initial.insert(TAG_VARIABLE, value);
+                let mut tag_var = var(TAG_VARIABLE, true);
+                if let Some(slot) = case.get("tag_slot") {
+                    tag_var["m_identifier"] = slot.clone();
+                }
+                if let Some(scope) = case.get("tag_scope") {
+                    tag_var["m_60DB8F99"] = scope.clone();
+                }
+                for position in [1, 4] {
+                    graph["nodes"][position]["fields"]["m_targetTags"] = tag_var.clone();
+                }
+            }
             let graph_store = Arc::new(store(vec![graph]));
             let mut world = TagWorld {
                 admitted: case["admitted"].as_bool().unwrap_or(true),
@@ -172,7 +393,7 @@ fn message_action_grants_an_entity_lifetime_tag_before_continuing() {
             let mut component = Component::start(
                 graph_store,
                 owner,
-                input.into_iter().map(|value| (TARGET, value)).collect(),
+                initial,
                 vec![Root::new(1, index)],
                 0,
                 &mut world,

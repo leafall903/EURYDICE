@@ -102,7 +102,7 @@ fn presentation_effects_store_capped_ids_and_emit() {
     let program = parse_workshop("rule(\"r\") { event { Ongoing - Global; } actions { Create Effect(Red, Spark, Vector(0, 0, 0), 1); } }").expect("parses");
     let mut vm = WorkshopVm::new(program);
     let effects = vm.step_tick(&WorkshopWorldSnapshot::default());
-    assert_eq!(vm.last_created_entity, 1);
+    assert_eq!(vm.last_created(None).entity, 1);
     assert_eq!(vm.created_entities.len(), 1);
     assert!(
         effects

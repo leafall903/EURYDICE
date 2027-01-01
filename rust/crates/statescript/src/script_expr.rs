@@ -1116,7 +1116,7 @@ pub(crate) fn contains(container: &Value, value: &Value) -> bool {
     }
 }
 
-fn index(object: Value, index: &Value) -> Value {
+pub(crate) fn index(object: Value, index: &Value) -> Value {
     if let Value::IdentifierMap(map) = object {
         return map
             .entries()
