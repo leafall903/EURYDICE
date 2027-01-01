@@ -225,6 +225,133 @@ fn trig_units_quadrants_and_shortest_turns_are_distinct() {
 }
 
 #[test]
+fn inverse_trig_fixture_guards_domain_non_finite_and_missing_args() {
+    let raw = include_str!("../../../../fixtures/behavior/workshop-inverse-trig-v1.json");
+    let extract_section = |key: &str, open: char, close: char| -> &str {
+        let needle = format!("\"{key}\": {open}");
+        let start = raw
+            .find(&needle)
+            .map(|i| i + needle.len())
+            .unwrap_or_else(|| panic!("missing section {key}"));
+        let rest = &raw[start..];
+        let mut depth = 1usize;
+        let mut in_str = false;
+        let mut escape = false;
+        for (idx, ch) in rest.char_indices() {
+            if in_str {
+                if escape {
+                    escape = false;
+                } else if ch == '\\' {
+                    escape = true;
+                } else if ch == '"' {
+                    in_str = false;
+                }
+                continue;
+            }
+            match ch {
+                '"' => in_str = true,
+                c if c == open => depth += 1,
+                c if c == close => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return &rest[..idx];
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("unterminated section {key}");
+    };
+    let unquote = |s: &str| -> String {
+        let trimmed = s.trim().trim_end_matches(',').trim();
+        let inner = trimmed
+            .strip_prefix('"')
+            .and_then(|t| t.strip_suffix('"'))
+            .unwrap_or_else(|| panic!("expected quoted string, got {trimmed}"));
+        inner.replace("\\\"", "\"")
+    };
+
+    let source = extract_section("script", '[', ']')
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(unquote)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let program = parse_workshop(&source).expect("parse inverse trig fixture");
+    assert_eq!(program.unknown_summary_line(), None);
+    let mut vm = WorkshopVm::new(program);
+    vm.step_tick(&sample_world());
+
+    let mut checked_numbers = 0usize;
+    for line in extract_section("expected_numbers", '{', '}').lines() {
+        let trimmed = line.trim().trim_end_matches(',');
+        if trimmed.is_empty() {
+            continue;
+        }
+        let (k, v) = trimmed.split_once(':').expect("key: value line");
+        let name = unquote(k);
+        let expected: f64 = v.trim().parse().expect("numeric expectation");
+        let actual = match vm.global_var(&name) {
+            Some(WorkshopValue::Number(n)) => *n,
+            other => panic!("expected number for {name}, got {other:?}"),
+        };
+        assert!(
+            actual.is_finite(),
+            "expected finite value for {name}, got {actual}"
+        );
+        assert!(
+            (actual - expected).abs() < 1e-5,
+            "{name}: expected {expected}, got {actual}"
+        );
+        checked_numbers += 1;
+    }
+    assert!(checked_numbers >= 40, "expected >= 40 checked numbers");
+
+    let mut checked_nulls = 0usize;
+    for line in extract_section("expected_nulls", '[', ']').lines() {
+        let trimmed = line.trim().trim_end_matches(',');
+        if trimmed.is_empty() {
+            continue;
+        }
+        let name = unquote(trimmed);
+        assert_eq!(vm.global_var(&name), Some(&WorkshopValue::Null), "{name}");
+        checked_nulls += 1;
+    }
+    assert!(checked_nulls >= 3, "expected >= 3 checked nulls");
+
+    let mut checked_pairs = 0usize;
+    for line in extract_section("rad_deg_pairs", '[', ']').lines() {
+        let trimmed = line
+            .trim()
+            .trim_end_matches(',')
+            .trim_start_matches('[')
+            .trim_end_matches(']');
+        if trimmed.is_empty() {
+            continue;
+        }
+        let (deg_raw, rad_raw) = trimmed.split_once(',').expect("pair");
+        let deg_name = unquote(deg_raw);
+        let rad_name = unquote(rad_raw);
+        let deg = match vm.global_var(&deg_name) {
+            Some(WorkshopValue::Number(n)) => *n,
+            other => panic!("expected number for {deg_name}, got {other:?}"),
+        };
+        let rad = match vm.global_var(&rad_name) {
+            Some(WorkshopValue::Number(n)) => *n,
+            other => panic!("expected number for {rad_name}, got {other:?}"),
+        };
+        assert!(
+            (deg - rad.to_degrees()).abs() < 1e-4,
+            "{deg_name} ({deg}) != {rad_name}.to_degrees() ({})",
+            rad.to_degrees()
+        );
+        checked_pairs += 1;
+    }
+    assert!(checked_pairs >= 15, "expected >= 15 deg/rad pairs");
+}
+
+#[test]
 fn vector_angles_keep_displacement_length_and_pitch_sign() {
     let vm = run_values(
         r#"
