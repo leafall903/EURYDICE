@@ -124,3 +124,96 @@ fn translated_texts_keep_their_letters_and_values() {
     );
     assert_eq!(first[0].text, "击杀：1");
 }
+
+#[test]
+fn viewer_local_fixture_separates_host_event_player_and_viewer() {
+    use crate::{WorkshopExpr, WorkshopValue};
+
+    let raw = include_str!("../../../../fixtures/behavior/workshop-viewer-v1.json");
+    let start = raw
+        .find("\"script\": [")
+        .map(|i| i + "\"script\": [".len())
+        .expect("script array");
+    let end = raw[start..].find("\n  ]").expect("script end") + start;
+    let source = raw[start..end]
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let trimmed = line.trim_end_matches(',').trim();
+            trimmed
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .expect("quoted line")
+                .replace("\\\"", "\"")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let program = parse_workshop(&source).expect("parse viewer fixture");
+    assert_eq!(program.unknown_summary_line(), None);
+    let mut vm = WorkshopVm::new(program);
+    let world = WorkshopWorldSnapshot {
+        tick: 1,
+        players: vec![
+            WorkshopPlayerState {
+                entity: 30,
+                slot: 0,
+                is_dummy_bot: true,
+                alive: true,
+                ..Default::default()
+            },
+            WorkshopPlayerState {
+                entity: 10,
+                slot: 0,
+                is_dummy_bot: false,
+                alive: true,
+                ..Default::default()
+            },
+            WorkshopPlayerState {
+                entity: 20,
+                slot: 1,
+                is_dummy_bot: false,
+                alive: true,
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    vm.step_tick(&world);
+
+    // Shared action runs once per tick, not once per viewer.
+    assert_eq!(
+        vm.global_var("ExecCount"),
+        Some(&WorkshopValue::Number(1.0))
+    );
+    assert_eq!(vm.global_var("Host"), Some(&WorkshopValue::Entity(10)));
+
+    let host_expr = WorkshopExpr::Ident("Host Player".to_owned());
+    let local_expr = WorkshopExpr::Ident("Local Player".to_owned());
+    let event_expr = WorkshopExpr::EventPlayer;
+
+    // Host resolves to lowest-slot human (10) for both viewers (ignoring dummy bot 30).
+    assert_eq!(
+        vm.eval_for_viewer(&host_expr, &world, Some(20), 10),
+        WorkshopValue::Entity(10)
+    );
+    assert_eq!(
+        vm.eval_for_viewer(&host_expr, &world, Some(10), 20),
+        WorkshopValue::Entity(10)
+    );
+    // Local Player follows viewer independently of Event Player and Host Player.
+    assert_eq!(
+        vm.eval_for_viewer(&local_expr, &world, Some(20), 10),
+        WorkshopValue::Entity(10)
+    );
+    assert_eq!(
+        vm.eval_for_viewer(&local_expr, &world, Some(10), 20),
+        WorkshopValue::Entity(20)
+    );
+    // Event Player stays bound to the rule's owning player.
+    assert_eq!(
+        vm.eval_for_viewer(&event_expr, &world, Some(10), 20),
+        WorkshopValue::Entity(10)
+    );
+}
