@@ -17,6 +17,9 @@ mod win_inject;
 #[cfg_attr(windows, allow(unsafe_code))]
 mod win_timer;
 
+pub use orpheus_assets::cache::{
+    ClientPreflightIssue, ClientPreflightReport, check_client_preflight,
+};
 pub use settings_ini::{MAX_174_FPS, MIN_174_FPS};
 pub use win_timer::HighResTimerGuard;
 

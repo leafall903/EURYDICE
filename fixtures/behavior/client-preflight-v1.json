@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "case_id": "client-preflight-v1",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "Pending live-client verification of prelaunch identity and architecture checks.",
+  "source": "Synthetic client preflight cases using minimal PE headers and build metadata rows.",
+  "cases": [
+    {
+      "id": "valid_x64",
+      "write_exe": true,
+      "pe_machine": 34404,
+      "version": "1.74.0.0.104319",
+      "build_key": "0123456789abcdef0123456789abcdef",
+      "expect_ok": true,
+      "expect_issue": null
+    },
+    {
+      "id": "missing_executable",
+      "write_exe": false,
+      "pe_machine": null,
+      "version": "1.74.0.0.104319",
+      "build_key": "0123456789abcdef0123456789abcdef",
+      "expect_ok": false,
+      "expect_issue": "missing_executable"
+    },
+    {
+      "id": "bad_version",
+      "write_exe": true,
+      "pe_machine": 34404,
+      "version": "1.73.0.0.100000",
+      "build_key": "0123456789abcdef0123456789abcdef",
+      "expect_ok": false,
+      "expect_issue": "invalid_build_identity"
+    },
+    {
+      "id": "wrong_arch_x86",
+      "write_exe": true,
+      "pe_machine": 332,
+      "version": "1.74.0.0.104319",
+      "build_key": "0123456789abcdef0123456789abcdef",
+      "expect_ok": false,
+      "expect_issue": "architecture_mismatch"
+    }
+  ]
+}
