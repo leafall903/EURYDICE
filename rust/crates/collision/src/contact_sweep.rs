@@ -397,6 +397,244 @@ mod tests {
     const FLOOR: [Vec3; 3] = [[-3.0, 0.0, -3.0], [0.0, 0.0, 3.0], [3.0, 0.0, -3.0]];
     const POINT: [Vec3; 1] = [[0.0; 3]];
 
+    #[derive(serde::Deserialize, Debug, Copy, Clone)]
+    struct Crossing {
+        start: Vec3,
+        end: Vec3,
+        fraction: f32,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Miss {
+        name: String,
+        start: Vec3,
+        end: Vec3,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Boundaries {
+        mask: u16,
+        radius: f32,
+        floor: [Vec3; 3],
+        down: Crossing,
+        crossings: [Crossing; 4],
+        misses: [Miss; 7],
+        degenerate: [[Vec3; 3]; 2],
+        far_y: f32,
+    }
+
+    fn boundaries() -> Boundaries {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../fixtures/behavior/contact-sweep-boundaries-v1.json"
+        ))
+        .unwrap();
+        assert_eq!(fixture["schema_version"], 1);
+        assert_eq!(fixture["case_id"], "contact-sweep-boundaries-v1");
+        serde_json::from_value(fixture["input"].clone()).unwrap()
+    }
+
+    impl Boundaries {
+        fn mesh(&self, faces: &[[Vec3; 3]]) -> ContactMesh {
+            let triangles = (0..faces.len())
+                .map(|i| {
+                    let first = i32::try_from(i * 3).unwrap();
+                    Triangle {
+                        corners: [first, first + 1, first + 2],
+                        wings: [-1; 3],
+                        mask: self.mask,
+                        surface: 0,
+                    }
+                })
+                .collect();
+            let vertices = faces.iter().flatten().copied().collect();
+            ContactMesh::new(
+                Mesh {
+                    vertices,
+                    triangles,
+                },
+                [1.0; 3],
+                self.mask,
+            )
+            .unwrap()
+        }
+
+        // All faces have the probe's mask. Cast every face over the full interval
+        // without using the grid, SAT or a previous hit's fraction as a cutoff.
+        fn sweep(&self, faces: &[[Vec3; 3]], start: Vec3, end: Vec3) -> Option<MeshHit> {
+            let probe = MeshProbe {
+                points: &POINT,
+                radius: self.radius,
+                start,
+                end,
+                category: self.mask,
+            };
+            let mesh = self.mesh(faces);
+            let actual = mesh_sweep(&mesh, ContactFrame::IDENTITY, probe, 1.0).unwrap();
+            let b = CastShape {
+                points: &POINT,
+                radius: self.radius,
+                frame: Some(frame(start)),
+            };
+            let options = CastOptions {
+                translation: sub(end, start),
+                max_fraction: 1.0,
+                hit_touching: false,
+                shrink: false,
+            };
+            let unpruned = faces
+                .iter()
+                .enumerate()
+                .filter_map(|(i, points)| {
+                    let a = CastShape {
+                        points,
+                        radius: SKIN,
+                        frame: None,
+                    };
+                    shape_cast(a, b, options).unwrap().map(|hit| MeshHit {
+                        hit,
+                        triangle: i as u32,
+                    })
+                })
+                .min_by(|a, b| a.hit.fraction.total_cmp(&b.hit.fraction));
+            assert_eq!(actual, unpruned, "frame 0: {start:?} -> {end:?}, {faces:?}");
+            assert_eq!(
+                mesh_sweep(&mesh, ContactFrame::IDENTITY, probe, 1.0).unwrap(),
+                actual
+            );
+            actual
+        }
+
+        fn crossing(&self, faces: &[[Vec3; 3]], path: Crossing, triangle: u32) {
+            let Crossing {
+                start,
+                end,
+                fraction,
+            } = path;
+            let actual = self
+                .sweep(faces, start, end)
+                .expect("frame 0: missing contact");
+            let direction = sub(end, start);
+            let side = start[1].signum();
+            // All expected winners are y=0 faces. Check the analytic time and
+            // padded witness in metres using the cast's existing distance budget.
+            let analytic = (side * self.radius - start[1]) / direction[1];
+            assert_eq!(fraction, analytic);
+            let mut witness = add(start, scale(direction, analytic));
+            witness[1] = side * SKIN;
+            let normal = [0.0, side, 0.0];
+            let matches = |index: u32, time: f32| {
+                let hit = actual.hit;
+                actual.triangle == index
+                    && (0.0..1.0).contains(&hit.fraction)
+                    && (hit.fraction - time).abs() * dot(direction, direction).sqrt()
+                        <= CAST_TOLERANCE
+                    && sub(hit.point, witness)
+                        .iter()
+                        .all(|v| v.abs() <= CAST_TOLERANCE)
+                    && sub(hit.normal, normal)
+                        .iter()
+                        .all(|v| v.abs() <= f32::EPSILON)
+            };
+            assert!(!matches(triangle, fraction + 0.125));
+            assert!(!matches(triangle + 1, fraction));
+            assert!(
+                matches(triangle, fraction),
+                "frame 0: {path:?}, expected {triangle} at {witness:?}, got {actual:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn near_axis_and_shallow_crossings_meet_the_analytic_plane_from_both_directions() {
+        let cases = boundaries();
+        for path in cases.crossings {
+            cases.crossing(&[cases.floor], path, 0);
+        }
+    }
+
+    #[test]
+    fn parallel_touching_stationary_and_receding_paths_do_not_enter_the_face() {
+        let cases = boundaries();
+        for path in &cases.misses {
+            assert!(
+                cases.sweep(&[cases.floor], path.start, path.end).is_none(),
+                "frame 0: {}",
+                path.name
+            );
+        }
+    }
+
+    #[test]
+    fn point_and_collinear_candidates_neither_block_nor_hide_the_floor() {
+        let cases = boundaries();
+        let Crossing { start, end, .. } = cases.down;
+        let half = [cases.radius + SWEEP_BOX; 3];
+        for face in cases.degenerate {
+            assert!(
+                face.iter()
+                    .all(|point| point[0] > cases.radius + CAST_TOLERANCE)
+            );
+            let mesh = cases.mesh(&[face]);
+            assert_eq!(
+                mesh.query(sub(end, half), add(start, half), cases.mask),
+                [0]
+            );
+            assert!(cases.sweep(&[face], start, end).is_none());
+            cases.crossing(&[face, cases.floor], cases.down, 1);
+        }
+    }
+
+    #[test]
+    fn vertex_and_face_permutations_preserve_first_contact_and_break_exact_ties_by_order() {
+        let cases = boundaries();
+        let [a, b, c] = cases.floor;
+        let far = cases.floor.map(|[x, _, z]| [x, cases.far_y, z]);
+        let later = cases
+            .sweep(&[far], cases.down.start, cases.down.end)
+            .unwrap();
+        assert!(later.hit.fraction > cases.down.fraction);
+        for floor in [
+            [a, b, c],
+            [b, c, a],
+            [c, a, b],
+            [a, c, b],
+            [c, b, a],
+            [b, a, c],
+        ] {
+            cases.crossing(&[far, floor], cases.down, 1);
+            cases.crossing(&[floor, far], cases.down, 0);
+            cases.crossing(&[far, floor, floor], cases.down, 1);
+        }
+    }
+
+    #[test]
+    fn rotated_and_translated_mesh_matches_baked_world_corners() {
+        let cases = boundaries();
+        // This unit quaternion cycles (x,y,z) to (z,x,y) exactly.
+        let placed = ContactFrame {
+            translation: [1.0, 2.0, -3.0],
+            rotation: [0.5; 4],
+        };
+        let bake = |[x, y, z]: Vec3| [z + 1.0, x + 2.0, y - 3.0];
+        let probe = MeshProbe {
+            start: bake(cases.down.start),
+            end: bake(cases.down.end),
+            points: &POINT,
+            radius: cases.radius,
+            category: cases.mask,
+        };
+        let world = cases
+            .sweep(&[cases.floor.map(bake)], probe.start, probe.end)
+            .unwrap();
+        let actual = mesh_sweep(&cases.mesh(&[cases.floor]), placed, probe, 1.0)
+            .unwrap()
+            .unwrap();
+        assert_eq!(actual, world);
+        assert_eq!(actual.hit.fraction, cases.down.fraction);
+        assert_eq!(actual.hit.normal, [0.0, 0.0, 1.0]);
+        assert_eq!(actual.hit.point, bake([0.0, SKIN, 0.0]));
+    }
+
     fn frame(translation: Vec3) -> CastFrame {
         ContactFrame {
             translation,
