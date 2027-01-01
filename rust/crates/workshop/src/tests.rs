@@ -317,3 +317,93 @@ fn vector_chase_limits_diagonal_speed_and_preserves_scalar_behavior() {
     assert_eq!(vm.global_var("Scalar"), Some(&WorkshopValue::Number(10.0)));
     assert_eq!(vm.status().active_chases, 0);
 }
+
+#[test]
+fn nested_settings_tree_fixture_preserves_paths_empties_quotes_and_limits() {
+    let raw = include_str!("../../../../fixtures/behavior/workshop-settings-tree-v1.json");
+    let start = raw
+        .find("\"script\": [")
+        .map(|i| i + "\"script\": [".len())
+        .expect("script array");
+    let end = raw[start..].find("\n  ]").expect("script end") + start;
+    let source = raw[start..end]
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let trimmed = line.trim_end_matches(',').trim();
+            trimmed
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .expect("quoted line")
+                .replace("\\\\\"", "\\\"")
+                .replace("\\\"", "\"")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let program = parse_workshop(&source).expect("parse nested settings fixture");
+    assert_eq!(program.unknown_summary_line(), None);
+    // Flat read remains backwards-compatible.
+    assert_eq!(program.setting_text("Mode Name"), Some("Arena Lab"));
+
+    let root = program.settings_tree.as_ref().expect("settings tree");
+    let main = root.block("main").expect("main block");
+    assert_eq!(main.path, vec!["settings", "main"]);
+    assert_eq!(
+        main.entry("Description"),
+        Some("\"Arena {v2}: \\\"quoted\\\"\"")
+    );
+
+    // Next-line brace style parsed cleanly.
+    let lobby = root.block("lobby").expect("lobby block");
+    assert_eq!(lobby.entry("Max Team 1 Players"), Some("6"));
+
+    // Explicit empty child block preserved.
+    let modes = root.block("modes").expect("modes block");
+    let empty_mode = modes.block("EmptyMode").expect("empty mode preserved");
+    assert!(empty_mode.lines.is_empty() && empty_mode.blocks.is_empty());
+
+    // Unknown section & extensions preserved.
+    let unknown = root.block("unknown section").expect("unknown preserved");
+    assert_eq!(unknown.entry("Preserved Item"), Some("42"));
+    let ext = root.block("extensions").expect("extensions preserved");
+    assert_eq!(ext.lines, vec!["Spawn More Dummy Bots"]);
+
+    // Duplicate key inside the same block is diagnosed; same key in another block is not.
+    assert_eq!(
+        program.duplicate_settings,
+        vec![(
+            vec!["settings".to_owned(), "main".to_owned()],
+            "Mode Name".to_owned()
+        )]
+    );
+
+    // Depth limit rejected.
+    let mut deep = String::from("settings {\n");
+    for i in 0..35 {
+        deep.push_str(&format!("b{i} {{\n"));
+    }
+    for _ in 0..35 {
+        deep.push_str("}\n");
+    }
+    deep.push_str("}\n");
+    assert!(
+        parse_workshop(&deep)
+            .expect_err("excessive nesting must fail")
+            .to_string()
+            .contains("nesting deeper than")
+    );
+
+    // Top-level block count limit rejected.
+    let too_many_tops = "settings {}\n".repeat(5);
+    assert!(
+        parse_workshop(&too_many_tops)
+            .expect_err("too many top-level settings blocks must fail")
+            .to_string()
+            .contains("top-level settings/extensions blocks")
+    );
+
+    // Unbalanced brace rejected.
+    assert!(parse_workshop("settings { main { x: 1 }").is_err());
+}

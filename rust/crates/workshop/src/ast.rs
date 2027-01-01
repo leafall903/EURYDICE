@@ -4,10 +4,45 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+/// A parsed nested `settings { ... }` or `extensions { ... }` block.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkshopSettingsBlock {
+    pub name: String,
+    #[serde(default)]
+    pub path: Vec<String>,
+    #[serde(default)]
+    pub lines: Vec<String>,
+    #[serde(default)]
+    pub entries: Vec<(String, String)>,
+    #[serde(default)]
+    pub blocks: Vec<WorkshopSettingsBlock>,
+}
+
+impl WorkshopSettingsBlock {
+    /// Look up a direct child block by case-insensitive name.
+    pub fn block(&self, name: &str) -> Option<&WorkshopSettingsBlock> {
+        self.blocks
+            .iter()
+            .find(|child| child.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Look up a direct `key: value` entry by case-insensitive key.
+    pub fn entry(&self, key: &str) -> Option<&str> {
+        self.entries
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
 /// A parsed OW1 Workshop program consisting of optional settings/variables blocks and rules.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct WorkshopProgram {
     pub settings: Vec<(String, String)>,
+    #[serde(default)]
+    pub settings_tree: Option<WorkshopSettingsBlock>,
+    #[serde(default)]
+    pub duplicate_settings: Vec<(Vec<String>, String)>,
     pub global_vars: Vec<(u16, String)>,
     pub player_vars: Vec<(u16, String)>,
     pub rules: Vec<WorkshopRule>,
