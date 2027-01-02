@@ -1171,6 +1171,7 @@ fn fixture_projectile_flight(
     }
 }
 
+mod client_view_shadow;
 mod elimination_and_score;
 mod hero_selection;
 mod match_flow;
