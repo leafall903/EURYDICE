@@ -685,6 +685,12 @@ pub struct NodeObservations {
     truncated: bool,
     #[cfg(feature = "node-observations")]
     pub(super) window: Option<Box<super::ExecutionWindow>>,
+    #[cfg(feature = "node-observations")]
+    counts: BTreeMap<Site, DispatchCounts>,
+    #[cfg(feature = "node-observations")]
+    counts_truncated: bool,
+    #[cfg(feature = "node-observations")]
+    first_diagnostic: Option<Site>,
 }
 
 impl NodeObservations {
@@ -722,6 +728,98 @@ impl NodeObservations {
                 site.insert(client_scope_skipped);
             }
         }
+    }
+}
+
+/// Counts are per instance, independent of the legacy distinct graph sites and
+/// the optional ordered execution window. One entry may also report an issue.
+#[cfg(feature = "node-observations")]
+#[derive(Clone, Debug, Default)]
+struct DispatchCounts {
+    outside_scope: u64,
+    client_skips: u64,
+    entries: u64,
+    diagnostics: u64,
+}
+
+#[cfg(feature = "node-observations")]
+impl NodeObservations {
+    /// Scope takes precedence over client filtering. No entry was attempted.
+    pub fn outside_scope(&self) -> impl Iterator<Item = (Site, u64)> + '_ {
+        self.nonzero_counts(|counts| counts.outside_scope)
+    }
+
+    /// In scope, but not eligible to run on the server.
+    pub fn client_skips(&self) -> impl Iterator<Item = (Site, u64)> + '_ {
+        self.nonzero_counts(|counts| counts.client_skips)
+    }
+
+    /// Admitted dispatches, including those that fail during execution.
+    /// Each row identifies one instance site. Group by (graph, node) for
+    /// distinct authored locations across roots. Absence is not unreachability.
+    pub fn entries(&self) -> impl Iterator<Item = (Site, u64)> + '_ {
+        self.nonzero_counts(|counts| counts.entries)
+    }
+
+    /// Diagnostic reports before snapshot deduplication, excluding tolerated
+    /// unknowns. These need not correspond one-to-one with dispatches.
+    pub fn diagnostics(&self) -> impl Iterator<Item = (Site, u64)> + '_ {
+        self.nonzero_counts(|counts| counts.diagnostics)
+    }
+
+    pub fn first_diagnostic(&self) -> Option<Site> {
+        self.first_diagnostic
+    }
+
+    /// A site or count was lost. This does not truncate sites() or the window.
+    pub fn counts_truncated(&self) -> bool {
+        self.counts_truncated
+    }
+
+    fn nonzero_counts(
+        &self,
+        field: fn(&DispatchCounts) -> u64,
+    ) -> impl Iterator<Item = (Site, u64)> + '_ {
+        self.counts.iter().filter_map(move |(&site, counts)| {
+            let count = field(counts);
+            (count != 0).then_some((site, count))
+        })
+    }
+
+    fn increment(&mut self, site: Site, field: fn(&mut DispatchCounts) -> &mut u64) {
+        use std::collections::btree_map::Entry;
+        let full = self.counts.len() == Self::SITE_LIMIT;
+        let counts = match self.counts.entry(site) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) if !full => entry.insert(DispatchCounts::default()),
+            Entry::Vacant(_) => {
+                self.counts_truncated = true;
+                return;
+            }
+        };
+        let count = field(counts);
+        if let Some(next) = count.checked_add(1) {
+            *count = next;
+        } else {
+            self.counts_truncated = true;
+        }
+    }
+
+    pub(super) fn record_scope_skip(&mut self, site: Site) {
+        self.increment(site, |counts| &mut counts.outside_scope);
+    }
+
+    pub(super) fn record_client_skip(&mut self, site: Site) {
+        self.increment(site, |counts| &mut counts.client_skips);
+    }
+
+    pub(super) fn record_entry(&mut self, site: Site) {
+        self.increment(site, |counts| &mut counts.entries);
+    }
+
+    pub(super) fn record_diagnostic(&mut self, site: Site) {
+        self.first_diagnostic.get_or_insert(site);
+        self.increment(site, |counts| &mut counts.diagnostics);
     }
 }
 

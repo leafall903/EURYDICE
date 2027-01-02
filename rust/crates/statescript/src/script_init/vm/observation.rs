@@ -22,6 +22,18 @@ pub(in crate::script_init) enum ObservationResult {
 
 impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
     #[inline]
+    pub(in crate::script_init) fn observed_server_path(&mut self, id: u16, node: &Node) -> bool {
+        self.observe_path(id, node, true)
+    }
+
+    /// A plug checks permission before routing. An admitted action or queued
+    /// begin will pass through its own dispatch gate later, possibly never.
+    #[inline]
+    pub(super) fn observed_route_path(&mut self, id: u16, node: &Node) -> bool {
+        self.observe_path(id, node, false)
+    }
+
+    #[inline]
     #[cfg_attr(
         not(feature = "node-observations"),
         allow(
@@ -29,35 +41,48 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             reason = "Inspector builds record the target"
         )
     )]
-    pub(in crate::script_init) fn observed_server_path(&mut self, id: u16, node: &Node) -> bool {
+    fn observe_path(&mut self, id: u16, node: &Node, _dispatch: bool) -> bool {
+        #[cfg(feature = "node-observations")]
+        let site = self.site(id, node);
         if self
             .machine
             .node_scopes
             .get(&id)
             .is_some_and(|nodes| !nodes.contains(&node.pos))
         {
+            #[cfg(feature = "node-observations")]
+            self.machine
+                .snapshot
+                .node_observations
+                .record_scope_skip(site);
             return false;
         }
         let runs_on_server = node.runs_on_server();
         #[cfg(feature = "node-observations")]
         {
-            let graph = self.graph(id).index;
             if self.machine.snapshot.node_observations.window.is_some() {
-                let site = self.site(id, node);
                 self.machine
                     .observe_execution(crate::script_init::ExecutionEvent::Target {
                         site,
                         client_only: !runs_on_server,
                     });
             }
-            self.machine
-                .snapshot
-                .node_observations
-                .record(graph, node.pos, !runs_on_server);
+            let observations = &mut self.machine.snapshot.node_observations;
+            observations.record(site.graph, node.pos, !runs_on_server);
+            if !runs_on_server {
+                observations.record_client_skip(site);
+            } else if _dispatch {
+                observations.record_entry(site);
+            }
         }
-        #[cfg(not(feature = "node-observations"))]
-        let _observed_instance = id;
         runs_on_server
+    }
+
+    /// Joins and inline state inputs are handled directly in route_link.
+    #[cfg(feature = "node-observations")]
+    pub(super) fn observe_inline_entry(&mut self, id: u16, node: &Node) {
+        let site = self.site(id, node);
+        self.machine.snapshot.node_observations.record_entry(site);
     }
 
     pub(in crate::script_init) fn sample_observed_value(
@@ -366,5 +391,374 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 ObservationResult::Invalid
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::BTreeSet, sync::Arc};
+
+    use serde_json::{Value as Json, json};
+
+    use crate::{
+        script_init::{
+            Component, EmptyWorld, MAX_INIT_WORK, Root, Snapshot,
+            machine::Event,
+            tests::{graph, node, plug, store, var},
+        },
+        script_wire::{Value, Variables},
+    };
+
+    fn fixture() -> Json {
+        serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../fixtures/behavior/node-observation-reasons-v1.json"
+        )))
+        .unwrap()
+    }
+
+    fn listener(case: &Json) -> Component {
+        let input = &case["input"];
+        let id = input["graph"].as_u64().unwrap() as u32;
+        let scope: Arc<BTreeSet<u16>> =
+            Arc::new(serde_json::from_value(input["scope"].clone()).unwrap());
+        let positions: Vec<u16> = serde_json::from_value(input["outputs"].clone()).unwrap();
+        let links = positions
+            .into_iter()
+            .map(|pos| (pos, "m_inPlug"))
+            .collect::<Vec<_>>();
+        let write = |pos, key| {
+            node(
+                pos,
+                "STUStatescriptActionSetVar",
+                None,
+                json!({"m_out_Var":var(key,true), "m_value":true}),
+            )
+        };
+        let effect = |pos, remote: i32| {
+            let mut action = node(
+                pos,
+                "STUStatescriptActionEffect",
+                None,
+                json!({"m_BF5B22B7":[input["sync"]]}),
+            );
+            action["remote"] = json!(remote);
+            action
+        };
+        let mut nodes = vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({"m_outPlug":plug(&links,&[])}),
+            ),
+            write(1, 31),
+            write(2, 32),
+            write(3, 33),
+            effect(4, 0),
+            node(5, "UnknownAction", None, json!({})),
+            effect(6, 1),
+            write(7, 37),
+            node(8, "OtherUnknownAction", None, json!({})),
+            write(9, 39),
+        ];
+        nodes[2]["client_only"] = json!(true);
+        nodes[3]["server_only"] = json!(true);
+        nodes[9]["client_only"] = json!(true);
+        let mut g = graph(id, nodes, json!([]), json!([0]));
+        g["remote"] = json!([4, 6]);
+        let graphs = store(vec![g]);
+        assert_eq!(
+            json!(graphs.graph(id).unwrap().nodes.len()),
+            case["expected"]["static_nodes"]
+        );
+        let component = Component::start(
+            Arc::new(graphs),
+            input["entity"].as_u64().unwrap() as u32,
+            Variables::new(),
+            vec![
+                Root::scoped(1, id, Arc::clone(&scope)).into_listener(),
+                Root::scoped(2, id, scope).into_listener(),
+            ],
+            0,
+            &mut EmptyWorld,
+            MAX_INIT_WORK,
+        )
+        .unwrap();
+        assert_eq!(
+            json!(component.snapshot().unwrap().instances.len()),
+            case["expected"]["mounted_instances"]
+        );
+        component
+    }
+
+    fn dispatch(vm: &mut Component, instance: u16) {
+        vm.machine
+            .queues
+            .push(instance, 0, Event::Entry(0))
+            .unwrap();
+        vm.run_now(&mut EmptyWorld).unwrap();
+    }
+
+    #[cfg(feature = "node-observations")]
+    #[test]
+    fn fusion_t05_case_1_separates_scope_side_dispatch_and_first_diagnostic() {
+        use crate::script_init::{ExecutionEvent, Site};
+
+        let case = fixture();
+        let expected = &case["expected"];
+        let mut vm = listener(&case);
+        assert!(
+            vm.snapshot()
+                .unwrap()
+                .node_observations()
+                .unwrap()
+                .entries()
+                .next()
+                .is_none()
+        );
+        assert!(vm.begin_execution_window(64));
+        dispatch(&mut vm, 1);
+        let window = vm.take_execution_window().unwrap();
+        let observations = vm.snapshot().unwrap().node_observations().unwrap();
+        assert!(!observations.counts_truncated());
+        let mut seen = BTreeSet::new();
+        let mut rows = |(site, count): (Site, u64)| {
+            assert_eq!(json!(site.entity), case["input"]["entity"]);
+            assert_eq!(json!(site.graph), case["input"]["graph"]);
+            assert_eq!(site.instance, 1);
+            let pos = site.node.unwrap();
+            seen.insert(pos);
+            (pos, count)
+        };
+        let actual = json!({
+            "outside_scope":observations.outside_scope().map(&mut rows).collect::<Vec<_>>(),
+            "client_skips":observations.client_skips().map(&mut rows).collect::<Vec<_>>(),
+            "entries":observations.entries().map(&mut rows).collect::<Vec<_>>(),
+            "diagnostics":observations.diagnostics().map(&mut rows).collect::<Vec<_>>(),
+            "first_diagnostic":observations.first_diagnostic().unwrap().node
+        });
+        let matches = |reference: &Json| {
+            actual
+                .as_object()
+                .unwrap()
+                .iter()
+                .all(|(key, value)| &reference[key] == value)
+        };
+        let mut mutation = expected.clone();
+        mutation["entries"][1][1] = json!(2);
+        assert!(
+            !matches(&mutation),
+            "the preflight must not count as a second entry"
+        );
+        assert!(matches(expected), "{actual}");
+        assert_eq!(observations.first_diagnostic(), window.first_diagnostic());
+        assert_eq!(window.first_client_skip().unwrap().node, Some(2));
+        let visits = window.complete().unwrap().iter().filter(|sample| {
+            matches!(sample.event, ExecutionEvent::Target { site, .. } if site.node == Some(3))
+        }).count();
+        assert_eq!(
+            visits, 2,
+            "the existing window still records both permission checks"
+        );
+        let graph = case["input"]["graph"].as_u64().unwrap() as u32;
+        let missing: Vec<_> = vm
+            .graphs
+            .graph(graph)
+            .unwrap()
+            .nodes
+            .iter()
+            .map(|node| node.pos)
+            .filter(|pos| !seen.contains(pos))
+            .collect();
+        assert_eq!(json!(missing), expected["unobserved"]);
+        let mut server = Vec::new();
+        let mut dual = Vec::new();
+        for (site, _) in observations.entries() {
+            let description = vm.describe_observed_node(site).unwrap();
+            assert!(!description.client_only);
+            if description.server_only {
+                server.push(site.node.unwrap());
+            } else {
+                dual.push(site.node.unwrap());
+            }
+        }
+        assert_eq!(json!(server), expected["server_only"]);
+        assert_eq!(json!(dual), expected["dual_side"]);
+        // Legacy coverage still excludes both out-of-scope targets.
+        assert_eq!(
+            observations
+                .sites()
+                .map(|(_, pos, skip)| (pos, skip))
+                .collect::<Vec<_>>(),
+            [
+                (0, false),
+                (2, true),
+                (3, false),
+                (4, false),
+                (5, false),
+                (6, false),
+                (8, false)
+            ]
+        );
+    }
+
+    #[cfg(feature = "node-observations")]
+    #[test]
+    fn fusion_t05_case_2_counts_repeats_without_inflating_distinct_graph_sites() {
+        let case = fixture();
+        let expected = &case["expected"];
+        let mut vm = listener(&case);
+        for id in [1, 1, 2] {
+            dispatch(&mut vm, id);
+        }
+        let snapshot = vm.snapshot().unwrap();
+        let observations = snapshot.node_observations().unwrap();
+        let distinct = observations
+            .entries()
+            .map(|(site, count)| {
+                assert_eq!(count, if site.instance == 1 { 2 } else { 1 });
+                (site.graph, site.node)
+            })
+            .collect::<BTreeSet<_>>();
+        assert_eq!(json!(distinct.len()), expected["distinct_entries"]);
+        assert_eq!(
+            json!(observations.entries().count()),
+            expected["instance_entries"]
+        );
+        assert_eq!(
+            json!(observations.entries().map(|(_, n)| n).sum::<u64>()),
+            expected["total_entries"]
+        );
+        assert_eq!(observations.client_skips().map(|(_, n)| n).sum::<u64>(), 3);
+        assert_eq!(observations.outside_scope().map(|(_, n)| n).sum::<u64>(), 6);
+        assert_eq!(observations.diagnostics().map(|(_, n)| n).sum::<u64>(), 6);
+        assert_eq!(snapshot.diagnostics.len(), 4);
+        assert_eq!(observations.first_diagnostic().unwrap().instance, 1);
+    }
+
+    fn check_projection(snapshot: &Snapshot, expected: &Json) {
+        assert_eq!(
+            snapshot.effective_entity_variables(),
+            Variables::from([(33, Value::Bool(true))])
+        );
+        let actions = snapshot
+            .frame_actions
+            .iter()
+            .map(|action| {
+                let call = action.callout;
+                assert_eq!(action.values.len(), 1);
+                let Value::Bool(value) = action.values[&(0, 33)] else {
+                    panic!("expected bool")
+                };
+                (call.serial, call.instance, call.position, value)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(json!(actions), expected["actions"]);
+        let diagnostics = snapshot
+            .diagnostics
+            .iter()
+            .map(|d| d.site.node.unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(json!(diagnostics), expected["diagnostic_order"]);
+        assert!(snapshot.tolerated_unknowns.is_empty());
+    }
+
+    #[test]
+    fn fusion_t05_case_3_preserves_action_order_and_projection() {
+        let case = fixture();
+        let mut control = listener(&case);
+        let mut observed = control.clone();
+        #[cfg(feature = "node-observations")]
+        assert!(observed.begin_execution_window(1));
+        for _ in 0..2 {
+            dispatch(&mut control, 1);
+            dispatch(&mut observed, 1);
+        }
+        #[cfg(feature = "node-observations")]
+        assert!(
+            observed
+                .take_execution_window()
+                .unwrap()
+                .complete()
+                .is_none()
+        );
+        let a = control.snapshot().unwrap();
+        let b = observed.snapshot().unwrap();
+        check_projection(a, &case["expected"]);
+        check_projection(b, &case["expected"]);
+        assert_eq!(a.revision, b.revision);
+        assert_eq!(a.variables_revision, b.variables_revision);
+        assert_eq!(a.frame_actions, b.frame_actions);
+        assert_eq!(a.diagnostics, b.diagnostics);
+        assert_eq!(
+            a.node_observations().is_some(),
+            cfg!(feature = "node-observations")
+        );
+    }
+
+    #[cfg(feature = "node-observations")]
+    #[test]
+    fn fusion_t05_counts_inline_inputs_and_queued_state_begins_once_each() {
+        let entry = node(
+            0,
+            "STUStatescriptEntry",
+            None,
+            json!({
+                "m_outPlug":plug(&[(1,"m_inPlug"),(1,"m_beginPlug")], &[])
+            }),
+        );
+        let bridge = node(1, "STU_7B9E8909", Some(0), json!({}));
+        let graphs = store(vec![graph(42, vec![entry, bridge], json!([1]), json!([0]))]);
+        let mut vm = Component::start(
+            Arc::new(graphs),
+            42,
+            Variables::new(),
+            vec![Root::listener(1, 42, None)],
+            0,
+            &mut EmptyWorld,
+            MAX_INIT_WORK,
+        )
+        .unwrap();
+        dispatch(&mut vm, 1);
+        let snapshot = vm.snapshot().unwrap();
+        let state = &snapshot.instances[&1].states[&0];
+        assert!(state.active);
+        assert_eq!(state.activation, 1);
+        let entries = snapshot
+            .node_observations()
+            .unwrap()
+            .entries()
+            .map(|(site, count)| (site.node, count))
+            .collect::<Vec<_>>();
+        assert_eq!(entries, [(Some(0), 1), (Some(1), 2)]);
+    }
+
+    #[cfg(feature = "node-observations")]
+    #[test]
+    fn fusion_t05_counts_have_an_independent_bound_and_retain_the_first_issue() {
+        use crate::script_init::{NodeObservations, Site};
+
+        let mut counts = NodeObservations::default();
+        let mut site = Site {
+            entity: 1,
+            instance: 1,
+            graph: 42,
+            node: Some(0),
+        };
+        for node in 0..u16::try_from(NodeObservations::SITE_LIMIT).unwrap() {
+            site.node = Some(node);
+            counts.record_scope_skip(site);
+        }
+        counts.record_scope_skip(site);
+        assert!(!counts.counts_truncated());
+        site.instance = 2;
+        counts.record_diagnostic(site);
+        assert!(counts.counts_truncated());
+        assert_eq!(counts.first_diagnostic(), Some(site));
+        assert_eq!(counts.outside_scope().count(), NodeObservations::SITE_LIMIT);
+        counts.record(42, 0, false);
+        assert_eq!(counts.sites().collect::<Vec<_>>(), [(42, 0, false)]);
+        assert!(!counts.truncated());
     }
 }

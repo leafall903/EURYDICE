@@ -415,7 +415,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             }
             return Ok(taken);
         };
-        if target.host_event_kind().is_some() || !self.observed_server_path(id, target) {
+        if target.host_event_kind().is_some() || !self.observed_route_path(id, target) {
             return Ok(false);
         }
         if target.is_state() {
@@ -424,6 +424,8 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             };
             let key = StateKey { instance: id, raw };
             if target.class == crate::schema::classes::VM_CLASS_01178155 && input == "m_inPlug" {
+                #[cfg(feature = "node-observations")]
+                self.observe_inline_entry(id, target);
                 let state = self.machine.snapshot.instances[&id]
                     .states
                     .entry(raw)
@@ -439,6 +441,8 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             if target.class == crate::schema::classes::VM_CLASS_7B9E8909 && input == "m_inPlug" {
                 // The bridge consumes its input even when inactive. Only an
                 // explicit begin request can open it.
+                #[cfg(feature = "node-observations")]
+                self.observe_inline_entry(id, target);
                 let state = self.machine.snapshot.instances[&id]
                     .states
                     .entry(raw)
@@ -451,6 +455,8 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             if target.class == crate::schema::classes::VM_CLASS_5E805B5A
                 && input == crate::schema::fields::VM_FIELD_F4DD996D
             {
+                #[cfg(feature = "node-observations")]
+                self.observe_inline_entry(id, target);
                 if self.state(key).is_some_and(|state| state.active) {
                     self.select_recent_input(key, target, depth + 1)?;
                 }
@@ -459,12 +465,16 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             if target.class == "STUStatescriptStateAbility"
                 && input == crate::schema::fields::VM_FIELD_3B7BED2E
             {
+                #[cfg(feature = "node-observations")]
+                self.observe_inline_entry(id, target);
                 self.stop_ability(key, target, depth + 1)?;
                 return Ok(true);
             }
             if input == crate::schema::fields::VM_FIELD_6647ED22
                 && target.class == crate::schema::classes::NATIVE_ABILITY_SLOT
             {
+                #[cfg(feature = "node-observations")]
+                self.observe_inline_entry(id, target);
                 if self.state(key).is_some_and(|state| {
                     state.active
                         && !state.ending
@@ -483,6 +493,8 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             if input == crate::schema::fields::VM_FIELD_6647ED22
                 && target.class == crate::schema::classes::EFFECT_CLASS_43DB06B1
             {
+                #[cfg(feature = "node-observations")]
+                self.observe_inline_entry(id, target);
                 if self
                     .state(key)
                     .is_some_and(|state| state.active && !state.ending)
@@ -498,10 +510,14 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                         | crate::schema::classes::EFFECT_CLASS_41484EE1
                 )
             {
+                #[cfg(feature = "node-observations")]
+                self.observe_inline_entry(id, target);
                 self.confirm_placement_cast(key, target, depth + 1)?;
                 return Ok(true);
             }
             let event = if input == ABORT_PLUG {
+                #[cfg(feature = "node-observations")]
+                self.observe_inline_entry(id, target);
                 Event::Abort(raw)
             } else if let Some(input) = &self.observed_input {
                 Event::BeginObserved {
@@ -516,6 +532,8 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         }
         let caller = if target.is_action() { None } else { caller };
         let linked = if target.class == crate::schema::classes::VM_CLASS_1113EBD5 {
+            #[cfg(feature = "node-observations")]
+            self.observe_inline_entry(id, target);
             self.join_inputs(id, target, via, caller, depth + 1)?
         } else {
             self.run_node(id, target, caller, depth + 1)?
@@ -592,6 +610,10 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
     ) {
         #[cfg(feature = "node-observations")]
         {
+            self.machine
+                .snapshot
+                .node_observations
+                .record_diagnostic(site);
             self.machine.observe_dispatch_issue(
                 site,
                 &issue,
