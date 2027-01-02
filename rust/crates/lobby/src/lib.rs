@@ -67,3 +67,4 @@ pub mod replay_store;
 pub mod retail_templates;
 pub mod skill_window;
 pub mod voice_server;
+pub mod workshop_codes;
