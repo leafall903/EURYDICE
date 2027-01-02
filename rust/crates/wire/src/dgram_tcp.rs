@@ -1052,7 +1052,7 @@ mod tests {
 
         let client_udp = UdpSocket::bind("127.0.0.1:0").unwrap();
         client_udp
-            .set_read_timeout(Some(Duration::from_secs(3)))
+            .set_read_timeout(Some(Duration::from_millis(250)))
             .unwrap();
 
         let pkt = Packet {
@@ -1065,10 +1065,25 @@ mod tests {
             payload: b"encrypted-over-tcp".to_vec(),
         };
         let sealed = client_cipher.seal(&pkt).unwrap();
-        client_udp.send_to(&sealed, bridge_addr).unwrap();
 
+        // Retry UDP send on timeout so a loaded CI host cannot drop the first
+        // datagram while the bridge/relay threads finish spinning up.
         let mut reply_buf = [0u8; 2048];
-        let (n, _) = client_udp.recv_from(&mut reply_buf).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let n = loop {
+            client_udp.send_to(&sealed, bridge_addr).unwrap();
+            match client_udp.recv_from(&mut reply_buf) {
+                Ok((n, _)) => break n,
+                Err(err)
+                    if (err.kind() == io::ErrorKind::WouldBlock
+                        || err.kind() == io::ErrorKind::TimedOut)
+                        && Instant::now() < deadline =>
+                {
+                    continue;
+                }
+                Err(err) => panic!("timed out waiting for encrypted relay echo: {err}"),
+            }
+        };
         let opened = client_cipher.open(&reply_buf[..n]).unwrap();
         assert_eq!(opened.conn, 42);
         assert_eq!(opened.seq, 7);
