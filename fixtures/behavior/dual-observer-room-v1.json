@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "schema_version": 1,
+  "case_id": "conformance.dual-observer-room.v1",
+  "target_build": 104319,
+  "scope": "Synthetic dual-observer full-room trajectory contract exercising independent ack histories, baseline advancement, generation isolation across hero swap/late join/destroy, restart packet rejection, and structured first-diff reporting with unmet suffix. Original-client acceptance is separate.",
+  "provenance": {
+    "openwatch_license": "OpenWatch Snapshot License 1.0",
+    "openwatch_commit": "45b5c2ce",
+    "openwatch_references": [
+      "internal/game/e2e/fullmatch_test.go",
+      "internal/game/e2e/matchend_test.go"
+    ],
+    "fixture_origin": "synthetic-mit-safe"
+  },
+  "endpoints": [
+    {
+      "role": "observer_a",
+      "connection_id": 101,
+      "seat": 1,
+      "controller_entity": 2684354816,
+      "initial_body_entity": 2684354817,
+      "swapped_body_entity": 2684354818,
+      "addr": "127.0.0.1:41001"
+    },
+    {
+      "role": "observer_b",
+      "connection_id": 102,
+      "seat": 2,
+      "controller_entity": 2684355072,
+      "initial_body_entity": 2684355073,
+      "swapped_body_entity": 2684355074,
+      "addr": "127.0.0.1:41002"
+    }
+  ],
+  "phases": [
+    {
+      "name": "initial_spawn",
+      "tick": 100,
+      "description": "Both observers receive initial controller and generation-1 body creates."
+    },
+    {
+      "name": "ack_drop_observer_a",
+      "tick": 101,
+      "description": "Observer A drops its ack while Observer B acks cleanly; A requeues reliable state while B advances baseline."
+    },
+    {
+      "name": "hero_swap",
+      "tick": 105,
+      "description": "Observer A swaps hero: generation-1 body is destroyed and generation-2 body is created and possessed."
+    },
+    {
+      "name": "late_join_observer_b",
+      "tick": 106,
+      "description": "Observer B late-joins after swap and receives only the live generation-2 baseline, never destroyed generation 1."
+    },
+    {
+      "name": "destroy_entity",
+      "tick": 110,
+      "description": "Generation-2 body is destroyed; neither observer retains it as an active entity."
+    },
+    {
+      "name": "restart_reject_old_packets",
+      "tick": 120,
+      "description": "After room restart with fresh session keys, old-epoch packets and replayed sequences are rejected."
+    }
+  ],
+  "expected": {
+    "independent_ack_histories": true,
+    "drop_on_one_does_not_block_other": true,
+    "old_generation_invisible_after_swap": true,
+    "old_generation_invisible_after_late_join": true,
+    "old_generation_invisible_after_destroy": true,
+    "old_packets_rejected_after_restart": true,
+    "first_diff_includes_both_views_and_unmet_suffix": true
+  }
+}

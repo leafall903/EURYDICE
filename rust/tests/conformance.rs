@@ -9,6 +9,8 @@ mod adapters;
 mod anchors;
 #[path = "conformance/control.rs"]
 mod control;
+#[path = "conformance/dual_receivers.rs"]
+mod dual_receivers;
 #[path = "conformance/l3_client.rs"]
 mod l3_client;
 #[path = "conformance/live_harness.rs"]
