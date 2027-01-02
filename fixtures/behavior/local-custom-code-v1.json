@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "creator_a": "CreatorAlpha",
+  "creator_b": "CreatorBeta",
+  "code_primary": "SHARE1",
+  "code_fallback": "SHARE2",
+  "replay_code": "RPLAY1",
+  "config_version": 1,
+  "payload": "{\"mode\":\"custom\",\"preset\":0}",
+  "expected": {
+    "creator_a_code": "SHARE1",
+    "creator_b_code_after_collision": "SHARE2",
+    "persisted_payload_after_restart": "{\"mode\":\"custom\",\"preset\":0}",
+    "revoked_rejected": true,
+    "type_mismatch_rejected": true
+  }
+}
