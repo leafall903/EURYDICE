@@ -217,3 +217,94 @@ fn viewer_local_fixture_separates_host_event_player_and_viewer() {
         WorkshopValue::Entity(10)
     );
 }
+
+#[test]
+fn create_hud_text_preserves_multi_player_null_and_single_player_audience() {
+    use crate::WorkshopEffect;
+
+    let mut t1_a = player(10, 0, false);
+    t1_a.team = 0;
+    let mut t1_b = player(11, 1, false);
+    t1_b.team = 0;
+    let mut t2_a = player(20, 0, false);
+    t2_a.team = 1;
+    let mut t2_b = player(21, 1, false);
+    t2_b.team = 1;
+
+    let source = r#"
+        rule("team1") { event { Ongoing - Global; } actions {
+            Create HUD Text(All Players(Team 1), Null, Null, Custom String("team1"), Left, 0, Null, Null, Color(White), Visible To and String, Default Visibility);
+            Create HUD Text(Null, Null, Null, Custom String("hidden-null"), Left, 1, Null, Null, Color(White), Visible To and String, Default Visibility);
+            Create HUD Text(Empty Array, Null, Null, Custom String("hidden-empty"), Left, 2, Null, Null, Color(White), Visible To and String, Default Visibility);
+        } }
+        rule("self") { event { Ongoing - Each Player; } conditions { Compare(Event Player, ==, Value In Array(All Players(Team 2), 0)); } actions {
+            Create HUD Text(Event Player, Null, Null, Custom String("only-self"), Left, 3, Null, Null, Color(White), Visible To and String, Default Visibility);
+        } }
+    "#;
+    let mut vm = WorkshopVm::new(parse_workshop(source).expect("parse audience test"));
+    let world = WorkshopWorldSnapshot {
+        tick: 6,
+        players: vec![t1_a, t1_b, t2_a, t2_b],
+        ..Default::default()
+    };
+    let effects = vm.step_tick(&world);
+
+    let created_by_text = |label: &str| {
+        effects
+            .iter()
+            .find_map(|effect| match effect {
+                WorkshopEffect::CreateHudText { hud } if hud.text == label => Some(hud),
+                _ => None,
+            })
+            .expect("created hud effect")
+    };
+
+    // Multi-player Visible To keeps every Team 1 entity and excludes all Team 2 entities.
+    let team1_hud = created_by_text("team1");
+    assert_eq!(team1_hud.audience, vec![10, 11]);
+    assert_eq!(
+        vm.hud_texts().get(&team1_hud.id).map(|h| &h.audience),
+        Some(&vec![10, 11])
+    );
+    assert_eq!(
+        vm.hud_views()
+            .iter()
+            .find(|v| v.text == "team1")
+            .map(|v| &v.audience),
+        Some(&vec![10, 11])
+    );
+
+    // Null and Empty Array stay empty and hidden from all players.
+    let null_hud = created_by_text("hidden-null");
+    assert!(null_hud.audience.is_empty());
+    assert!(
+        vm.hud_texts()
+            .get(&null_hud.id)
+            .is_some_and(|h| h.audience.is_empty())
+    );
+    assert!(!vm.hud_views().iter().any(|v| v.text == "hidden-null"));
+
+    let empty_hud = created_by_text("hidden-empty");
+    assert!(empty_hud.audience.is_empty());
+    assert!(
+        vm.hud_texts()
+            .get(&empty_hud.id)
+            .is_some_and(|h| h.audience.is_empty())
+    );
+    assert!(!vm.hud_views().iter().any(|v| v.text == "hidden-empty"));
+
+    // Single-player Visible To(Event Player) delivers only to that player.
+    let self_hud = created_by_text("only-self");
+    assert_eq!(self_hud.audience, vec![20]);
+    assert_eq!(
+        vm.hud_texts().get(&self_hud.id).map(|h| &h.audience),
+        Some(&vec![20])
+    );
+    assert_eq!(
+        vm.hud_views()
+            .iter()
+            .find(|v| v.text == "only-self")
+            .map(|v| &v.audience),
+        Some(&vec![20])
+    );
+}

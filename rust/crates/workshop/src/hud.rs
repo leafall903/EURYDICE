@@ -136,7 +136,7 @@ impl WorkshopVm {
         };
         let hud = WorkshopHudText {
             id,
-            audience: self.eval_expr(args.visible_to, ctx).as_entity(),
+            audience: self.eval_expr(args.visible_to, ctx).as_entities(),
             header: self.eval_expr(args.strings[0], ctx).as_display_string(),
             subheader: self.eval_expr(args.strings[1], ctx).as_display_string(),
             text: self.eval_expr(args.strings[2], ctx).as_display_string(),

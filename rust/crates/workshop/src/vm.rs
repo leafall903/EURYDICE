@@ -139,7 +139,7 @@ impl WorkshopValue {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WorkshopHudText {
     pub id: u32,
-    pub audience: Option<u32>,
+    pub audience: Vec<u32>,
     pub header: String,
     pub subheader: String,
     pub text: String,
