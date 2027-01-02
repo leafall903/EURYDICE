@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "idle_us": 4000,
+  "queue_wait_us": 250,
+  "fast_room_sim_us": 500,
+  "slow_room_sim_us": 12000,
+  "send_outcomes": [
+    { "succeeded": true, "duration_us": 150 },
+    { "succeeded": false, "duration_us": 900 },
+    { "succeeded": true, "duration_us": 200 }
+  ],
+  "expected": {
+    "idle_samples": 1,
+    "idle_total_us": 4000,
+    "queue_samples": 1,
+    "queue_total_us": 250,
+    "delivery_attempts": 3,
+    "delivery_successes": 2,
+    "delivery_failures": 1,
+    "delivery_total_us": 350,
+    "fast_room_sim_total_us": 500,
+    "slow_room_sim_total_us": 12000
+  }
+}
