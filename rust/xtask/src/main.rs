@@ -21,6 +21,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::Instant;
 
+mod cov;
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     match run(&args) {
@@ -55,6 +57,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "gen-v2-catalog" => run_generator("v2-catalog"),
         "gen-o5-table" => run_generator("o5-table"),
         "fuzz-spatial" => run_fuzz_spatial(&args[1..]),
+        "cov" => cov::run(&args[1..]),
         other => Err(format!("unknown xtask command '{other}'; run with --help")),
     }
 }
@@ -75,7 +78,8 @@ fn print_help() {
          \tcargo xtask gen-anchors\n\
          \tcargo xtask gen-v2-catalog\n\
          \tcargo xtask gen-o5-table\n\
-         \tcargo xtask fuzz-spatial [--maps ...] [--heroes ...] [--out DIR] [--max-per-cat N] [--full]"
+         \tcargo xtask fuzz-spatial [--maps ...] [--heroes ...] [--out DIR] [--max-per-cat N] [--full]\n\
+         \tcargo xtask cov <covdump|fieldcov|statecov|wscov> [args...]"
     );
 }
 
