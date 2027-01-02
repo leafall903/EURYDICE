@@ -1,0 +1,86 @@
+{
+  "schema_version": 1,
+  "case_id": "replay-local-index-v1",
+  "target_build": 104319,
+  "source": {
+    "basis": "Synthetic local replay catalog and retention contract derived from OpenWatch internal/replays/store.go (OpenWatch Snapshot License 1.0, commit 45b5c2ce) and EURYDICE rust/src/replay_index.rs."
+  },
+  "evidence": "rust-synthetic",
+  "defaults": {
+    "index_schema_version": 1,
+    "per_player": 10,
+    "max_bytes": 1073741824,
+    "max_pins_per_account": 5,
+    "pin_lifetime_secs": 31536000,
+    "filename_token_bytes": 16,
+    "replay_suffix": ".prp",
+    "temp_suffix": ".tmp",
+    "quarantine_dir": "quarantine",
+    "integrity": "sha256"
+  },
+  "cases": [
+    {
+      "id": "restart-recovery-ignores-uncommitted-files",
+      "input": {
+        "valid_entries": 1,
+        "temp_files": ["00000000000000000000000000000001.prp.tmp"],
+        "orphan_replay_files": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.prp"]
+      },
+      "expected": {
+        "loaded": 1,
+        "removed_temp_files": 1,
+        "removed_orphan_files": 1,
+        "quarantined": 0,
+        "uncommitted_entered_catalog": false
+      }
+    },
+    {
+      "id": "deterministic-quota-pruning-preserves-pinned-and-protected",
+      "input": {
+        "per_player": 10,
+        "max_bytes": 30,
+        "entry_bytes": 10,
+        "entries": [
+          { "id": 1, "end_unix_secs": 100, "category": "training", "pinned": false, "protected": false },
+          { "id": 2, "end_unix_secs": 200, "category": "match", "pinned": true, "protected": false },
+          { "id": 3, "end_unix_secs": 300, "category": "match", "pinned": false, "protected": true },
+          { "id": 4, "end_unix_secs": 400, "category": "match", "pinned": false, "protected": false },
+          { "id": 5, "end_unix_secs": 500, "category": "match", "pinned": false, "protected": false }
+        ]
+      },
+      "expected": {
+        "evicted_order": [1, 4],
+        "retained_ids_newest_first": [5, 3, 2],
+        "retained_bytes": 30,
+        "pinned_and_protected_preserved": true
+      }
+    },
+    {
+      "id": "corrupted-entries-quarantined-no-dangling-index",
+      "input": {
+        "entries": [
+          { "id": 1, "mutation": "none" },
+          { "id": 2, "mutation": "flip_byte_same_size" },
+          { "id": 3, "mutation": "truncate" }
+        ]
+      },
+      "expected": {
+        "loaded": 1,
+        "quarantined_reasons": ["checksum_mismatch", "size_mismatch"],
+        "quarantine_files_present": 2,
+        "dangling_index_entries": 0
+      }
+    },
+    {
+      "id": "corrupt-index-quarantined-empty-recovery",
+      "input": {
+        "index_payload": "{not valid json"
+      },
+      "expected": {
+        "loaded": 0,
+        "quarantined_reasons": ["corrupt_index"],
+        "fresh_index_written": true
+      }
+    }
+  ]
+}

@@ -56,4 +56,5 @@ pub mod game_service;
 pub mod lobby_practice;
 #[cfg(test)]
 mod lobby_session_sim_tests;
+pub mod replay_index;
 pub mod server;
