@@ -61,6 +61,15 @@ fn window<'a>(data: &'a [u8], bits: &mut BitReader<'a>, width: usize) -> Read<Bi
     Ok(BitReader::with_range(data, start, end)?)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct DecodedAction {
+    pub stamp: u32,
+    pub target: u16,
+    pub pos: u16,
+    pub raw_index: u64,
+    pub bits_consumed: usize,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct IdentityReader {
     live: BTreeMap<u16, Descriptor>,
@@ -431,5 +440,375 @@ impl CreateReader {
             }
         }
         Ok(())
+    }
+}
+
+impl IdentityReader {
+    /// Independently read back the action-stream section of a delta chunk
+    /// (for graphs without variable/state payloads) and resolve each entry
+    /// to its canonical `GraphNode` via RID (owner) or remote slot (observer).
+    pub(crate) fn read_delta_actions(
+        &self,
+        chunk: &BitWriter,
+        owner: bool,
+        graphs: &GraphStore,
+    ) -> Read<Vec<DecodedAction>> {
+        let data = chunk.as_bytes();
+        let mut bits = BitReader::with_range(data, 0, chunk.bit_len())?;
+        let first = bits.w_u32()?;
+        let _last = first
+            .checked_add(bits.w_var()?)
+            .ok_or(IdentityError::Length)?;
+        require(first != 0 && !bits.bit()?)?;
+        let width = bits.w_var()? as usize;
+        let mut reader = window(data, &mut bits, width)?;
+        require(bits.left() == 0)?;
+
+        require(!reader.bit()?)?;
+        let is_owner = reader.bit()?;
+        require(is_owner == owner)?;
+        if is_owner {
+            reader.bit()?;
+            require(reader.w_var()? != 0)?;
+            let body_width = reader.w_var()? as usize;
+            let _body = window(data, &mut reader, body_width)?;
+            require(!reader.bit()?)?;
+        } else {
+            self.skip_empty_delta_body(&mut reader)?;
+        }
+        self.decode_action_stream(data, &mut reader, owner, graphs)
+    }
+
+    fn skip_empty_delta_body(&self, body: &mut BitReader<'_>) -> Read<()> {
+        let mut id = 0_u16;
+        loop {
+            let step = body.w_u16()?;
+            if step == 0 {
+                break;
+            }
+            id = id.checked_add(step).ok_or(IdentityError::Length)?;
+            require(!body.bit()?)?; // not removed
+            require(!body.bit()?)?; // descriptor unchanged
+            if !self.live.contains_key(&id) {
+                return Err(IdentityError::UnknownUpdate(id));
+            }
+        }
+        require(!body.bit()?)?; // no entity variables
+        Ok(())
+    }
+
+    pub(crate) fn decode_action_stream<'a>(
+        &self,
+        data: &'a [u8],
+        reader: &mut BitReader<'a>,
+        owner: bool,
+        graphs: &GraphStore,
+    ) -> Read<Vec<DecodedAction>> {
+        let mut out = Vec::new();
+        if !reader.bit()? {
+            require(reader.bits(2)? == 0 && reader.left() == 0)?;
+            return Ok(out);
+        }
+        let stamp = reader.w_u32()?;
+        let entries_len = reader.w_var()? as usize;
+        let mut entries = window(data, reader, entries_len)?;
+        require(!reader.bit()?)?; // single frame group
+        require(reader.bits(2)? == 0 && reader.left() == 0)?;
+
+        while entries.left() > 0 {
+            let kind = entries.bits(2)?;
+            if kind == 0 {
+                break;
+            }
+            require(kind == 1)?;
+            let entry_bits = entries.bits(8)? as usize;
+            let start_left = entries.left();
+            require(entries.bit()?)?;
+            let target = entries.w_u16()?;
+            let descriptor = self
+                .live
+                .get(&target)
+                .ok_or(IdentityError::UnknownUpdate(target))?;
+            let graph = graphs
+                .graph(descriptor.graph)
+                .ok_or(IdentityError::PendingGraph(descriptor.graph))?;
+            let index_width = if owner {
+                usize::from(graph.header.nodes_bits)
+            } else {
+                usize::from(graph.header.remote_bits)
+            };
+            let raw_index = entries.bits(index_width)?;
+            let consumed = 8 + (start_left - entries.left());
+            if consumed != entry_bits {
+                return Err(IdentityError::Unsupported);
+            }
+            let node = if owner {
+                u16::try_from(raw_index)
+                    .ok()
+                    .and_then(|rid| graph.by_rid(rid))
+            } else {
+                usize::try_from(raw_index)
+                    .ok()
+                    .and_then(|remote| graph.remote_node(remote))
+            }
+            .filter(|node| node.is_action() && node.is_networked() && node.remote >= 0)
+            .ok_or(IdentityError::UnknownDefinition(u32::from(target)))?;
+            out.push(DecodedAction {
+                stamp,
+                target,
+                pos: node.pos,
+                raw_index,
+                bits_consumed: consumed,
+            });
+        }
+        require(entries.left() == 0)?;
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod action_view_tests {
+    use super::*;
+    use crate::{
+        script_codecs::CodecTable,
+        script_init::{FrameAction, FrameCallout},
+        script_snapshot_wire::{
+            FIXTURE_CODECS, ProjectedInstance, ProjectedSnapshot, SnapshotEncoder, View,
+        },
+        script_stream::{BodyStream, DeltaKind},
+    };
+    use serde_json::json;
+
+    #[test]
+    fn action_stream_owner_and_observer_readback_contract() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../fixtures/behavior/action-view-index-v1.json"
+        ))
+        .expect("parse action-view-index-v1.json");
+        let nodes_bits = fixture["nodes_bits"].as_u64().unwrap();
+        let remote_bits = fixture["remote_bits"].as_u64().unwrap();
+        let actions = fixture["actions"].as_array().unwrap();
+        let expected = &fixture["expected"];
+
+        let mut nodes = vec![json!({
+            "pos": 0, "uid": 0, "rid": 0, "remote": -1, "state": null,
+            "client_only": 0, "server_only": 0,
+            "class": "STUStatescriptEntry",
+            "fields": {}
+        })];
+        // Pad positions 1..=2 so pos, rid, and remote are all unequal.
+        for pad in 1..=2 {
+            nodes.push(json!({
+                "pos": pad, "uid": pad, "rid": pad, "remote": -1, "state": null,
+                "client_only": 0, "server_only": 0,
+                "class": "STUStatescriptEntry",
+                "fields": {}
+            }));
+        }
+        let mut remote_table: Vec<serde_json::Value> = vec![serde_json::Value::Null; 4];
+        for action in actions {
+            let pos = action["pos"].as_u64().unwrap() as usize;
+            let rid = action["rid"].as_u64().unwrap();
+            let remote = action["remote"].as_u64().unwrap() as usize;
+            remote_table[remote] = json!(pos);
+            nodes.push(json!({
+                "pos": pos, "uid": pos, "rid": rid, "remote": remote, "state": null,
+                "client_only": 0, "server_only": 0,
+                "class": "STUStatescriptActionEffect",
+                "fields": { "m_ADEB6E05": 1 }
+            }));
+        }
+
+        let bundle = json!({
+            "version": 1,
+            "missing": [],
+            "bodies": {},
+            "graphs": [{
+                "index": 1,
+                "header": {
+                    "m_nodesBitCount": nodes_bits,
+                    "m_statesBitCount": 1,
+                    "m_remoteSyncNodesBitCount": remote_bits,
+                    "m_syncVarsBitCount": 1
+                },
+                "fields": {},
+                "containers": {},
+                "items": nodes.len(),
+                "unknown_nodes": [],
+                "states": [],
+                "entries": [0],
+                "remote": remote_table,
+                "sync_vars": [],
+                "nodes": nodes
+            }]
+        });
+        let graphs = GraphStore::from_json(&serde_json::to_vec(&bundle).unwrap()).unwrap();
+        let codecs = CodecTable::from_json(FIXTURE_CODECS).unwrap();
+        let encoder = SnapshotEncoder::new(&graphs, &codecs);
+
+        let mut base_snap = ProjectedSnapshot::scene(0xa000_0001, Default::default());
+        base_snap.instances.insert(
+            1,
+            std::sync::Arc::new(ProjectedInstance {
+                graph: 1,
+                parent: None,
+                source_entity: None,
+                start_ms: 0,
+                states: Default::default(),
+                variables: Default::default(),
+                events: Default::default(),
+                revision: 1,
+                variables_revision: 1,
+                time_dependent: false,
+            }),
+        );
+
+        let encode_and_read = |view: View, kind: DeltaKind, owner: bool| -> Vec<DecodedAction> {
+            let mut snap = base_snap.clone();
+            snap.view = view;
+            let mut stream = BodyStream::new(0xa000_0001);
+            let full = encoder.queue_full(&mut stream, &snap).unwrap();
+            stream.create_arrived();
+            assert!(stream.arrived(full.last).advanced);
+
+            let mut reader = IdentityReader::default();
+            reader
+                .apply(full.update.chunk.as_ref().unwrap(), true, owner)
+                .unwrap();
+
+            snap.callouts = actions
+                .iter()
+                .map(|a| FrameAction {
+                    callout: FrameCallout {
+                        serial: a["serial"].as_u64().unwrap() as u32,
+                        instance: 1,
+                        position: a["pos"].as_u64().unwrap() as u16,
+                    },
+                    values: Default::default(),
+                })
+                .collect();
+            let delta = encoder.queue_delta(&mut stream, &snap, kind, 16).unwrap().unwrap();
+            reader
+                .read_delta_actions(delta.update.chunk.as_ref().unwrap(), owner, &graphs)
+                .unwrap()
+        };
+
+        let owner_actions = encode_and_read(View::Owner, DeltaKind::InitialOwner(1), true);
+        let observer_actions = encode_and_read(
+            View::Observer,
+            DeltaKind::Observer { resend: false },
+            false,
+        );
+
+        let want_positions: Vec<u16> = serde_json::from_value(
+            expected["reconstructed_positions"].clone(),
+        )
+        .unwrap();
+        let want_owner_raw: Vec<u64> =
+            serde_json::from_value(expected["owner_raw_indices"].clone()).unwrap();
+        let want_observer_raw: Vec<u64> =
+            serde_json::from_value(expected["observer_raw_indices"].clone()).unwrap();
+
+        assert_eq!(
+            owner_actions.iter().map(|a| a.pos).collect::<Vec<_>>(),
+            want_positions
+        );
+        assert_eq!(
+            observer_actions.iter().map(|a| a.pos).collect::<Vec<_>>(),
+            want_positions
+        );
+        assert_eq!(
+            owner_actions.iter().map(|a| a.raw_index).collect::<Vec<_>>(),
+            want_owner_raw
+        );
+        assert_eq!(
+            observer_actions
+                .iter()
+                .map(|a| a.raw_index)
+                .collect::<Vec<_>>(),
+            want_observer_raw
+        );
+
+        // Negative: unknown instance, wrong remote slot, and truncated/wrong bit width.
+        let reader = {
+            let mut snap = base_snap.clone();
+            snap.view = View::Observer;
+            let mut stream = BodyStream::new(0xa000_0001);
+            let full = encoder.queue_full(&mut stream, &snap).unwrap();
+            let mut r = IdentityReader::default();
+            r.apply(full.update.chunk.as_ref().unwrap(), true, false)
+                .unwrap();
+            r
+        };
+        let encode_raw_stream = |target: u16, raw_idx: u64, width: usize| -> BitWriter {
+            let mut entry = BitWriter::new();
+            entry.bit(true);
+            entry.w_u16(target);
+            entry.bits(raw_idx, width).unwrap();
+            let mut entries = BitWriter::new();
+            entries.bits(1, 2).unwrap();
+            entries.bits((8 + entry.bit_len()) as u64, 8).unwrap();
+            entries.append(&entry);
+            let mut out = BitWriter::new();
+            out.bit(true);
+            out.w_u32(1);
+            out.w_var(entries.bit_len() as u32);
+            out.append(&entries);
+            out.bit(false);
+            out.bits(0, 2).unwrap();
+            out
+        };
+        let bad_target = encode_raw_stream(99, 1, remote_bits as usize);
+        let mut br = BitReader::with_range(bad_target.as_bytes(), 0, bad_target.bit_len()).unwrap();
+        assert_eq!(
+            reader.decode_action_stream(bad_target.as_bytes(), &mut br, false, &graphs),
+            Err(IdentityError::UnknownUpdate(99))
+        );
+
+        let bad_remote = encode_raw_stream(1, 3, remote_bits as usize);
+        let mut br = BitReader::with_range(bad_remote.as_bytes(), 0, bad_remote.bit_len()).unwrap();
+        assert_eq!(
+            reader.decode_action_stream(bad_remote.as_bytes(), &mut br, false, &graphs),
+            Err(IdentityError::UnknownDefinition(1))
+        );
+
+        let bad_width = encode_raw_stream(1, 1, (remote_bits + 2) as usize);
+        let mut br = BitReader::with_range(bad_width.as_bytes(), 0, bad_width.bit_len()).unwrap();
+        assert_eq!(
+            reader.decode_action_stream(bad_width.as_bytes(), &mut br, false, &graphs),
+            Err(IdentityError::Unsupported)
+        );
+
+        // Boundary: late joiner via queue_full does not replay already-applied actions.
+        let mut late_snap = base_snap;
+        late_snap.view = View::Observer;
+        late_snap.callouts = actions
+            .iter()
+            .map(|a| FrameAction {
+                callout: FrameCallout {
+                    serial: a["serial"].as_u64().unwrap() as u32,
+                    instance: 1,
+                    position: a["pos"].as_u64().unwrap() as u16,
+                },
+                values: Default::default(),
+            })
+            .collect();
+        let mut late_stream = BodyStream::new(0xa000_0001);
+        let late_full = encoder.queue_full(&mut late_stream, &late_snap).unwrap();
+        late_stream.create_arrived();
+        assert!(late_stream.arrived(late_full.last).advanced);
+        let replayed = encoder
+            .queue_delta(
+                &mut late_stream,
+                &late_snap,
+                DeltaKind::Observer { resend: false },
+                16,
+            )
+            .unwrap()
+            .is_some();
+        assert_eq!(
+            replayed,
+            expected["late_join_replays_actions"].as_bool().unwrap()
+        );
     }
 }
