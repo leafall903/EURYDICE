@@ -456,7 +456,7 @@ impl WorldDelivery {
             self.queue_capture_presentation(scene, tick, team, now, graphs, codecs)?;
             return Ok(());
         }
-        if scene.map().map_guid == crate::game_content::PRACTICE_RANGE_MAP {
+        if scene.practice_presentation_capability() {
             self.queue_practice_presentation(scene, team, now)?;
         }
         let (Some(previous), Some(current)) = (self.custom_mode_view, scene.custom_mode_view())
