@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "topic": "0x02400000000013D7",
+  "existing_wire": "0x10000001",
+  "first_new_wire": "0x10000002",
+  "failing_new_wire": "0x10000003",
+  "expected": {
+    "rollback_preserves_existing_count": 1,
+    "error_contains_failing_wire": "0x10000003",
+    "broadcast_count_after_single_send": 1,
+    "broadcast_count_after_retry_tick": 1,
+    "retired_consumes_stale_messages": false
+  }
+}
