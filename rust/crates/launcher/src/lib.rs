@@ -12,6 +12,10 @@ pub mod inject_cli;
 pub mod net_owner;
 pub mod p5_input;
 pub mod p5_sampler;
+#[forbid(unsafe_code)]
+pub mod release_feed;
+#[forbid(unsafe_code)]
+mod release_feed_codec;
 pub mod settings_ini;
 #[cfg(windows)]
 #[allow(unsafe_code)]
