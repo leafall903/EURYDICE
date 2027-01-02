@@ -249,14 +249,14 @@ impl GroundProbe {
             // The solver can stop the capsule while the feet are still below
             // the floor by the pogo lift. Admit a real support contact without
             // moving the feet and loading the spring by that entire distance.
-            if hit.y > feet_y + skin
-                && (continuing
-                    || ((pose.airborne || previous_support.is_some())
-                        && hit.y > max_landing_y
-                        && landing.as_ref().is_some_and(|landing| {
-                            capsule_rests_on(landing.body, [x, hit.y, z], hit.normal)
-                        })))
-            {
+            // Also allow a resting capsule contact while standing on a narrow
+            // prop or railing edge so it does not oscillate between Standing
+            // and FELL (aligned with OpenWatch internal/game/mover/probe.go).
+            let resting = hit.y > max_landing_y
+                && landing.as_ref().is_some_and(|landing| {
+                    capsule_rests_on(landing.body, [x, hit.y, z], hit.normal)
+                });
+            if hit.y > feet_y + skin && (continuing || resting) {
                 let mut adjusted = hit;
                 adjusted.y = feet_y + skin;
                 adjusted.plane_offset -= (hit.y - adjusted.y) * hit.normal[1];
@@ -407,11 +407,12 @@ impl GroundProbe {
             // A downward disc sweep hits the highest reachable point on a mesh
             // triangle. Extrapolating above that point only happens beyond the
             // uphill top crest and would otherwise lift the mover into empty air.
+            // Preserve the face normal instead of overwriting it with world up,
+            // matching OpenWatch `internal/game/mover/probe.go:discGround`.
             if matches!(shape.geometry(), StaticGeometry::Mesh(_))
                 && y > f64::from(point[1]) + f64::from(FACE_SLACK)
             {
                 y = f64::from(point[1]);
-                normal = [0.0, 1.0, 0.0];
             }
             if result
                 .ground

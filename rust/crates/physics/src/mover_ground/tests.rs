@@ -899,3 +899,252 @@ fn standing_probe_does_not_snap_through_overhead_slab() {
         hit.y
     );
 }
+
+fn narrow_beveled_prop() -> (TriangleIndex, Arc<ContactWorld>, [f64; 3]) {
+    // Sloped top bevel / railing bar at x in [0.05, 0.55], crest y=1.20 at x=0.05
+    // sloping down to y=1.00 at x=0.55 (slope=-0.4), leaving a gap at x=0.0.
+    let v = [
+        [0.05_f64, 1.20, -0.50],
+        [0.05, 1.20, 0.50],
+        [0.55, 1.00, 0.50],
+        [0.55, 1.00, -0.50],
+    ];
+    let tris = [[v[0], v[1], v[2]], [v[0], v[2], v[3]]];
+    let rays = TriangleIndex::new(tris.map(|vertices| SceneTriangle {
+        vertices,
+        mask: MOVER,
+        surface: 0,
+    }))
+    .unwrap();
+    let mesh = ContactMesh::new(
+        Mesh {
+            vertices: v.map(|p| p.map(|axis| axis as f32)).to_vec(),
+            triangles: vec![
+                Triangle {
+                    corners: [0, 1, 2],
+                    wings: [-1; 3],
+                    mask: MOVER,
+                    surface: 0,
+                },
+                Triangle {
+                    corners: [0, 2, 3],
+                    wings: [-1; 3],
+                    mask: MOVER,
+                    surface: 0,
+                },
+            ],
+        },
+        [1.0; 3],
+        MOVER,
+    )
+    .unwrap();
+    let world = Arc::new(
+        ContactWorld::new(vec![
+            StaticShape::new(StaticGeometry::Mesh(Arc::new(mesh)), None).unwrap(),
+        ])
+        .unwrap(),
+    );
+    let len = (0.2_f64 * 0.2 + 0.5 * 0.5).sqrt();
+    let normal = [0.2 / len, 0.5 / len, 0.0];
+    (rays, world, normal)
+}
+
+#[test]
+fn standing_on_narrow_beveled_prop_edge_preserves_normal_without_oscillating() {
+    use crate::{commands::Command, mover::Mover, mover_posture::IN_AIR};
+
+    let (rays, world, expected_normal) = narrow_beveled_prop();
+    let settings = MoverSettings::default();
+    let probe = GroundProbe::new(&settings).unwrap();
+
+    // Direct disc sweep 0.05 m past the uphill crest: y must clamp to point[1] (1.20)
+    // without overwriting the tilted face normal to [0.0, 1.0, 0.0].
+    let direct = probe
+        .probe(
+            &rays,
+            &world,
+            &settings,
+            ProbePose {
+                feet: [0.0, 1.20, 0.0],
+                velocity: [0.0; 3],
+                spring: 0.0,
+                crouched: false,
+                airborne: false,
+            },
+            0.016,
+            MOVER,
+        )
+        .unwrap()
+        .ground
+        .expect("disc sweep should support mover at uphill crest");
+    assert!(
+        (direct.y - 1.20).abs() < 1e-3,
+        "crest height must clamp to edge height 1.20, got {}",
+        direct.y
+    );
+    for (actual, expected) in direct.normal.into_iter().zip(expected_normal) {
+        assert!(
+            (actual - expected).abs() < 1e-4,
+            "expected preserved face normal {expected_normal:?}, got {:?}",
+            direct.normal
+        );
+    }
+
+    // Stand still for 120 ticks on the narrow edge: zero Standing<->FELL oscillation,
+    // stable height and stable tilted face normal every tick.
+    let mut mover = Mover::new(settings, Arc::clone(&world), [0.0, 1.20, 0.0], 0, MOVER).unwrap();
+    for frame in 1..=120 {
+        mover
+            .step(
+                &rays,
+                Command {
+                    frame,
+                    ..Command::default()
+                },
+                0.016,
+                |_, _| {},
+            )
+            .unwrap();
+        let pose = mover.pose();
+        assert_eq!(
+            pose.flags & IN_AIR,
+            0,
+            "tick {frame}: unexpected Standing<->FELL oscillation, flags={:#x}",
+            pose.flags
+        );
+        assert!(
+            (pose.position[1] - 1.20).abs() < 1e-3,
+            "tick {frame}: unstable height {}, expected ~1.20",
+            pose.position[1]
+        );
+        let dbg = mover
+            .debug_ground_probe(1)
+            .expect("debug ground probe recorded");
+        let n = dbg.normal.expect("grounded normal recorded");
+        for (actual, expected) in n.into_iter().zip(expected_normal) {
+            assert!(
+                (actual - expected).abs() < 1e-4,
+                "tick {frame}: normal flipped to {n:?}, expected {expected_normal:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn jumping_off_narrow_prop_edge_does_not_snap_back() {
+    use crate::{
+        commands::{Command, JUMP},
+        mover::Mover,
+        mover_posture::IN_AIR,
+    };
+
+    let (rays, world, _) = narrow_beveled_prop();
+    let settings = MoverSettings::default();
+    let mut mover = Mover::new(settings, world, [0.0, 1.20, 0.0], 0, MOVER).unwrap();
+
+    for frame in 1..=2 {
+        mover
+            .step(
+                &rays,
+                Command {
+                    frame,
+                    ..Command::default()
+                },
+                0.016,
+                |_, _| {},
+            )
+            .unwrap();
+        assert_eq!(mover.pose().flags & IN_AIR, 0, "should stand before jump");
+    }
+
+    let start_y = mover.pose().position[1];
+    let mut prev_y = start_y;
+    for frame in 3..=12 {
+        let buttons = if frame == 3 { JUMP } else { 0 };
+        mover
+            .step(
+                &rays,
+                Command {
+                    frame,
+                    buttons,
+                    ..Command::default()
+                },
+                0.016,
+                |_, _| {},
+            )
+            .unwrap();
+        let pose = mover.pose();
+        assert_ne!(
+            pose.flags & IN_AIR,
+            0,
+            "tick {frame}: jumped mover must stay airborne without snap-back"
+        );
+        assert!(
+            pose.position[1] > prev_y,
+            "tick {frame}: expected rising y above {prev_y}, got {}",
+            pose.position[1]
+        );
+        prev_y = pose.position[1];
+    }
+    assert!(
+        prev_y > start_y + 0.5,
+        "expected clear jump height, got {prev_y}"
+    );
+}
+
+#[test]
+fn standing_probe_blocks_overhead_slab_above_stair_ramp() {
+    let settings = MoverSettings::default();
+    let probe = GroundProbe::new(&settings).unwrap();
+    // Sloped stair ramp y=0.0 at x=-2.0 rising to y=0.8 at x=2.0 (y=0.40 at x=0.0),
+    // underneath an overhead slab at y=1.25 (inside pogo+radius, above step_up=0.5).
+    let ramp = [
+        SceneTriangle {
+            vertices: [[-2.0, 0.0, -2.0], [-2.0, 0.0, 2.0], [2.0, 0.8, 2.0]],
+            mask: MOVER,
+            surface: 0,
+        },
+        SceneTriangle {
+            vertices: [[-2.0, 0.0, -2.0], [2.0, 0.8, 2.0], [2.0, 0.8, -2.0]],
+            mask: MOVER,
+            surface: 0,
+        },
+    ];
+    let slab = [
+        SceneTriangle {
+            vertices: [[-2.0, 1.25, -2.0], [-2.0, 1.25, 2.0], [2.0, 1.25, 2.0]],
+            mask: MOVER,
+            surface: 0,
+        },
+        SceneTriangle {
+            vertices: [[-2.0, 1.25, -2.0], [2.0, 1.25, 2.0], [2.0, 1.25, -2.0]],
+            mask: MOVER,
+            surface: 0,
+        },
+    ];
+    let rays = TriangleIndex::new(ramp.into_iter().chain(slab)).unwrap();
+    let world = ContactWorld::new(Vec::new()).unwrap();
+    let hit = probe
+        .probe(
+            &rays,
+            &world,
+            &settings,
+            ProbePose {
+                feet: [0.0, 0.40, 0.0],
+                velocity: [0.0; 3],
+                spring: 0.0,
+                crouched: false,
+                airborne: false,
+            },
+            0.016,
+            MOVER,
+        )
+        .unwrap()
+        .ground
+        .expect("stair ramp should support mover beneath overhead slab");
+    assert!(
+        (hit.y - 0.40).abs() < 1e-3,
+        "standing probe must stay on stair ramp y=0.40, got y={}",
+        hit.y
+    );
+}
