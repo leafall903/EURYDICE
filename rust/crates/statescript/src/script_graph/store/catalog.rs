@@ -437,6 +437,10 @@ impl GraphStore {
                 .into_iter()
                 .map(|(guid, bits)| (guid, EntityCreateComponents::from_bits(bits)))
                 .collect(),
+            projectile_contact_sets: keyed_by_guid(bundle.projectile_contact_sets)?
+                .into_iter()
+                .map(|(guid, [direct, blast])| (guid, (direct, blast)))
+                .collect(),
             persistent_projectiles,
             projectile_fields,
             mode_variables: parse_mode_variable_rows(bundle.mode_variables)?,

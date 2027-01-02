@@ -54,7 +54,7 @@ impl RoomSimulation {
             } else if let Some(defense) = defense {
                 match defense {
                     RayDefense::Absorber(wire) => ("absorbed", Some(wire), ray.reach, false),
-                    RayDefense::Barrier(wire, _) => ("barrier", Some(wire), ray.reach, false),
+                    RayDefense::Barrier(wire, _, _) => ("barrier", Some(wire), ray.reach, false),
                 }
             } else if let Some(distance) = wall {
                 ("world", None, distance, false)
@@ -85,8 +85,11 @@ impl RoomSimulation {
                     crate::static_ray::along(ray.origin, ray.direction, ray.reach),
                     false,
                 ),
-                RayDefense::Barrier(wire, pet) => {
-                    self.damage_barrier_or_deployable_with_options(
+                RayDefense::Barrier(wire, pet, normal) => {
+                    let impact_point =
+                        crate::static_ray::along(ray.origin, ray.direction, ray.reach);
+                    let contact_set = self.resolve_contact_set(ray.hit.loadout, false, None);
+                    self.damage_barrier_or_deployable_with_impact(
                         wire,
                         pet,
                         damage,
@@ -95,6 +98,10 @@ impl RoomSimulation {
                         context.now,
                         &ray.hit.tags,
                         crate::vitals::ArmorRule::Standard,
+                        Some(ray.origin),
+                        Some(impact_point),
+                        Some(normal),
+                        contact_set,
                     );
                 }
             }

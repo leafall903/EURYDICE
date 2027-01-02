@@ -340,11 +340,16 @@ fn collect_entity_guids_in_json(value: &Json, out: &mut BTreeSet<u64>) {
 ///   STUContactSetComponent=0x04, STUPetComponent=0x08, STU_F6AAC17F=0x10,
 ///   movement-state-dep #28=0x20)` driving generic `OP_CREATE` movement, attachment, and
 ///   skin-override policy.
+/// - `projectile_contact_sets`: `[direct_u16, blast_u16]` from
+///   `STUProjectileVisualComponent` (`m_contactSet`, `m_explosionGetHitContactSet`
+///   falling back to `m_contactSet`), following OpenWatch `shots.go` `contactSetOf` /
+///   `blastContactSetOf`.
 fn attach_entity_mirror_components(assets: &Assets<'_>, bundle: &mut Json) {
     let mut entity_guids = BTreeSet::new();
     collect_entity_guids_in_json(bundle, &mut entity_guids);
     let mut mirror_map = Map::new();
     let mut flags_map = Map::new();
+    let mut projectile_contacts = Map::new();
     for guid in entity_guids {
         let Ok(asset) = assets.entity(guid & INDEX) else {
             continue;
@@ -353,6 +358,8 @@ fn attach_entity_mirror_components(assets: &Assets<'_>, bundle: &mut Json) {
         let mut has_target_tag = false;
         let mut has_health = false;
         let mut flags: u8 = 0;
+        let mut direct_contact: u16 = 0;
+        let mut blast_contact: u16 = 0;
         for (obj, _) in &doc.objects {
             match class_name(obj) {
                 "STUTargetTagComponent" => has_target_tag = true,
@@ -362,6 +369,16 @@ fn attach_entity_mirror_components(assets: &Assets<'_>, bundle: &mut Json) {
                 "STUContactSetComponent" => flags |= 1 << 2,
                 "STUPetComponent" => flags |= 1 << 3,
                 "STU_F6AAC17F" => flags |= 1 << 4,
+                "STUProjectileVisualComponent" => {
+                    let direct = (obj.guid("m_contactSet") & 0xffff) as u16;
+                    let blast = (obj.guid("m_explosionGetHitContactSet") & 0xffff) as u16;
+                    if direct != 0 && direct_contact == 0 {
+                        direct_contact = direct;
+                    }
+                    if blast != 0 && blast_contact == 0 {
+                        blast_contact = blast;
+                    }
+                }
                 "STUMovementStateComponent"
                 | "STUSimpleMovementComponent"
                 | "STURigidBodyMoverComponent"
@@ -379,10 +396,24 @@ fn attach_entity_mirror_components(assets: &Assets<'_>, bundle: &mut Json) {
         if flags != 0 {
             flags_map.insert(guid_hex(guid), json!(flags));
         }
+        let resolved_blast = if blast_contact != 0 {
+            blast_contact
+        } else {
+            direct_contact
+        };
+        if direct_contact != 0 || resolved_blast != 0 {
+            projectile_contacts.insert(guid_hex(guid), json!([direct_contact, resolved_blast]));
+        }
     }
     if let Some(obj) = bundle.as_object_mut() {
         obj.insert("entity_mirror_components".into(), Json::Object(mirror_map));
         obj.insert("entity_component_flags".into(), Json::Object(flags_map));
+        if !projectile_contacts.is_empty() {
+            obj.insert(
+                "projectile_contact_sets".into(),
+                Json::Object(projectile_contacts),
+            );
+        }
     }
 }
 

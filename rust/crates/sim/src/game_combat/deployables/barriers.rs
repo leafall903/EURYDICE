@@ -584,6 +584,113 @@ impl RoomSimulation {
         )
     }
 
+    pub fn set_projectile_contact_sets(
+        &mut self,
+        sets: std::collections::BTreeMap<u64, (u16, u16)>,
+    ) {
+        self.config_mut().projectile_contact_sets = sets;
+    }
+
+    /// Resolve a `25000` impact contact set from the weapon/projectile asset
+    /// (`STUProjectileVisualComponent` `m_explosionGetHitContactSet` for blasts,
+    /// falling back to `m_contactSet`), then falling back to the target body's
+    /// `STUContactSetComponent` contact set when absent.
+    /// OpenWatch provenance: `shots.go` `contactSetOf` / `blastContactSetOf`,
+    /// `damage.go` `tellTaken` / `takenNotice`.
+    pub(in crate::game_combat) fn resolve_contact_set(
+        &self,
+        weapon_or_projectile: Option<u64>,
+        is_blast: bool,
+        target_body_template: Option<u64>,
+    ) -> u16 {
+        if let Some(def) = weapon_or_projectile {
+            if let Some(&(direct, blast)) = self.config().projectile_contact_sets.get(&def) {
+                let set = if is_blast && blast != 0 {
+                    blast
+                } else {
+                    direct
+                };
+                if set != 0 {
+                    return set;
+                }
+            }
+        }
+        target_body_template
+            .and_then(|body| self.config().body_contact_sets.get(&body).copied())
+            .filter(|&set| set != 0)
+            .unwrap_or(0)
+    }
+
+    /// Emit a reliable `25000` (`CombatNotice::DamageReceived`) cue to a barrier's
+    /// owning player when hostile damage strikes the barrier with positive dealt HP.
+    /// Zero-damage and self-damage hits emit no cue (OpenWatch `damage.go` `tellTaken`).
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::game_combat) fn record_barrier_damage_notice(
+        &mut self,
+        barrier_wire: u32,
+        prop_owner: u32,
+        barrier_definition: u64,
+        source: u32,
+        dealt: f64,
+        barrier_position: Vec3,
+        origin: Option<Vec3>,
+        impact_point: Option<Vec3>,
+        normal: Option<Vec3>,
+        contact_set: u16,
+    ) {
+        if !self.config().received_damage_feedback
+            || !dealt.is_finite()
+            || dealt <= 0.0
+            || source == prop_owner
+            || source == barrier_wire
+        {
+            return;
+        }
+        let Some((owner, owner_body_wire)) = self.resolve_player_owner(prop_owner) else {
+            return;
+        };
+        let Some(listener) = self.player_handle_for_wire(owner_body_wire) else {
+            return;
+        };
+        let Some(source_body) = self.sample_health_body(source) else {
+            return;
+        };
+        let origin = origin.or_else(|| source_body.position(&self.world));
+        let impact_point = impact_point.or(Some(barrier_position));
+        let normal = normal.or_else(|| match (origin, impact_point) {
+            (Some(orig), Some(pt)) => {
+                let delta = [orig[0] - pt[0], orig[1] - pt[1], orig[2] - pt[2]];
+                let len = crate::static_ray::norm(delta);
+                (len > 1e-6).then(|| delta.map(|v| v / len))
+            }
+            _ => None,
+        });
+        let contact_set = if contact_set != 0 {
+            contact_set
+        } else {
+            self.resolve_contact_set(None, false, Some(barrier_definition))
+        };
+        self.events_mut()
+            .player_cues
+            .push(crate::game_combat::PlayerRoomCue {
+                owner,
+                listener,
+                source: source_body.identity(),
+                notice: crate::game_combat_messages::CombatNotice::DamageReceived {
+                    source: source_body.wire,
+                    victim: barrier_wire,
+                    dealt: dealt as f32,
+                    origin,
+                    impact_point,
+                    normal,
+                    contact_set,
+                    critical: false,
+                    armor_or_shield: true,
+                    special_vfx: false,
+                },
+            });
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(in crate::game_combat) fn damage_barrier_or_deployable_with_options(
         &mut self,
@@ -595,6 +702,27 @@ impl RoomSimulation {
         now: Duration,
         tags: &crate::script_init::HitTags,
         armor_rule: crate::vitals::ArmorRule,
+    ) -> f64 {
+        self.damage_barrier_or_deployable_with_impact(
+            wire, is_pet, damage, source, tick, now, tags, armor_rule, None, None, None, 0,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::game_combat) fn damage_barrier_or_deployable_with_impact(
+        &mut self,
+        wire: u32,
+        is_pet: bool,
+        damage: f64,
+        source: u32,
+        tick: u32,
+        now: Duration,
+        tags: &crate::script_init::HitTags,
+        armor_rule: crate::vitals::ArmorRule,
+        origin: Option<Vec3>,
+        impact_point: Option<Vec3>,
+        normal: Option<Vec3>,
+        contact_set: u16,
     ) -> f64 {
         if damage <= 0.0 || !damage.is_finite() {
             return 0.0;
@@ -641,6 +769,7 @@ impl RoomSimulation {
         let applied = if is_pet {
             self.pet_mut(wire).and_then(|mut pet| {
                 let owner = pet.owner;
+                let definition = pet.definition;
                 let is_barrier = pet.is_barrier;
                 let position = pet.position;
                 let wire_vitals = pet.create_components.1;
@@ -667,6 +796,7 @@ impl RoomSimulation {
                     remaining,
                     position,
                     owner,
+                    definition,
                     is_barrier,
                     health_update,
                 ))
@@ -674,6 +804,7 @@ impl RoomSimulation {
         } else {
             self.deployable_mut(wire).and_then(|mut dep| {
                 let owner = dep.owner;
+                let definition = dep.definition;
                 let is_barrier = dep.receiver.is_some();
                 let position = dep.position;
                 let wire_vitals = dep.create_components.1;
@@ -700,6 +831,7 @@ impl RoomSimulation {
                     remaining,
                     position,
                     owner,
+                    definition,
                     is_barrier,
                     health_update,
                 ))
@@ -712,13 +844,33 @@ impl RoomSimulation {
             not(any(test, feature = "inspector", feature = "test-support")),
             allow(unused_variables)
         )]
-        let Some((outcome, max_hp, remaining, position, prop_owner, is_barrier, health_update)) =
-            applied
+        let Some((
+            outcome,
+            max_hp,
+            remaining,
+            position,
+            prop_owner,
+            prop_definition,
+            is_barrier,
+            health_update,
+        )) = applied
         else {
             return 0.0;
         };
         self.events_mut().scripted_health.extend(health_update);
         if outcome.dealt > 0.0 && is_barrier && source != prop_owner {
+            self.record_barrier_damage_notice(
+                wire,
+                prop_owner,
+                prop_definition,
+                source,
+                outcome.dealt,
+                position,
+                origin,
+                impact_point,
+                normal,
+                contact_set,
+            );
             #[cfg(any(test, feature = "inspector", feature = "test-support"))]
             self.record_debug_defense_event(
                 if outcome.killed {
@@ -822,8 +974,28 @@ impl RoomSimulation {
         tick: u32,
         now: Duration,
     ) {
+        self.settle_projectile_barrier_with_impact(
+            wire, is_pet, damage, tags, source, tick, now, None, None, None, 0,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::game_combat) fn settle_projectile_barrier_with_impact(
+        &mut self,
+        wire: u32,
+        is_pet: bool,
+        damage: f64,
+        tags: &HitTags,
+        source: u32,
+        tick: u32,
+        now: Duration,
+        origin: Option<Vec3>,
+        impact_point: Option<Vec3>,
+        normal: Option<Vec3>,
+        contact_set: u16,
+    ) {
         let out_dmg = self.actor_combat_modifiers(source).0;
-        self.damage_barrier_or_deployable_with_options(
+        self.damage_barrier_or_deployable_with_impact(
             wire,
             is_pet,
             damage * out_dmg,
@@ -832,6 +1004,10 @@ impl RoomSimulation {
             now,
             tags,
             crate::vitals::ArmorRule::Standard,
+            origin,
+            impact_point,
+            normal,
+            contact_set,
         );
     }
 }

@@ -2,7 +2,7 @@ use super::*;
 
 #[derive(Clone, Copy)]
 pub(super) enum RayDefense {
-    Barrier(u32, bool),
+    Barrier(u32, bool, Vec3),
     Absorber(u32),
 }
 
@@ -424,11 +424,11 @@ impl RoomSimulation {
         }
         let mut defense = None;
         if self.has_barrier_probe_targets() {
-            if let Some((wire, pet, distance, _)) =
+            if let Some((wire, pet, distance, normal)) =
                 self.probe_barrier_ray(Some(team), ffa, ray.origin, ray.direction, ray.reach)
             {
                 ray.reach = distance;
-                defense = Some(RayDefense::Barrier(wire, pet));
+                defense = Some(RayDefense::Barrier(wire, pet, normal));
             }
         }
         if !policy.healing {
@@ -777,7 +777,7 @@ impl RoomSimulation {
                     );
                     return Ok(None);
                 }
-                Some(RayDefense::Barrier(b_wire, b_is_pet)) => {
+                Some(RayDefense::Barrier(b_wire, b_is_pet, b_normal)) => {
                     let b_dist = ray.reach;
                     let mut impact = Impact {
                         boost_sources: Default::default(),
@@ -795,7 +795,9 @@ impl RoomSimulation {
                     }
                     amplification.apply(&mut impact, false);
                     let (out_dmg, _, _, _, _) = self.actor_combat_modifiers(shot.source);
-                    self.damage_barrier_or_deployable_with_options(
+                    let impact_point = crate::static_ray::along(ray.origin, ray.direction, b_dist);
+                    let contact_set = self.resolve_contact_set(shot.hit.loadout, false, None);
+                    self.damage_barrier_or_deployable_with_impact(
                         b_wire,
                         b_is_pet,
                         impact.damage * out_dmg,
@@ -804,6 +806,10 @@ impl RoomSimulation {
                         context.now,
                         &impact.tags,
                         crate::vitals::ArmorRule::Standard,
+                        Some(ray.origin),
+                        Some(impact_point),
+                        Some(b_normal),
+                        contact_set,
                     );
                 }
                 None => {}

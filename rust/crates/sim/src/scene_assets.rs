@@ -878,6 +878,7 @@ impl SceneAssets {
         simulation.load_bot_target_tags(&self.graphs);
         simulation.set_combat_voice(Arc::clone(&self.combat_voice));
         simulation.set_body_contact_sets(self.graphs.body_contact_sets());
+        simulation.set_projectile_contact_sets(self.graphs.projectile_contact_sets());
         simulation.set_stats_catalog(Arc::clone(&self.stats), map.mode_guid);
         simulation.set_status_scripts(Arc::clone(&self.status_scripts));
         simulation.set_game_params(Arc::clone(&self.game_params));

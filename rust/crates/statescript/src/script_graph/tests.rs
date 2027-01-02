@@ -321,6 +321,42 @@ fn body_contact_set_extracts_authored_index_or_returns_none() {
 }
 
 #[test]
+fn projectile_contact_sets_resolve_direct_blast_and_fallback() {
+    let mut data = fixture();
+    data["projectile_contact_sets"] = json!({
+        "0x04000000000003D4": [0x030D, 0x030D],
+        "0x0400000000000400": [0x0111, 0x0015],
+        "0x0400000000000401": [0x0222, 0]
+    });
+    let catalog = GraphStore::from_json(data.to_string().as_bytes()).unwrap();
+    assert_eq!(
+        catalog.projectile_contact_set(0x0400_0000_0000_03D4, false),
+        0x030D
+    );
+    assert_eq!(
+        catalog.projectile_contact_set(0x0400_0000_0000_03D4, true),
+        0x030D
+    );
+    assert_eq!(
+        catalog.projectile_contact_set(0x0400_0000_0000_0400, false),
+        0x0111
+    );
+    assert_eq!(
+        catalog.projectile_contact_set(0x0400_0000_0000_0400, true),
+        0x0015
+    );
+    assert_eq!(
+        catalog.projectile_contact_set(0x0400_0000_0000_0401, true),
+        0x0222
+    );
+    assert_eq!(
+        catalog.projectile_contact_set(0x0400_0000_0000_0999, false),
+        0
+    );
+    assert_eq!(catalog.projectile_contact_sets().len(), 3);
+}
+
+#[test]
 fn body_server_graphs_preserve_public_roots_and_bind_variables_in_order() {
     use crate::{
         script_init::{Root, body_roots, player_roots},

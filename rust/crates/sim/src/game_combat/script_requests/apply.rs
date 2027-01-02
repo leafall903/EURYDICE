@@ -544,6 +544,7 @@ impl RoomSimulation {
                                     false,
                                     false,
                                     false,
+                                    0,
                                 );
                             }
                         }
@@ -958,6 +959,7 @@ impl RoomSimulation {
         critical: bool,
         armor_or_shield: bool,
         special_vfx: bool,
+        contact_set_override: u16,
     ) {
         if !self.config().received_damage_feedback
             || victim.entity == source
@@ -998,15 +1000,12 @@ impl RoomSimulation {
             ]),
             (vc, _) => vc,
         };
-        let contact_set = victim_state
-            .and_then(|state| {
-                self.config()
-                    .body_contact_sets
-                    .get(&state.body_template)
-                    .copied()
-                    .filter(|&set| set != 0)
-            })
-            .unwrap_or(0);
+        let is_blast = matches!(geometry, Some(ImpactGeometry::Blast { .. }));
+        let contact_set = if contact_set_override != 0 {
+            contact_set_override
+        } else {
+            self.resolve_contact_set(None, is_blast, victim_state.map(|s| s.body_template))
+        };
         self.events_mut().player_cues.push(PlayerRoomCue {
             owner,
             listener: victim,
@@ -1039,7 +1038,17 @@ impl RoomSimulation {
         }
         if let Some(id) = self.player_handle_for_wire(target_wire) {
             if let Some(owner) = self.player_body(id).map(|p| p.owner) {
-                self.record_received_damage(owner, id, source_wire, 1.0, None, false, false, true);
+                self.record_received_damage(
+                    owner,
+                    id,
+                    source_wire,
+                    1.0,
+                    None,
+                    false,
+                    false,
+                    true,
+                    0,
+                );
             }
         }
     }

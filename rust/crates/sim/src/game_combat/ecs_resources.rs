@@ -107,6 +107,10 @@ pub(crate) struct RoomConfigResource {
     pub(crate) disable_practice_spawn_heal: bool,
     pub(crate) combat_voice: Arc<CombatVoiceCatalog>,
     pub(crate) body_contact_sets: BTreeMap<u64, u16>,
+    /// Authored `(direct, blast)` `STUProjectileVisualComponent` contact set low-16-bit
+    /// IDs keyed by weapon/projectile entity GUID (OpenWatch `shots.go` `contactSetOf` /
+    /// `blastContactSetOf`).
+    pub(crate) projectile_contact_sets: BTreeMap<u64, (u16, u16)>,
     pub(crate) received_damage_feedback: bool,
     pub(crate) environment: MapEnvironment,
     pub(crate) status_scripts: Arc<StatusScriptsCatalog>,
@@ -136,6 +140,7 @@ impl Default for RoomConfigResource {
             disable_practice_spawn_heal: false,
             combat_voice: Arc::new(CombatVoiceCatalog::default()),
             body_contact_sets: BTreeMap::new(),
+            projectile_contact_sets: BTreeMap::new(),
             received_damage_feedback: false,
             environment: MapEnvironment::default(),
             status_scripts: StatusScriptsCatalog::empty_shared(),

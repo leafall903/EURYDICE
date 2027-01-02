@@ -140,7 +140,7 @@ impl RoomSimulation {
                 false
             }
             Some(Surface::Barrier(wire, is_pet)) => {
-                self.settle_projectile_barrier(
+                self.settle_projectile_barrier_with_impact(
                     wire,
                     is_pet,
                     damage,
@@ -148,6 +148,10 @@ impl RoomSimulation {
                     walls.owner,
                     tick,
                     crate::game_clock::TICK_PERIOD * tick,
+                    None,
+                    Some(end.point),
+                    end.normal,
+                    0,
                 );
                 true
             }

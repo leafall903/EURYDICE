@@ -428,6 +428,14 @@ impl RoomSimulation {
             let critical = impact.is_some_and(|(impact, _)| impact.critical);
             let armor_or_shield =
                 had_armor_or_shield || outcome.named_pool_losses.iter().any(|l| l.amount > 0.0);
+            let is_blast = impact.is_some_and(|(hit, _)| {
+                matches!(
+                    hit.geometry,
+                    Some(crate::game_hitscan::ImpactGeometry::Blast { .. })
+                )
+            });
+            let contact_set =
+                self.resolve_contact_set(impact.and_then(|(hit, _)| hit.loadout), is_blast, None);
             self.record_received_damage(
                 owner,
                 id,
@@ -437,6 +445,7 @@ impl RoomSimulation {
                 critical,
                 armor_or_shield,
                 false,
+                contact_set,
             );
         }
         if let Some(error) = death_script_fault {
@@ -675,6 +684,40 @@ impl RoomSimulation {
             impact,
             crate::vitals::ArmorRule::Standard,
         )
+    }
+
+    pub(in super::super::super) fn apply_player_impact_with_contact_set(
+        &mut self,
+        source: u32,
+        shot_frame: u32,
+        context: crate::game_combat::ShotContext,
+        impact: &Impact,
+        contact_set: u16,
+    ) -> Result<Option<BotHit>, CombatError> {
+        let cues_before = self.events().player_cues.len();
+        let result = self.apply_player_impact_with_armor(
+            source,
+            shot_frame,
+            context,
+            impact,
+            crate::vitals::ArmorRule::Standard,
+        );
+        if contact_set != 0 {
+            for cue in self.events_mut().player_cues[cues_before..].iter_mut() {
+                if let crate::game_combat_messages::CombatNotice::DamageReceived {
+                    source: cue_source,
+                    victim: cue_victim,
+                    contact_set: cue_cs,
+                    ..
+                } = &mut cue.notice
+                {
+                    if *cue_source == source && *cue_victim == impact.entity {
+                        *cue_cs = contact_set;
+                    }
+                }
+            }
+        }
+        result
     }
 
     pub(in super::super::super) fn apply_player_impact_with_armor(

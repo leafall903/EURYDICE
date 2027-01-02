@@ -622,6 +622,8 @@ pub(super) struct Bundle {
     #[serde(default)]
     entity_component_flags: BTreeMap<String, u8>,
     #[serde(default)]
+    projectile_contact_sets: BTreeMap<String, [u16; 2]>,
+    #[serde(default)]
     mode_variables: BTreeMap<String, BTreeMap<u32, Value>>,
     #[serde(default)]
     preset_mode_variables: BTreeMap<String, BTreeMap<String, BTreeMap<u32, Value>>>,
@@ -877,6 +879,7 @@ pub struct GraphStoreInner {
     pub(super) entities: BTreeMap<u64, Body>,
     pub(super) entity_mirror_components: BTreeMap<u64, (bool, bool)>,
     pub(super) entity_component_flags: BTreeMap<u64, EntityCreateComponents>,
+    pub(super) projectile_contact_sets: BTreeMap<u64, (u16, u16)>,
     /// Role-evidence resolution for the presentation-only notice host,
     /// computed once per loaded catalog (see `notice_host_definition`).
     notice_hosts: OnceLock<Vec<u64>>,
@@ -898,3 +901,25 @@ mod catalog;
 mod notice_host;
 mod ray_receivers;
 pub use catalog::*;
+
+impl GraphStore {
+    /// Returns the authored `(direct, blast)` `STUProjectileVisualComponent` contact
+    /// set low-16-bit IDs keyed by entity/projectile definition GUID.
+    /// OpenWatch provenance: `shots.go` `contactSetOf` / `blastContactSetOf`.
+    pub fn projectile_contact_sets(&self) -> BTreeMap<u64, (u16, u16)> {
+        self.projectile_contact_sets.clone()
+    }
+
+    /// Resolve a projectile's contact set (`m_explosionGetHitContactSet` for blasts,
+    /// falling back to `m_contactSet`), returning `0` when absent.
+    pub fn projectile_contact_set(&self, definition: u64, is_blast: bool) -> u16 {
+        let Some(&(direct, blast)) = self.projectile_contact_sets.get(&definition) else {
+            return 0;
+        };
+        if is_blast && blast != 0 {
+            blast
+        } else {
+            direct
+        }
+    }
+}

@@ -280,3 +280,308 @@ fn projectile_receiver_gets_only_the_tags_of_the_settled_contribution() {
         assert_receipt(&mut room, wire, &contract);
     }
 }
+
+fn spawn_test_player(
+    room: &mut RoomSimulation,
+    entity: u32,
+    team: u8,
+    position: Vec3,
+    body_template: u64,
+    health: f64,
+) -> BodyId {
+    let contact = Arc::new(crate::contact_world::ContactWorld::new(Vec::new()).unwrap());
+    let mover =
+        crate::mover::Mover::new(MoverSettings::default(), contact, position, 0, 0x18).unwrap();
+    let id = BodyId {
+        entity,
+        generation: 1,
+    };
+    let mut state =
+        crate::game_combat::PlayerBodyState::new(id, entity, 0, team, 1, mover, None, 100, None);
+    state.body_template = body_template;
+    state.set_fixture_vitals(Vitals::new(health, 0.0, 0.0));
+    room.spawn_player_body(state).unwrap()
+}
+
+#[test]
+fn barrier_hit_emits_reliable_25000_with_contact_set_point_and_normal() {
+    let contract: Json = serde_json::from_str(CONTRACT).unwrap();
+    let (mut room, wire) = receiver_room(&contract, true);
+    room.enable_received_damage_feedback();
+
+    let owner_id = spawn_test_player(
+        &mut room,
+        OWNER,
+        0,
+        [0.0, 0.0, -2.0],
+        0x0400_0000_0000_0001,
+        200.0,
+    );
+    let _attacker = spawn_test_player(
+        &mut room,
+        SOURCE,
+        1,
+        [0.0, 1.0, 5.0],
+        0x0400_0000_0000_0002,
+        200.0,
+    );
+
+    let weapon_guid = 0x0400_0000_0000_03D4;
+    let body_cs = 0x05EE;
+    let weapon_cs = 0x030D;
+    room.set_body_contact_sets(std::collections::BTreeMap::from([(DEFINITION, body_cs)]));
+    room.set_projectile_contact_sets(std::collections::BTreeMap::from([(
+        weapon_guid,
+        (weapon_cs, 0x0015),
+    )]));
+
+    let impact_point = [0.2, 1.1, 2.0];
+    let normal = [0.0, 0.0, 1.0];
+    let cs = room.resolve_contact_set(Some(weapon_guid), false, Some(DEFINITION));
+    let dealt = room.damage_barrier_or_deployable_with_impact(
+        wire,
+        true,
+        35.0,
+        SOURCE,
+        12,
+        Duration::from_millis(200),
+        &HitTags::EMPTY,
+        crate::vitals::ArmorRule::Standard,
+        Some([0.0, 1.0, 5.0]),
+        Some(impact_point),
+        Some(normal),
+        cs,
+    );
+    assert_eq!(dealt, 35.0);
+
+    let cues: Vec<_> = room
+        .take_player_cues()
+        .into_iter()
+        .filter(|cue| {
+            matches!(
+                cue.notice,
+                crate::game_combat_messages::CombatNotice::DamageReceived { .. }
+            )
+        })
+        .collect();
+    assert_eq!(cues.len(), 1);
+    assert_eq!(cues[0].listener, owner_id);
+    let crate::game_combat_messages::CombatNotice::DamageReceived {
+        source,
+        victim,
+        dealt: notice_dealt,
+        origin,
+        impact_point: notice_point,
+        normal: notice_normal,
+        contact_set,
+        armor_or_shield,
+        ..
+    } = cues[0].notice
+    else {
+        panic!("expected DamageReceived notice");
+    };
+    assert_eq!(source, SOURCE);
+    assert_eq!(victim, wire);
+    assert_eq!(notice_dealt, 35.0);
+    assert_eq!(origin, Some([0.0, 1.0, 5.0]));
+    assert_eq!(notice_point, Some(impact_point));
+    assert_eq!(notice_normal, Some(normal));
+    assert_eq!(contact_set, weapon_cs);
+    assert!(armor_or_shield);
+}
+
+#[test]
+fn barrier_zero_and_self_damage_emit_no_25000_notice() {
+    let contract: Json = serde_json::from_str(CONTRACT).unwrap();
+    let (mut room, wire) = receiver_room(&contract, true);
+    room.enable_received_damage_feedback();
+    let _owner = spawn_test_player(
+        &mut room,
+        OWNER,
+        0,
+        [0.0, 0.0, 0.0],
+        0x0400_0000_0000_0001,
+        200.0,
+    );
+    let _attacker = spawn_test_player(
+        &mut room,
+        SOURCE,
+        1,
+        [0.0, 1.0, 5.0],
+        0x0400_0000_0000_0002,
+        200.0,
+    );
+
+    // Zero damage emits nothing.
+    let zero_dealt = room.damage_barrier_or_deployable_with_impact(
+        wire,
+        true,
+        0.0,
+        SOURCE,
+        13,
+        Duration::from_millis(210),
+        &HitTags::EMPTY,
+        crate::vitals::ArmorRule::Standard,
+        Some([0.0, 1.0, 5.0]),
+        Some([0.0, 1.0, 2.0]),
+        Some([0.0, 0.0, 1.0]),
+        0x030D,
+    );
+    assert_eq!(zero_dealt, 0.0);
+    assert!(room.take_player_cues().is_empty());
+
+    // Owner damaging their own barrier emits no directional marker.
+    let self_dealt = room.damage_barrier_or_deployable_with_impact(
+        wire,
+        true,
+        20.0,
+        OWNER,
+        14,
+        Duration::from_millis(220),
+        &HitTags::EMPTY,
+        crate::vitals::ArmorRule::Standard,
+        Some([0.0, 0.0, 0.0]),
+        Some([0.0, 1.0, 2.0]),
+        Some([0.0, 0.0, -1.0]),
+        0x030D,
+    );
+    assert_eq!(self_dealt, 20.0);
+    assert!(room.take_player_cues().is_empty());
+}
+
+#[test]
+fn player_impact_prefers_weapon_contact_set_over_body_fallback() {
+    let mut room = RoomSimulation::new(Vec::new()).unwrap();
+    room.enable_received_damage_feedback();
+
+    let victim_body = 0x0400_0000_0000_0001;
+    let weapon_guid = 0x0400_0000_0000_0400;
+    let body_cs = 0x05EE;
+    let direct_cs = 0x030D;
+    let blast_cs = 0x0015;
+    room.set_body_contact_sets(std::collections::BTreeMap::from([(victim_body, body_cs)]));
+    room.set_projectile_contact_sets(std::collections::BTreeMap::from([(
+        weapon_guid,
+        (direct_cs, blast_cs),
+    )]));
+
+    let victim_id = spawn_test_player(&mut room, OWNER, 0, [0.0, 0.0, 0.0], victim_body, 250.0);
+    let _attacker = spawn_test_player(&mut room, SOURCE, 1, [0.0, 0.0, 10.0], victim_body, 250.0);
+
+    // Direct hit uses weapon direct contact set.
+    let direct_impact = crate::game_hitscan::Impact {
+        boost_sources: Default::default(),
+        tags: HitTags::EMPTY,
+        entity: OWNER,
+        distance: 10.0,
+        damage: 25.0,
+        critical: false,
+        loadout: Some(weapon_guid),
+        impulse: None,
+        geometry: Some(crate::game_hitscan::ImpactGeometry::Direct {
+            origin: [0.0, 0.0, 10.0],
+            point: [0.0, 1.0, 0.3],
+            direction: [0.0, 0.0, -1.0],
+            normal: [0.0, 0.0, 1.0],
+        }),
+    };
+    let context = ShotContext {
+        team: 1,
+        quanta: 0,
+        tick: 10,
+        now: Duration::from_millis(160),
+    };
+    let hit = room
+        .apply_player_impact_with_contact_set(SOURCE, 10, context, &direct_impact, direct_cs)
+        .unwrap();
+    assert!(hit.is_some());
+    let direct_cue = room
+        .take_player_cues()
+        .into_iter()
+        .find(|c| {
+            matches!(
+                c.notice,
+                crate::game_combat_messages::CombatNotice::DamageReceived { .. }
+            )
+        })
+        .expect("direct impact cue");
+    assert_eq!(direct_cue.listener, victim_id);
+    if let crate::game_combat_messages::CombatNotice::DamageReceived { contact_set, .. } =
+        direct_cue.notice
+    {
+        assert_eq!(contact_set, direct_cs);
+    }
+
+    // Blast hit uses weapon blast contact set.
+    let blast_impact = crate::game_hitscan::Impact {
+        geometry: Some(crate::game_hitscan::ImpactGeometry::Blast {
+            origin: [0.0, 0.0, 3.0],
+        }),
+        ..direct_impact
+    };
+    let hit = room
+        .apply_player_impact_with_contact_set(SOURCE, 11, context, &blast_impact, blast_cs)
+        .unwrap();
+    assert!(hit.is_some());
+    let blast_cue = room
+        .take_player_cues()
+        .into_iter()
+        .find(|c| {
+            matches!(
+                c.notice,
+                crate::game_combat_messages::CombatNotice::DamageReceived { .. }
+            )
+        })
+        .expect("blast impact cue");
+    if let crate::game_combat_messages::CombatNotice::DamageReceived { contact_set, .. } =
+        blast_cue.notice
+    {
+        assert_eq!(contact_set, blast_cs);
+    }
+
+    // Unknown weapon falls back to victim body contact set.
+    let fallback_impact = crate::game_hitscan::Impact {
+        loadout: None,
+        ..direct_impact
+    };
+    let hit = room
+        .apply_player_impact_with_contact_set(SOURCE, 12, context, &fallback_impact, 0)
+        .unwrap();
+    assert!(hit.is_some());
+    let fallback_cue = room
+        .take_player_cues()
+        .into_iter()
+        .find(|c| {
+            matches!(
+                c.notice,
+                crate::game_combat_messages::CombatNotice::DamageReceived { .. }
+            )
+        })
+        .expect("fallback impact cue");
+    if let crate::game_combat_messages::CombatNotice::DamageReceived { contact_set, .. } =
+        fallback_cue.notice
+    {
+        assert_eq!(contact_set, body_cs);
+    }
+
+    // Self-damage emits no directional 25000 cue.
+    let self_impact = crate::game_hitscan::Impact {
+        entity: OWNER,
+        ..direct_impact
+    };
+    let hit = room
+        .apply_player_impact_with_contact_set(OWNER, 13, context, &self_impact, direct_cs)
+        .unwrap();
+    assert!(hit.is_some());
+    let self_cues: Vec<_> = room
+        .take_player_cues()
+        .into_iter()
+        .filter(|c| {
+            matches!(
+                c.notice,
+                crate::game_combat_messages::CombatNotice::DamageReceived { .. }
+            )
+        })
+        .collect();
+    assert!(self_cues.is_empty());
+}

@@ -260,6 +260,7 @@ impl RoomSimulation {
                 blast_effect,
                 (proj_barrier_damage, proj_barrier_tags),
                 proj_dir,
+                proj_def,
                 piercing_impacts,
                 stuck_without_anchor_pos,
                 intercepted_actor,
@@ -309,6 +310,7 @@ impl RoomSimulation {
                 let direct_effect = active.flight.direct_effect();
                 let blast_effect = active.flight.blast_effect();
                 let proj_dir = active.flight.velocity();
+                let proj_def = active.flight.definition();
                 let result = active.flight.advance_with_wall_amplified(
                     context.tick,
                     &candidates,
@@ -342,6 +344,7 @@ impl RoomSimulation {
                     blast_effect,
                     barrier_impact,
                     proj_dir,
+                    proj_def,
                     piercing_impacts,
                     stuck_without_anchor.then_some(stuck_pos),
                     active.flight.intercepted_actor,
@@ -366,7 +369,8 @@ impl RoomSimulation {
                 (walls.selected, &result)
             {
                 if end.impact && end.contact.is_none() && proj_barrier_damage > 0.0 {
-                    self.settle_projectile_barrier(
+                    let contact_set = self.resolve_contact_set(proj_def, false, None);
+                    self.settle_projectile_barrier_with_impact(
                         b_wire,
                         b_is_pet,
                         proj_barrier_damage,
@@ -374,6 +378,10 @@ impl RoomSimulation {
                         owner.entity,
                         context.tick,
                         context.now,
+                        None,
+                        Some(end.point),
+                        end.normal,
+                        contact_set,
                     );
                 }
             }
@@ -949,11 +957,13 @@ impl RoomSimulation {
                                 .players_by_wire
                                 .contains_key(&impact.entity)
                             {
-                                if let Some(hit) = self.apply_player_impact(
+                                let proj_cs = self.resolve_contact_set(proj_def, false, None);
+                                if let Some(hit) = self.apply_player_impact_with_contact_set(
                                     owner.entity,
                                     launch_frame,
                                     context,
                                     &dot_impact,
+                                    proj_cs,
                                 )? {
                                     record_projectile_hit(&mut self.services_mut().scoreboard);
                                     hits.push(hit);
@@ -974,11 +984,17 @@ impl RoomSimulation {
                             .players_by_wire
                             .contains_key(&impact.entity)
                         {
-                            if let Some(hit) = self.apply_player_impact(
+                            let is_blast = matches!(
+                                impact.geometry,
+                                Some(crate::game_hitscan::ImpactGeometry::Blast { .. })
+                            );
+                            let proj_cs = self.resolve_contact_set(proj_def, is_blast, None);
+                            if let Some(hit) = self.apply_player_impact_with_contact_set(
                                 owner.entity,
                                 launch_frame,
                                 context,
                                 impact,
+                                proj_cs,
                             )? {
                                 if impact.entity != owner.entity {
                                     record_projectile_hit(&mut self.services_mut().scoreboard);
