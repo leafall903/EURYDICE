@@ -12,6 +12,7 @@ mod ai_and_director;
 mod capabilities;
 pub(crate) mod components;
 mod context;
+mod health_pack_hack;
 mod native_and_vars;
 mod npc_pair;
 mod npc_pair_queries;

@@ -354,6 +354,7 @@ mod movement;
 pub(crate) mod placed_messages;
 pub use placed_messages::{PlacedReceiverRetirement, PlacedReceiverRetirementReason};
 mod placed_pickups;
+pub(crate) use placed_pickups::best_reticle_health_pack_score;
 mod placed_voice;
 mod workshop_actions;
 mod workshop_bridge;

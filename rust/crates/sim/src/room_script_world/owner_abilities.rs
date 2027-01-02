@@ -685,58 +685,48 @@ impl RoomScriptWorld<'_> {
         }) else {
             return false;
         };
-        if !self.update_aura_recipients(site, targets, effect, parameters) {
-            return false;
-        }
         let frame = self.env().spatial_frame.clone();
-        if targets.is_empty() {
-            let hack_params = (effect != 0 && param.is_none())
-                .then(|| {
-                    let forward = self
-                        .pose()
-                        .map(|p| direction_for_angles(p.movement.yaw, p.movement.pitch))
-                        .unwrap_or([0.0, 0.0, 1.0]);
-                    let node = self
-                        .graphs()
-                        .graph(site.graph)
-                        .and_then(|g| site.node.and_then(|pos| g.node(pos)));
-                    let hack_range = node
-                        .and_then(|n| {
-                            n.field("m_radius.m_value")
-                                .or_else(|| {
-                                    crate::schema::node_field_chain(
-                                        n,
-                                        &[fields::WEAPON_REACH, "m_value"],
-                                    )
-                                })
-                                .and_then(Json::as_f64)
-                        })
-                        .filter(|&r| r.is_finite() && r > 0.0)?;
-                    let duration_secs = node
-                        .and_then(|n| {
-                            n.field("m_duration.m_value")
-                                .or_else(|| n.field("m_timeout.m_value"))
-                                .and_then(Json::as_f64)
-                        })
-                        .filter(|&d| d.is_finite() && d > 0.0)?;
-                    let duration_ticks = (duration_secs
-                        / crate::game_clock::TICK_PERIOD.as_secs_f64())
-                    .ceil() as u32;
-                    Some((forward, hack_range, duration_ticks))
-                })
-                .flatten();
-            if let (Some(frame), Some(outbox), Some((forward, hack_range, duration_ticks))) =
-                (frame.as_deref(), self.requests_mut(), hack_params)
-            {
-                outbox.script_requests.queue_hack_health_pack(
-                    frame,
-                    entity,
+        if effect != 0 && param.is_none() {
+            let forward = self
+                .pose()
+                .map(|p| direction_for_angles(p.movement.yaw, p.movement.pitch))
+                .unwrap_or([0.0, 0.0, 1.0]);
+            let hack_params = self.graphs().graph(site.graph).and_then(|g| {
+                site.node
+                    .and_then(|pos| g.node(pos))
+                    .and_then(|n| super::health_pack_hack::hack_params_for_node(g, n, forward))
+            });
+            if let Some((forward, hack_range, duration_ticks)) = hack_params {
+                let prefer_pack = super::health_pack_hack::reticle_prefers_health_pack(
+                    self.world,
+                    frame.as_deref(),
                     position,
                     forward,
                     hack_range,
-                    duration_ticks,
+                    targets,
                 );
+                if prefer_pack {
+                    if !self.update_aura_recipients(site, &[], effect, parameters) {
+                        return false;
+                    }
+                    if let (Some(frame), Some(outbox)) = (frame.as_deref(), self.requests_mut()) {
+                        outbox.script_requests.queue_hack_health_pack(
+                            frame,
+                            entity,
+                            position,
+                            forward,
+                            hack_range,
+                            duration_ticks,
+                        );
+                    }
+                    return true;
+                }
             }
+        }
+        if !self.update_aura_recipients(site, targets, effect, parameters) {
+            return false;
+        }
+        if targets.is_empty() {
             return true;
         }
         let Some(frame) = frame.as_deref() else {

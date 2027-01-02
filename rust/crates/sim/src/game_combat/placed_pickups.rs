@@ -24,6 +24,94 @@ use crate::{
 
 const PICKUP_CONTACT: u64 = 0x0240_0000_0000_0643;
 const HACK_OWNER: u32 = 6396;
+/// Horizontal radius shared by pickup contact and reticle health-pack targeting.
+const PICKUP_CONTACT_RADIUS: f64 = 1.6;
+const PICKUP_CONTACT_HALF_HEIGHT: f64 = 1.5;
+
+/// Scores a health pack against a normalized aim ray without a fixed cone angle.
+///
+/// Returns `(reticle_angular_error, forward_distance)` when the pack lies within
+/// `range`, in front of `origin`, and the ray intersects its pickup volume
+/// ([`PICKUP_CONTACT_RADIUS`]).
+pub(crate) fn health_pack_reticle_score(
+    origin: [f64; 3],
+    aim: [f64; 3],
+    pack_position: [f64; 3],
+    range: f64,
+) -> Option<(f64, f64)> {
+    let delta = std::array::from_fn(|i| pack_position[i] - origin[i]);
+    let distance = crate::static_ray::norm(delta);
+    if distance > range {
+        return None;
+    }
+    if distance <= 1e-6 {
+        return Some((0.0, 0.0));
+    }
+    let proj: f64 = delta.iter().zip(aim).map(|(a, b)| a * b).sum();
+    if proj <= 0.0 {
+        return None;
+    }
+    let dist_sq: f64 = delta.iter().map(|c| c * c).sum();
+    let perp_sq = (dist_sq - proj * proj).max(0.0);
+    if perp_sq > PICKUP_CONTACT_RADIUS * PICKUP_CONTACT_RADIUS {
+        return None;
+    }
+    let angular_error = 1.0 - (proj / distance).clamp(-1.0, 1.0);
+    Some((angular_error, proj))
+}
+
+fn select_reticle_health_pack(
+    world: &bevy_ecs::world::World,
+    spatial: Option<&super::RoomSpatialFrame>,
+    position: [f64; 3],
+    forward: [f64; 3],
+    range: f64,
+) -> Option<(Entity, (f64, f64))> {
+    if !range.is_finite()
+        || range <= 0.0
+        || !position.iter().all(|c| c.is_finite())
+        || !forward.iter().all(|c| c.is_finite())
+    {
+        return None;
+    }
+    let fwd_len = crate::static_ray::norm(forward);
+    if fwd_len <= 1e-6 {
+        return None;
+    }
+    let aim = forward.map(|c| c / fwd_len);
+    let pickups = world.get_resource::<PlacedPickups>()?;
+    pickups
+        .0
+        .iter()
+        .filter_map(|&subject| {
+            let pickup = world.get::<HealthPackComponent>(subject)?;
+            let score = health_pack_reticle_score(position, aim, pickup.position, range)?;
+            if score.1 > 1e-6 {
+                if let Some(frame) = spatial {
+                    if frame.line_clear(position, pickup.position) == Some(false) {
+                        return None;
+                    }
+                }
+            }
+            Some((subject, score))
+        })
+        .min_by(|(_, left), (_, right)| {
+            left.0
+                .total_cmp(&right.0)
+                .then_with(|| left.1.total_cmp(&right.1))
+        })
+}
+
+/// Returns the best reticle score among valid, LOS-clear placed health packs.
+pub(crate) fn best_reticle_health_pack_score(
+    world: &bevy_ecs::world::World,
+    spatial: Option<&super::RoomSpatialFrame>,
+    position: [f64; 3],
+    forward: [f64; 3],
+    range: f64,
+) -> Option<(f64, f64)> {
+    select_reticle_health_pack(world, spatial, position, forward, range).map(|(_, score)| score)
+}
 
 #[derive(Resource)]
 struct PlacedPickups(Vec<Entity>);
@@ -162,53 +250,15 @@ impl RoomSimulation {
         team: u8,
         tick: u32,
     ) -> bool {
-        if !range.is_finite()
-            || range <= 0.0
-            || duration_ticks == 0
-            || !position.iter().all(|c| c.is_finite())
-            || !forward.iter().all(|c| c.is_finite())
-        {
+        if duration_ticks == 0 {
             return false;
         }
-        let fwd_len = crate::static_ray::norm(forward);
-        if fwd_len <= 1e-6 {
-            return false;
-        }
-        let aim = forward.map(|c| c / fwd_len);
-        // 45-degree half-angle forward aiming cone.
-        const MIN_AIM_COS: f64 = std::f64::consts::FRAC_1_SQRT_2;
-        let Some(pickups) = self.world.get_resource::<PlacedPickups>() else {
-            return false;
-        };
         let spatial = self.spatial_frame();
-        let nearest = pickups
-            .0
-            .iter()
-            .filter_map(|&subject| {
-                let pickup = self.world.get::<HealthPackComponent>(subject)?;
-                let delta = std::array::from_fn(|i| pickup.position[i] - position[i]);
-                let distance = crate::static_ray::norm(delta);
-                if distance > range {
-                    return None;
-                }
-                if distance > 1e-6 {
-                    let dir = delta.map(|c| c / distance);
-                    let dot: f64 = dir.iter().zip(aim).map(|(a, b)| a * b).sum();
-                    if dot < MIN_AIM_COS {
-                        return None;
-                    }
-                    if let Some(frame) = spatial.as_deref() {
-                        if frame.line_clear(position, pickup.position) == Some(false) {
-                            return None;
-                        }
-                    }
-                }
-                Some((distance, subject))
-            })
-            .min_by(|(left, _), (right, _)| left.total_cmp(right))
-            .map(|(_, subject)| subject);
+        let target =
+            select_reticle_health_pack(&self.world, spatial.as_deref(), position, forward, range)
+                .map(|(subject, _)| subject);
         let Some(mut pickup) =
-            nearest.and_then(|subject| self.world.get_mut::<HealthPackComponent>(subject))
+            target.and_then(|subject| self.world.get_mut::<HealthPackComponent>(subject))
         else {
             return false;
         };
@@ -299,8 +349,8 @@ impl RoomSimulation {
                 let [px, py, pz] = pickup.position;
                 (player.alive()
                     && health.total() + 0.5 < health.maximum()
-                    && (x - px).hypot(z - pz) <= 1.6
-                    && (y - py).abs() <= 1.5
+                    && (x - px).hypot(z - pz) <= PICKUP_CONTACT_RADIUS
+                    && (y - py).abs() <= PICKUP_CONTACT_HALF_HEIGHT
                     && pickup
                         .hacked_by
                         .is_none_or(|(_, team, _)| team == player.team)
@@ -331,5 +381,39 @@ impl RoomSimulation {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reticle_score_prefers_on_axis_pack_over_closer_off_axis_pack() {
+        let origin = [0.0, 0.0, 0.0];
+        let aim = [0.0, 0.0, 1.0];
+        let off_axis_near = health_pack_reticle_score(origin, aim, [1.2, 0.0, 4.0], 15.0).unwrap();
+        let on_axis_far = health_pack_reticle_score(origin, aim, [0.0, 0.0, 10.0], 15.0).unwrap();
+        assert!(on_axis_far.0 < off_axis_near.0);
+    }
+
+    #[test]
+    fn reticle_score_breaks_collinear_ties_by_nearest_distance() {
+        let origin = [0.0, 0.0, 0.0];
+        let aim = [0.0, 0.0, 1.0];
+        let near = health_pack_reticle_score(origin, aim, [0.0, 0.0, 4.0], 15.0).unwrap();
+        let far = health_pack_reticle_score(origin, aim, [0.0, 0.0, 10.0], 15.0).unwrap();
+        assert_eq!(near.0, far.0);
+        assert!(near.1 < far.1);
+    }
+
+    #[test]
+    fn reticle_score_rejects_out_of_range_behind_and_outside_volume() {
+        let origin = [0.0, 0.0, 0.0];
+        let aim = [0.0, 0.0, 1.0];
+        assert!(health_pack_reticle_score(origin, aim, [0.0, 0.0, 16.0], 15.0).is_none());
+        assert!(health_pack_reticle_score(origin, aim, [0.0, 0.0, -3.0], 15.0).is_none());
+        assert!(health_pack_reticle_score(origin, aim, [2.5, 0.0, 8.0], 15.0).is_none());
+        assert!(health_pack_reticle_score(origin, aim, [0.0, 0.0, 0.0], 15.0).is_some());
     }
 }
