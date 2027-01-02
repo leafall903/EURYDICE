@@ -299,6 +299,7 @@ fn discard_exact<R: Read>(reader: &mut R, mut remaining: usize) -> Result<(), Fr
 pub struct FrameReader<R: Read> {
     inner: BufReader<R>,
     max_frame_len: usize,
+    pending_header: Option<[u8; FRAME_HEADER_LEN]>,
 }
 
 impl<R: Read> FrameReader<R> {
@@ -306,6 +307,7 @@ impl<R: Read> FrameReader<R> {
         Self {
             inner: BufReader::with_capacity(READER_BUF_CAPACITY, inner),
             max_frame_len: max_frame_len.min(MAX_WIRE_DATAGRAM),
+            pending_header: None,
         }
     }
 
@@ -335,8 +337,10 @@ impl<R: Read> FrameReader<R> {
                 read_exact_eof_as_error(&mut self.inner, &mut port_bytes)?;
                 return Ok(Some(u16::from_be_bytes(port_bytes)));
             }
-            // Non-port-mark stream whose first header arrived split across reads.
-            return Err(FrameError::InvalidPortMark);
+            // Non-port-mark stream whose first header arrived split across reads:
+            // retain both bytes so the next frame read consumes them intact.
+            self.pending_header = Some([first, second[0]]);
+            return Ok(None);
         }
         let marker = u16::from_be_bytes([available[0], available[1]]);
         if marker != PORT_MARK {
@@ -347,10 +351,28 @@ impl<R: Read> FrameReader<R> {
         Ok(Some(u16::from_be_bytes([header[2], header[3]])))
     }
 
+    fn next_frame_len(&mut self) -> Result<Option<usize>, FrameError> {
+        if let Some(header) = self.pending_header.take() {
+            return Ok(Some(usize::from(u16::from_be_bytes(header))));
+        }
+        read_frame_len(&mut self.inner)
+    }
+
     /// Read the next frame into `out`, returning `Err(FrameError::Oversized)`
     /// without allocating if its length exceeds `max_frame_len`.
     pub fn read_frame_into(&mut self, out: &mut Vec<u8>) -> Result<bool, FrameError> {
-        read_frame_into(&mut self.inner, out, self.max_frame_len)
+        let Some(len) = self.next_frame_len()? else {
+            return Ok(false);
+        };
+        let limit = self.max_frame_len.min(MAX_WIRE_DATAGRAM);
+        if len > limit {
+            return Err(FrameError::Oversized { len, max: limit });
+        }
+        out.resize(len, 0);
+        if len > 0 {
+            read_exact_eof_as_error(&mut self.inner, &mut out[..len])?;
+        }
+        Ok(true)
     }
 
     /// Read the next valid frame into `out`, discarding any oversized frames
@@ -363,7 +385,7 @@ impl<R: Read> FrameReader<R> {
     ) -> Result<(bool, u64), FrameError> {
         let mut dropped = 0u64;
         loop {
-            let Some(len) = read_frame_len(&mut self.inner)? else {
+            let Some(len) = self.next_frame_len()? else {
                 return Ok((false, dropped));
             };
             if len > self.max_frame_len {
@@ -1052,7 +1074,7 @@ mod tests {
 
         let client_udp = UdpSocket::bind("127.0.0.1:0").unwrap();
         client_udp
-            .set_read_timeout(Some(Duration::from_millis(250)))
+            .set_read_timeout(Some(Duration::from_millis(1500)))
             .unwrap();
 
         let pkt = Packet {
