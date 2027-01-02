@@ -203,7 +203,7 @@ impl State {
         Ok(backlog)
     }
 
-    pub(super) fn send_home(
+    pub(in crate::game_service) fn send_home(
         &mut self,
         connection: u32,
         now: Duration,

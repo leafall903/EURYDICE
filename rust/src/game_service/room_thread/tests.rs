@@ -378,7 +378,7 @@ fn state_runtime_skips_retiring_peer_and_faults_on_missing_active_link() {
     assert!(state.links.revoke(active));
     assert!(!state.links.retirement_pending(active));
     let error = state
-        .tick(&socket, LEAVE_GRACE + Duration::from_millis(16), 1)
+        .tick(&socket, LEAVE_GRACE + Duration::from_millis(16), 2)
         .unwrap_err();
     assert!(matches!(
         error,

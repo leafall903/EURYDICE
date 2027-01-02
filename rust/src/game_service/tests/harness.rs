@@ -39,7 +39,11 @@ pub fn fixture() -> Schemas {
 }
 
 /// Wait for one loopback datagram without advancing the simulated clock.
-pub(super) fn receive_request(state: &mut State, server: &UdpSocket, now: Duration) {
+pub(in crate::game_service) fn receive_request(
+    state: &mut State,
+    server: &UdpSocket,
+    now: Duration,
+) {
     let deadline = Instant::now() + Duration::from_secs(2);
     let mut buffer = [0; MAX_DATAGRAM];
     loop {
