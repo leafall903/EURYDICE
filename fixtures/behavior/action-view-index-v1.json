@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "nodes_bits": 5,
+  "remote_bits": 4,
+  "actions": [
+    {
+      "pos": 3,
+      "rid": 7,
+      "remote": 2,
+      "serial": 1
+    },
+    {
+      "pos": 4,
+      "rid": 9,
+      "remote": 1,
+      "serial": 1
+    }
+  ],
+  "expected": {
+    "owner_raw_indices": [7, 9],
+    "observer_raw_indices": [2, 1],
+    "reconstructed_positions": [3, 4],
+    "late_join_replays_actions": false
+  }
+}
