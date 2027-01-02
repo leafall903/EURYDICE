@@ -971,6 +971,18 @@ impl RoomSimulation {
     ) -> Option<u32> {
         let (graphs, mode) = self.deployable_graphs()?;
         let entity = next_deployable_wire_id();
+        let create_flags = resolve_entity_create_components(Some(&graphs), definition);
+        // A field holds no health, so only its team filter and its pet master
+        // are mirrored. The client colours the field from the team.
+        let create_components = resolve_entity_mirror_components(Some(&graphs), definition, false);
+        let pet_owner = create_flags
+            .has_pet
+            .then(|| {
+                let player = self.actors_index().players_by_wire.get(&owner)?;
+                let state = self.world.get::<super::PlayerBodyState>(*player)?;
+                Some(state.owner)
+            })
+            .flatten();
         let mut update = entity_create_update_ext(
             entity,
             team,
@@ -981,13 +993,12 @@ impl RoomSimulation {
             0,
             None,
             None,
-            (false, false),
-            None,
+            create_components,
+            pet_owner,
             true,
         )?;
         if let Some(Operation::Create(create)) = &mut update.operation {
-            let supported = resolve_entity_create_components(Some(&graphs), definition);
-            if skin_guid != 0 && supported.has_skin_override {
+            if skin_guid != 0 && create_flags.has_skin_override {
                 create.skin.guid = skin_guid;
             }
         }
@@ -1027,8 +1038,8 @@ impl RoomSimulation {
                 position,
                 yaw: 0,
                 vitals: None,
-                create_components: (false, false),
-                pet_owner: None,
+                create_components,
+                pet_owner,
                 with_create_movement: true,
                 proximity: None,
                 spawned_tick: tick,

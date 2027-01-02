@@ -22,12 +22,14 @@ struct Input {
     confirm_tick: u32,
     open_tick: u32,
     feet: [f64; 3],
+    team: u8,
 }
 
 #[derive(serde::Deserialize)]
 struct Expected {
     observer_position: [f64; 3],
     healing_centre: [f64; 3],
+    component_indices: Vec<u32>,
 }
 
 fn field_graphs() -> Arc<crate::script_graph::GraphStore> {
@@ -35,8 +37,12 @@ fn field_graphs() -> Arc<crate::script_graph::GraphStore> {
     let schema = serde_json::json!({
         "version": 1, "missing": [], "bodies": {}, "graphs": [],
         "entities": {
-            definition: {"name": "Synthetic field", "weapons": [], "graphs": []}
-        }
+            definition.clone(): {
+                "name": "Synthetic field", "weapons": [], "graphs": [],
+                "components": ["STUPetComponent", "STUTargetTagComponent"]
+            }
+        },
+        "entity_mirror_components": {definition: [true, false]}
     });
     Arc::new(
         crate::script_graph::GraphStore::from_json(&serde_json::to_vec(&schema).unwrap()).unwrap(),
@@ -113,6 +119,7 @@ fn field_create_names_the_canister_only_to_its_shooter() {
         .unwrap()
         .fields
         .push((token, field));
+    simulation.player_body_mut(id).unwrap().team = input.team;
     for tick in input.confirm_tick..=input.open_tick {
         shooter.advance_fields(&mut simulation, tick).unwrap();
     }
@@ -130,6 +137,22 @@ fn field_create_names_the_canister_only_to_its_shooter() {
     assert_eq!(movement.position, [0.0; 3]);
     assert_eq!(movement.flags, KEEP_MOVEMENT_ROTATION);
 
+    let affiliation = [
+        crate::match_scene::team_filter_component(input.team, 0).unwrap(),
+        crate::world::Component {
+            index: 72,
+            fields: vec![Some(crate::world::ComponentValue::Entity(OWNER))],
+        },
+    ];
+    assert_eq!(
+        own.components
+            .iter()
+            .map(|component| component.index as u32)
+            .collect::<Vec<_>>(),
+        case.expected.component_indices
+    );
+    assert_eq!(own.components, affiliation);
+
     let expected = case.expected.observer_position;
     let assert_placed = |create: &Create| {
         assert_eq!(
@@ -138,6 +161,7 @@ fn field_create_names_the_canister_only_to_its_shooter() {
         );
         assert_eq!(create.position, expected.map(|axis| axis as f32));
         assert_eq!(create.movement.as_ref().unwrap().position, expected);
+        assert_eq!(create.components, affiliation);
     };
     let (seen_entity, seen) = field_create(&observer);
     assert_eq!(seen_entity, own_entity);
