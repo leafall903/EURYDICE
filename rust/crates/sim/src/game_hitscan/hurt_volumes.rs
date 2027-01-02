@@ -1154,6 +1154,7 @@ mod tests {
                             falloff: None,
                         },
                         knockback: None,
+                        ray_category: None,
                     },
                     ShotContext {
                         team: 0,

@@ -5,9 +5,8 @@ mod rejoin;
 use super::*;
 use crate::{
     collision_index::IndexError,
-    contact_gjk::sweep::MeshProbe,
     navigation::{NavAgent, PathOptions, PathQuery},
-    static_ray::{SurfaceHit, Vec3, along},
+    static_ray::{SurfaceHit, Vec3},
 };
 pub(super) use rejoin::ReturnBudget;
 pub use rejoin::ReturnFrame;
@@ -29,7 +28,6 @@ pub struct BotQueries<'a> {
     movers: &'a MoverCatalog,
     ground: &'a CollisionScene,
     combat_rays: &'a CollisionScene,
-    combat_sweeps: Option<&'a Arc<ContactWorld>>,
     contacts: Option<&'a Arc<ContactWorld>>,
     navigation: Option<&'a orpheus_physics::nav_pathfinding::NavigationWorld>,
     breakables: Option<&'a Arc<crate::collision_scene::BreakableState>>,
@@ -48,7 +46,6 @@ impl<'a> BotQueries<'a> {
             movers,
             ground,
             combat_rays: ground,
-            combat_sweeps: contacts,
             contacts,
             navigation: None,
             breakables: None,
@@ -67,10 +64,9 @@ impl<'a> BotQueries<'a> {
     pub fn with_combat_geometry(
         mut self,
         rays: &'a CollisionScene,
-        sweeps: Option<&'a Arc<ContactWorld>>,
+        _sweeps: Option<&'a Arc<ContactWorld>>,
     ) -> Self {
         self.combat_rays = rays;
-        self.combat_sweeps = sweeps.or(self.combat_sweeps);
         self
     }
 
@@ -411,11 +407,21 @@ impl<'a> BotQueries<'a> {
         direction: [f64; 3],
         reach: f64,
     ) -> Result<Option<crate::collision_index::RayHit>, crate::collision_index::IndexError> {
+        self.combat_wall_filtered(origin, direction, reach, None)
+    }
+
+    pub fn combat_wall_filtered(
+        &self,
+        origin: [f64; 3],
+        direction: [f64; 3],
+        reach: f64,
+        category: Option<u16>,
+    ) -> Result<Option<crate::collision_index::RayHit>, crate::collision_index::IndexError> {
         self.combat_rays.cast_ray_with_breakables(
             origin,
             direction,
             reach,
-            self.weapon_terrain_category(),
+            category.unwrap_or_else(|| self.weapon_terrain_category()),
             self.breakables.map(Arc::as_ref),
         )
     }
@@ -426,11 +432,21 @@ impl<'a> BotQueries<'a> {
         direction: [f64; 3],
         reach: f64,
     ) -> Result<crate::collision_scene::WeaponRayHit, crate::collision_index::IndexError> {
+        self.combat_weapon_ray_filtered(origin, direction, reach, None)
+    }
+
+    pub fn combat_weapon_ray_filtered(
+        &self,
+        origin: [f64; 3],
+        direction: [f64; 3],
+        reach: f64,
+        category: Option<u16>,
+    ) -> Result<crate::collision_scene::WeaponRayHit, crate::collision_index::IndexError> {
         self.combat_rays.cast_weapon_ray(
             origin,
             direction,
             reach,
-            self.weapon_terrain_category(),
+            category.unwrap_or_else(|| self.weapon_terrain_category()),
             self.breakables.map(Arc::as_ref),
         )
     }
@@ -502,12 +518,23 @@ impl<'a> BotQueries<'a> {
         reach: f64,
         radius: f32,
     ) -> Result<Option<SurfaceHit>, IndexError> {
+        let _ = radius;
+        self.projectile_wall_readonly_filtered(origin, direction, reach, None)
+    }
+
+    pub fn projectile_wall_readonly_filtered(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        reach: f64,
+        category: Option<u16>,
+    ) -> Result<Option<SurfaceHit>, IndexError> {
         Ok(self
-            .projectile_surface(origin, direction, reach, radius)?
+            .projectile_surface_filtered(origin, direction, reach, category)?
             .map(|(hit, _)| hit))
     }
 
-    /// Return the placement from the same sweep or ray as the contact.
+    /// Return the placement from the same thin ray as the contact.
     /// A candidate alone never changes collision or fracture state.
     pub(crate) fn projectile_surface(
         &self,
@@ -516,50 +543,36 @@ impl<'a> BotQueries<'a> {
         reach: f64,
         radius: f32,
     ) -> Result<Option<(SurfaceHit, Option<usize>)>, IndexError> {
+        let _ = radius;
+        self.projectile_surface_filtered(origin, direction, reach, None)
+    }
+
+    /// Thin-ray map-geometry probe with an optional per-volley category mask.
+    ///
+    /// Matches OpenWatch `internal/game/rayfilter`: terrain sweeps test the thin
+    /// ray only; projectile radius stages keep a hit only when an entity accepts.
+    pub(crate) fn projectile_surface_filtered(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        reach: f64,
+        category: Option<u16>,
+    ) -> Result<Option<(SurfaceHit, Option<usize>)>, IndexError> {
         if reach <= 0.0 {
             return Ok(None);
         }
-        if let Some(world) = self.combat_sweeps.filter(|_| radius > 0.0) {
-            let start = origin.map(|axis| axis as f32);
-            let end = along(origin, direction, reach).map(|axis| axis as f32);
-            if !start.into_iter().chain(end).all(f32::is_finite) {
-                return Err(IndexError::InvalidSweep);
-            }
-            return world
-                .projectile_sweep_with_breakables(
-                    MeshProbe {
-                        points: &[[0.0; 3]],
-                        radius,
-                        start,
-                        end,
-                        category: self.weapon_terrain_category(),
-                    },
-                    self.breakables.map(Arc::as_ref),
-                )
-                .map(|hit| {
-                    hit.map(|result| {
-                        (
-                            SurfaceHit {
-                                distance: reach * f64::from(result.hit.fraction),
-                                normal: result.hit.normal.map(f64::from),
-                            },
-                            world.shape_breakable_placement(result.shape),
-                        )
-                    })
+        self.combat_wall_filtered(origin, direction, reach, category)
+            .map(|hit| {
+                hit.map(|hit| {
+                    (
+                        SurfaceHit {
+                            distance: hit.distance,
+                            normal: hit.normal,
+                        },
+                        self.combat_rays.ray_hit_breakable_placement(hit),
+                    )
                 })
-                .map_err(|_| IndexError::InvalidSweep);
-        }
-        self.combat_wall(origin, direction, reach).map(|hit| {
-            hit.map(|hit| {
-                (
-                    SurfaceHit {
-                        distance: hit.distance,
-                        normal: hit.normal,
-                    },
-                    self.combat_rays.ray_hit_breakable_placement(hit),
-                )
             })
-        })
     }
 
     pub fn summoner_beam_contacts(
@@ -886,5 +899,232 @@ mod tests {
             PathQuery::Found(path[..2].to_vec())
         );
         assert_eq!(check(&sealed, room.goal, path), PathQuery::NoPath);
+    }
+
+    #[test]
+    fn projectile_surface_filtered_respects_layer_shots_vs_team_proxies() {
+        use crate::{
+            collision_cache::{CollisionCache, Mesh, Triangle},
+            collision_scene::CollisionScene,
+            rayfilter,
+        };
+
+        let wall_at = |x: f32, mask: u16| Mesh {
+            vertices: vec![
+                [x, -2.0, -2.0],
+                [x, -2.0, 2.0],
+                [x, 2.0, 2.0],
+                [x, 2.0, -2.0],
+            ],
+            triangles: [[0, 1, 2], [0, 2, 3]]
+                .map(|corners| Triangle {
+                    corners,
+                    wings: [-1; 3],
+                    mask,
+                    surface: 0,
+                })
+                .to_vec(),
+        };
+        let cache = CollisionCache {
+            header: serde_json::from_str(
+                r#"{"meshes":[[4,2],[4,2]],"hulls":0,"models":0,"placements":0,"identifiers":[]}"#,
+            )
+            .unwrap(),
+            // Team proxy face (0x18) stands closer than the detailed shot face (0x40).
+            meshes: vec![wall_at(1.0, 0x18), wall_at(2.0, 0x40)],
+            hulls: vec![],
+            models: vec![],
+            placements: vec![],
+        };
+        let ids = Default::default();
+        let scene = CollisionScene::movement_probe(&cache, &ids).unwrap();
+        let movers = MoverCatalog::with_entries([(SOLDIER_BODY, MoverSettings::default())]);
+        let queries = BotQueries::new(false, &movers, &scene, None);
+
+        let origin = [0.0, 0.0, 0.0];
+        let dir = [1.0, 0.0, 0.0];
+
+        let shots_only = rayfilter::layer_categories(rayfilter::LAYER_SHOTS);
+        let (hit, _) = queries
+            .projectile_surface_filtered(origin, dir, 5.0, Some(shots_only))
+            .unwrap()
+            .expect("should hit 0x40 shot face");
+        assert!((hit.distance - 2.0).abs() < 1e-6);
+
+        let proxies_only = rayfilter::layer_categories(rayfilter::LAYER_PROXIES);
+        let (hit, _) = queries
+            .projectile_surface_filtered(origin, dir, 5.0, Some(proxies_only))
+            .unwrap()
+            .expect("should hit 0x18 team proxy face");
+        assert!((hit.distance - 1.0).abs() < 1e-6);
+
+        let all_hulls = rayfilter::layer_categories(0);
+        let (hit, _) = queries
+            .projectile_surface_filtered(origin, dir, 5.0, Some(all_hulls))
+            .unwrap()
+            .expect("should hit nearer team proxy face");
+        assert!((hit.distance - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn nonzero_terrain_radius_passes_thin_ray_railing_gap_like_hitscan() {
+        use crate::{
+            collision_cache::{CollisionCache, Mesh, Triangle},
+            collision_scene::CollisionScene,
+            projectile_flight::{ProjectileBallistics, ProjectileFlight},
+        };
+
+        // Railing with a 0.16m vertical gap around y = 1.0 (smaller than 2 * 0.25m radius).
+        let bar = |y0: f32, y1: f32| Mesh {
+            vertices: vec![
+                [1.0, y0, -2.0],
+                [1.0, y0, 2.0],
+                [1.0, y1, 2.0],
+                [1.0, y1, -2.0],
+            ],
+            triangles: [[0, 1, 2], [0, 2, 3]]
+                .map(|corners| Triangle {
+                    corners,
+                    wings: [-1; 3],
+                    mask: 0x18,
+                    surface: 0,
+                })
+                .to_vec(),
+        };
+        let cache = CollisionCache {
+            header: serde_json::from_str(
+                r#"{"meshes":[[4,2],[4,2]],"hulls":0,"models":0,"placements":0,"identifiers":[]}"#,
+            )
+            .unwrap(),
+            meshes: vec![bar(0.0, 0.92), bar(1.08, 2.0)],
+            hulls: vec![],
+            models: vec![],
+            placements: vec![],
+        };
+        let ids = Default::default();
+        let scene = CollisionScene::movement_probe(&cache, &ids).unwrap();
+        let contacts = Arc::new(ContactWorld::from_movement_cache(cache, &ids).unwrap());
+        let movers = MoverCatalog::with_entries([(SOLDIER_BODY, MoverSettings::default())]);
+        let queries = BotQueries::new(false, &movers, &scene, Some(&contacts));
+
+        let origin = [0.0, 1.0, 0.0];
+        let dir = [1.0, 0.0, 0.0];
+        assert_eq!(
+            queries
+                .combat_wall_filtered(origin, dir, 3.0, Some(0x18))
+                .unwrap(),
+            None
+        );
+        assert!(
+            queries
+                .projectile_wall(origin, dir, 3.0, 0.25)
+                .unwrap()
+                .is_none()
+        );
+
+        // The same non-zero radius projectile still hits an actor capsule offset
+        // off the centreline where a thin ray misses.
+        let profile = ProjectileBallistics {
+            speed: 50.0,
+            lifetime: 1.0,
+            max_distance: None,
+            radius: 0.25,
+            terrain_radius: 0.25,
+            definition: None,
+            direct: Some(crate::game_hitscan::HitDefinition {
+                tags: crate::script_init::HitTags::EMPTY,
+                amount: 10.0,
+                loadout: None,
+                critical: 1.0,
+                falloff: None,
+            }),
+            blast: None,
+            sticks_on_impact: false,
+            terrain_rebound: None,
+        };
+        let mut flight = ProjectileFlight::new(profile, origin, dir, Some(0)).unwrap();
+        let target = crate::game_hitscan::TargetPose {
+            feet: [0.5, 0.0, 0.6],
+            height: 2.0,
+            radius: 0.4,
+            eye: 1.6,
+        };
+        let end = flight
+            .advance_combat(1, &[(7, target.into())], None, |o, d, reach, radius| {
+                queries.projectile_wall(o, d, reach, radius)
+            })
+            .unwrap()
+            .expect("projectile radius should hit actor past railing gap");
+        assert!(end.impact);
+        assert_eq!(end.contact, Some(7));
+    }
+
+    #[test]
+    fn projectile_surface_probe_preserves_breakable_commit_invariant() {
+        use crate::{
+            collision_cache::{CollisionCache, Mesh, Placement, Shape, Triangle},
+            collision_scene::{BreakableState, CollisionScene},
+        };
+
+        let panel = Mesh {
+            vertices: vec![
+                [2.0, -2.0, -2.0],
+                [2.0, -2.0, 2.0],
+                [2.0, 2.0, 2.0],
+                [2.0, 2.0, -2.0],
+            ],
+            triangles: [[0, 1, 2], [0, 2, 3]]
+                .map(|corners| Triangle {
+                    corners,
+                    wings: [-1; 3],
+                    mask: 0x18,
+                    surface: 0,
+                })
+                .to_vec(),
+        };
+        let mut cache = CollisionCache {
+            header: serde_json::from_str(
+                r#"{"meshes":[],"hulls":0,"models":1,"placements":1,"identifiers":[]}"#,
+            )
+            .unwrap(),
+            meshes: vec![],
+            hulls: vec![],
+            models: vec![vec![Shape::Mesh {
+                mesh: panel,
+                mask: 0x18,
+            }]],
+            placements: vec![Placement {
+                model: 0,
+                group: 0,
+                translation: [0.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: [1.0; 3],
+            }],
+        };
+        cache.header.breakable_model_shapes.insert(0, vec![0]);
+        let scene = CollisionScene::movement_probe(&cache, &Default::default()).unwrap();
+        let breakables = Arc::new(BreakableState::new());
+        let movers = MoverCatalog::with_entries([(SOLDIER_BODY, MoverSettings::default())]);
+        let queries = BotQueries::new(false, &movers, &scene, None).with_breakables(&breakables);
+
+        let origin = [0.0, 0.0, 0.0];
+        let dir = [1.0, 0.0, 0.0];
+        // Probing alone must not mutate breakable state (CMP-C12 winning-contact commit).
+        let (hit, placement) = queries
+            .projectile_surface_filtered(origin, dir, 5.0, Some(0x18))
+            .unwrap()
+            .expect("breakable panel should be hit");
+        assert!((hit.distance - 2.0).abs() < 1e-6);
+        assert_eq!(placement, Some(0));
+        assert!(!breakables.is_broken(0));
+
+        queries.mark_breakable(0);
+        assert!(breakables.is_broken(0));
+        assert!(
+            queries
+                .projectile_surface_filtered(origin, dir, 5.0, Some(0x18))
+                .unwrap()
+                .is_none()
+        );
     }
 }

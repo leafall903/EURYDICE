@@ -1073,6 +1073,7 @@ impl RoomSimulation {
                 owner: seed_source,
                 team: seed_team,
                 ffa: queries.free_for_all(),
+                category: None,
                 selected: None,
             };
             let (blast_radius, advanced, intercepted_actor, (barrier_damage, barrier_tags)) = {

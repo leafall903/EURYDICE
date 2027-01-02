@@ -539,6 +539,7 @@ impl PlayerBodyRuntime {
                     reach,
                     hit,
                     knockback: knockback.clone(),
+                    ray_category: None,
                 });
                 if hit_policy.affects_allies
                     || hit_policy.healing

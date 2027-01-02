@@ -29,6 +29,7 @@ pub(in crate::game_combat) struct ProjectileWalls<'a, 'scene> {
     pub(in crate::game_combat) owner: u32,
     pub(in crate::game_combat) team: u8,
     pub(in crate::game_combat) ffa: bool,
+    pub(in crate::game_combat) category: Option<u16>,
     pub(in crate::game_combat) selected: Option<Surface>,
 }
 
@@ -47,7 +48,7 @@ impl FlightWalls for ProjectileWalls<'_, '_> {
         if self.flight == FlightOrigin::Npc && matches!(probe, WallProbe::Visibility) {
             return self
                 .queries
-                .projectile_wall_readonly(origin, direction, reach, probe.radius())
+                .projectile_wall_readonly_filtered(origin, direction, reach, self.category)
                 .map(|hit| hit.map(|hit| (hit.into(), Surface::Terrain(None))));
         }
         // Restrict the sight segment before asking for the closest panel.
@@ -67,7 +68,7 @@ impl FlightWalls for ProjectileWalls<'_, '_> {
         };
         let terrain = self
             .queries
-            .projectile_surface(start, direction, reach - offset, probe.radius())?
+            .projectile_surface_filtered(start, direction, reach - offset, self.category)?
             .map(|(mut hit, placement)| {
                 hit.distance += offset;
                 (hit, placement)

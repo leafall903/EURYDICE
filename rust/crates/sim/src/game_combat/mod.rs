@@ -137,6 +137,8 @@ pub struct PosedHitscan {
     pub reach: f64,
     pub hit: HitDefinition,
     pub knockback: Option<crate::script_init::Knockback>,
+    /// Optional per-volley `STURayCastType` sweep category mask (`None` falls back to scene default).
+    pub ray_category: Option<u16>,
 }
 
 pub enum PosedShot {

@@ -245,6 +245,7 @@ impl RoomSimulation {
                 owner: owner.entity,
                 team: context.team,
                 ffa,
+                category: None,
                 selected: None,
             };
             let (

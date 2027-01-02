@@ -84,6 +84,7 @@ pub mod projectile_flight;
 pub mod projectile_wire;
 pub mod pve_encounter;
 pub mod pvp_mode;
+pub mod rayfilter;
 mod room_membership;
 pub mod room_primitives;
 mod room_script_world;

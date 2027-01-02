@@ -686,7 +686,8 @@ impl RoomSimulation {
         let mut last_wall = None;
         let mut breakable_hits = Vec::new();
         let resolved = ray.resolve_combat(candidates, |origin, direction, reach| {
-            let weapon_hit = queries.combat_weapon_ray(origin, direction, reach)?;
+            let weapon_hit =
+                queries.combat_weapon_ray_filtered(origin, direction, reach, shot.ray_category)?;
             breakable_hits = weapon_hit.breakables;
             last_wall = weapon_hit.wall;
             #[cfg(any(test, feature = "inspector", feature = "test-support"))]
@@ -708,7 +709,14 @@ impl RoomSimulation {
             {
                 let distance = hit.distance;
                 let terrain = (distance > 0.0)
-                    .then(|| queries.combat_weapon_ray(ray.origin, ray.direction, distance))
+                    .then(|| {
+                        queries.combat_weapon_ray_filtered(
+                            ray.origin,
+                            ray.direction,
+                            distance,
+                            shot.ray_category,
+                        )
+                    })
                     .transpose()?;
                 if terrain
                     .as_ref()
@@ -739,7 +747,12 @@ impl RoomSimulation {
                 last_wall
             } else {
                 queries
-                    .combat_weapon_ray(ray.origin, ray.direction, ray.reach)
+                    .combat_weapon_ray_filtered(
+                        ray.origin,
+                        ray.direction,
+                        ray.reach,
+                        shot.ray_category,
+                    )
                     .ok()
                     .and_then(|hit| {
                         for (dist, placement) in hit.breakables {

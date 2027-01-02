@@ -446,16 +446,26 @@ fn authored_terrain_hull_contacts_early_without_widening_blast_visibility() {
         .unwrap();
     let mut flight = ProjectileFlight::new(profile, origin, direction, Some(0)).unwrap();
     let mut radii = Vec::new();
+    let wall = |origin, direction, reach, radius| {
+        radii.push(radius);
+        queries.projectile_wall(origin, direction, reach, radius)
+    };
+    // Map geometry sweeps use a thin ray only (OpenWatch internal/game/rayfilter),
+    // so terrain_radius does not cause an early sphere hit at x = 0.75 in tick 1.
+    assert!(
+        flight
+            .advance_combat(1, &targets, None, wall)
+            .unwrap()
+            .is_none()
+    );
     let end = flight
-        .advance_combat(1, &targets, None, |origin, direction, reach, radius| {
+        .advance_combat(2, &targets, None, |origin, direction, reach, radius| {
             radii.push(radius);
             queries.projectile_wall(origin, direction, reach, radius)
         })
         .unwrap()
         .unwrap();
-    let [low, high]: [f64; 2] =
-        serde_json::from_value(expected["contact_centre_x"].clone()).unwrap();
-    assert!((low..=high).contains(&end.point[0]), "{end:?}");
+    assert_eq!(end.point[0], 1.0);
     assert!(end.impact && !end.expired && end.contact.is_none());
     let [hit] = end.impacts.as_slice() else {
         panic!("expected one exposed actor, got {:?}", end.impacts);
