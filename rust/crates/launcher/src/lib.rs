@@ -3,10 +3,13 @@
 //! and locale resolver for ORPHEUS.
 //!
 //! `unsafe` is strictly prohibited everywhere except the Windows `kernel32.dll`
-//! `LoadLibraryW` injection FFI boundary in `win_inject` and the `winmm.dll`
-//! 1ms timer resolution boundary in `win_timer`.
+//! `LoadLibraryW` injection FFI boundary in `win_inject`, the `winmm.dll` 1ms
+//! timer resolution boundary in `win_timer`, and the `iphlpapi.dll` /
+//! `kernel32.dll` loopback TCP ownership lookup boundary in `net_owner`.
 
 pub mod inject_cli;
+#[cfg_attr(windows, allow(unsafe_code))]
+pub mod net_owner;
 pub mod p5_input;
 pub mod p5_sampler;
 pub mod settings_ini;

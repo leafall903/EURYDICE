@@ -5,6 +5,7 @@
 
 pub mod bits;
 pub mod commands;
+pub mod dgram_tcp;
 pub mod game_link;
 pub mod jam_cipher;
 pub mod jam_codec;
