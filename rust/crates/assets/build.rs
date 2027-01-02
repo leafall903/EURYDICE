@@ -105,6 +105,7 @@ const DERIVATION_SOURCES: &[(&str, &[&str])] = &[
     ),
     ("codecs", &["src/codecs.rs"]),
     ("game_params", &["src/game_params.rs"]),
+    ("onfire", &["src/onfire.rs"]),
 ];
 
 fn main() {

@@ -1,7 +1,22 @@
 //! Live On-Fire scoring, TAB scoreboard & medals, end-of-match commendation cards,
 //! XP/level progression, and career profile summary generation.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    io,
+    path::Path,
+    sync::Arc,
+};
+
+mod onfire_table;
+
+pub use onfire_table::{
+    GAME_ONFIRE_FILE, GAME_ONFIRE_VERSION, OnFireTable, OnFireToast, STAT_EVENT_ASSIST_SHARE_A,
+    STAT_EVENT_ASSIST_SHARE_B, STAT_EVENT_CAPTURE_POINT, STAT_EVENT_DEFENSIVE_ASSIST,
+    STAT_EVENT_ELIMINATION, STAT_EVENT_HEALING_DONE, STAT_EVENT_KILL_SHARE,
+    STAT_EVENT_OBJECTIVE_DEFENSE, STAT_EVENT_OFFENSIVE_ASSIST, STAT_EVENT_PAYLOAD,
+    STAT_EVENT_PET_ELIMINATION, STAT_EVENT_PET_KILL_SHARE,
+};
 
 use crate::{
     game_stats::{
@@ -410,9 +425,35 @@ pub struct MatchScoreboard {
     defensive_assists: HashMap<u32, HashMap<u32, f64>>,
     pending_popups: Vec<ScorePopupEvent>,
     match_start_secs: Option<f64>,
+    onfire_table: Option<Arc<OnFireTable>>,
 }
 
 impl MatchScoreboard {
+    /// Attach a derived `game_onfire_174.json` table to drive event weights,
+    /// per-hero overrides, and toast batching parameters.
+    pub fn set_onfire_table(&mut self, table: Arc<OnFireTable>) {
+        self.onfire_table = Some(table);
+    }
+
+    pub fn with_onfire_table(mut self, table: Arc<OnFireTable>) -> Self {
+        self.onfire_table = Some(table);
+        self
+    }
+
+    pub fn onfire_table(&self) -> Option<&OnFireTable> {
+        self.onfire_table.as_deref()
+    }
+
+    /// Load an optional `game_onfire_174.json` from `path`.
+    ///
+    /// Returns `Ok(true)` when loaded, `Ok(false)` (with a warning log) when missing,
+    /// and `Err` on malformed/incompatible data.
+    pub fn load_onfire_table(&mut self, path: impl AsRef<Path>) -> io::Result<bool> {
+        let table = OnFireTable::load_optional(path)?;
+        let loaded = table.is_some();
+        self.onfire_table = table.map(Arc::new);
+        Ok(loaded)
+    }
     pub fn register_player(
         &mut self,
         owner: u32,
@@ -583,18 +624,30 @@ impl MatchScoreboard {
     /// Preview the retail 1..=100 On-Fire elimination share byte (`25005 @0x88`) for `owner`
     /// killing `victim_wire` right before `record_elimination` consumes `damage_credit`.
     pub fn preview_elimination_fire(&self, owner: u32, victim_wire: u32) -> u8 {
-        let Some(credits) = self.damage_credit.get(&victim_wire) else {
-            return 100;
+        let share = match self.damage_credit.get(&victim_wire) {
+            None => 1.0,
+            Some(credits) => {
+                let dealt = credits.get(&owner).copied().unwrap_or(0.0);
+                if dealt <= 0.0 {
+                    1.0
+                } else {
+                    let total: f64 = credits.values().copied().sum::<f64>().max(dealt);
+                    if credits.len() <= 1 || dealt + 1e-6 >= total {
+                        1.0
+                    } else {
+                        (dealt / total).clamp(0.0, 1.0)
+                    }
+                }
+            }
         };
-        let dealt = credits.get(&owner).copied().unwrap_or(0.0);
-        if dealt <= 0.0 {
-            return 100;
+        if let Some(table) = &self.onfire_table {
+            let hero = self.players.get(&owner).map_or(0, |b| b.hero);
+            return table.elimination_fire(hero, share);
         }
-        let total: f64 = credits.values().copied().sum::<f64>().max(dealt);
-        if credits.len() <= 1 || dealt + 1e-6 >= total {
+        if share >= 1.0 {
             100
         } else {
-            ((dealt / total) * 100.0).round().clamp(1.0, 100.0) as u8
+            (share * 100.0).round().clamp(1.0, 100.0) as u8
         }
     }
 
@@ -701,7 +754,7 @@ impl MatchScoreboard {
             return false;
         }
         self.match_start_secs.get_or_insert(now_secs);
-        let points = (amount * 0.2) as f32;
+        let table = self.onfire_table.as_deref();
         if let Some(board) = self.players.get_mut(&healer_owner) {
             board.stats.add(HEALING, amount);
             if self_heal {
@@ -714,17 +767,28 @@ impl MatchScoreboard {
                     hero.self_healing += amount;
                 }
             }
+            let (points, label, min_score, cooldown_secs) = if let Some(table) = table {
+                let weight = table.weight(board.hero, STAT_EVENT_HEALING_DONE);
+                let toast = table.event_toast(STAT_EVENT_HEALING_DONE);
+                let (label, min_score, cooldown_secs) = toast
+                    .map_or((SCORE_LABEL_HEAL, 25.0, 3.5), |t| {
+                        (t.text, t.min_score(), t.cooldown_secs())
+                    });
+                ((amount as f32) * weight, label, min_score, cooldown_secs)
+            } else {
+                ((amount * 0.2) as f32, SCORE_LABEL_HEAL, 25.0, 3.5)
+            };
             let ignited = board.on_fire.add_score(points, now_secs);
-            if let Some(emit) = board
-                .popup_buckets
-                .entry(SCORE_LABEL_HEAL)
-                .or_default()
-                .accumulate(points, 25.0, 3.5, now_secs)
-            {
+            if let Some(emit) = board.popup_buckets.entry(label).or_default().accumulate(
+                points,
+                min_score,
+                cooldown_secs,
+                now_secs,
+            ) {
                 self.pending_popups.push(ScorePopupEvent {
                     owner: healer_owner,
                     score: emit,
-                    label: SCORE_LABEL_HEAL,
+                    label,
                 });
             }
             board.dirty = true;
@@ -919,18 +983,37 @@ impl MatchScoreboard {
                     hero.multikill_best = hero.multikill_best.max(cur_multi);
                 }
             }
-            let fire = if contributors == 1 || dealt + 1e-6 >= total_dmg {
+            let share = if contributors == 1 || dealt + 1e-6 >= total_dmg {
+                1.0
+            } else {
+                (dealt / total_dmg).clamp(0.0, 1.0)
+            };
+            let fire = if let Some(table) = self.onfire_table.as_deref() {
+                table.elimination_fire(board.hero, share)
+            } else if share >= 1.0 {
                 100u8
             } else {
-                ((dealt / total_dmg) * 100.0).round().clamp(1.0, 100.0) as u8
+                (share * 100.0).round().clamp(1.0, 100.0) as u8
             };
-            let bonus = if on_objective { 25.0 } else { 0.0 };
+            let (bonus, bonus_label) = if on_objective {
+                if let Some(table) = self.onfire_table.as_deref() {
+                    let w = table.weight(board.hero, STAT_EVENT_OBJECTIVE_DEFENSE);
+                    let label = table
+                        .event_toast(STAT_EVENT_OBJECTIVE_DEFENSE)
+                        .map_or(SCORE_LABEL_OBJECTIVE_DEFENSE, |t| t.text);
+                    (w, label)
+                } else {
+                    (25.0, SCORE_LABEL_OBJECTIVE_DEFENSE)
+                }
+            } else {
+                (0.0, SCORE_LABEL_OBJECTIVE_DEFENSE)
+            };
             let ignited = board.on_fire.add_score(f32::from(fire) + bonus, now_secs);
-            if on_objective {
+            if on_objective && bonus > 0.0 {
                 self.pending_popups.push(ScorePopupEvent {
                     owner,
-                    score: 25,
-                    label: SCORE_LABEL_OBJECTIVE_DEFENSE,
+                    score: bonus.round().clamp(1.0, f32::from(u16::MAX)) as u16,
+                    label: bonus_label,
                 });
             }
             board.dirty = true;
@@ -978,11 +1061,15 @@ impl MatchScoreboard {
                     hero.defensive_assists = hero.defensive_assists.saturating_add(1);
                 }
             }
-            let ignited = board.on_fire.add_score(25.0, now_secs);
+            let assist_points = self
+                .onfire_table
+                .as_deref()
+                .map_or(25.0, |table| table.assist_fire(board.hero, is_off, is_def));
+            let ignited = board.on_fire.add_score(assist_points, now_secs);
             board.dirty = true;
             awarded.push(EliminationAward {
                 owner,
-                fire: 25,
+                fire: assist_points.round().clamp(0.0, 255.0) as u8,
                 is_assist: true,
                 ignited,
             });
@@ -1030,23 +1117,46 @@ impl MatchScoreboard {
             return false;
         }
         self.match_start_secs.get_or_insert(now_secs);
-        let points = (dt_secs * 10.0) as f32;
+        let table = self.onfire_table.as_deref();
         if let Some(board) = self.players.get_mut(&owner) {
             board.stats.add(OBJECTIVE_TIME, dt_secs);
             if let Some(hero) = board.active_hero_mut() {
                 hero.objective_time_secs += dt_secs;
             }
+            let (points, toast_label, min_score, cooldown_secs) = if let Some(table) = table {
+                let event = if label == SCORE_LABEL_PAYLOAD {
+                    STAT_EVENT_PAYLOAD
+                } else if label == SCORE_LABEL_OBJECTIVE_DEFENSE {
+                    STAT_EVENT_OBJECTIVE_DEFENSE
+                } else {
+                    STAT_EVENT_CAPTURE_POINT
+                };
+                let weight = table.weight(board.hero, event);
+                let (toast_label, min_score, cooldown_secs) = table
+                    .event_toast(event)
+                    .map_or((label, popup_min, popup_cooldown), |t| {
+                        (t.text, t.min_score(), t.cooldown_secs())
+                    });
+                (
+                    (dt_secs as f32) * weight,
+                    toast_label,
+                    min_score,
+                    cooldown_secs,
+                )
+            } else {
+                ((dt_secs * 10.0) as f32, label, popup_min, popup_cooldown)
+            };
             let ignited = board.on_fire.add_score(points, now_secs);
-            if let Some(emit) = board.popup_buckets.entry(label).or_default().accumulate(
-                points,
-                popup_min,
-                popup_cooldown,
-                now_secs,
-            ) {
+            if let Some(emit) = board
+                .popup_buckets
+                .entry(toast_label)
+                .or_default()
+                .accumulate(points, min_score, cooldown_secs, now_secs)
+            {
                 self.pending_popups.push(ScorePopupEvent {
                     owner,
                     score: emit,
-                    label,
+                    label: toast_label,
                 });
             }
             board.dirty = true;

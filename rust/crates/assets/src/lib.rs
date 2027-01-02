@@ -27,6 +27,7 @@ pub mod modes;
 pub mod movers;
 pub mod navigation;
 pub mod npc_profiles;
+pub mod onfire;
 pub mod parallel;
 pub mod pipeline;
 mod possession;
@@ -270,6 +271,11 @@ pub const DERIVATIONS: &[Derivation] = &[
         name: "game_params",
         deps: &[],
         derive: game_params::derive,
+    },
+    Derivation {
+        name: "onfire",
+        deps: &[],
+        derive: onfire::derive,
     },
 ];
 

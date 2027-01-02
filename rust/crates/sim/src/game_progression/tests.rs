@@ -184,3 +184,121 @@ fn scoreboard_tracks_live_hero_stats_hero_switches_and_leave_flush_without_doubl
     );
     let _ = catalog;
 }
+
+#[test]
+fn scoreboard_consumes_derived_onfire_table_weights_and_hero_overrides() {
+    let table = Arc::new(
+        OnFireTable::from_json(
+            r#"{
+                "version": 1,
+                "events": {
+                    "1": 10,
+                    "7": 0.04,
+                    "17": 10,
+                    "19": 90,
+                    "22": 2,
+                    "36": 10,
+                    "47": 5,
+                    "48": 5,
+                    "54": 20
+                },
+                "flagged": [17, 22, 36],
+                "heroes": {
+                    "0x02E0000000000004": { "7": 0.06, "54": 30 },
+                    "0x02E0000000000006": { "7": 0 },
+                    "0x02E0000000000007": { "47": 0, "48": 0, "54": 0 }
+                },
+                "toasts": [
+                    {
+                        "text": "0x0DE0000000001C5B",
+                        "events": [7],
+                        "batch": 25,
+                        "seconds": 3.5,
+                        "minimum": 5
+                    },
+                    {
+                        "text": "0x0DE0000000001C59",
+                        "events": [22],
+                        "batch": 25,
+                        "seconds": 5.0,
+                        "minimum": 5
+                    },
+                    {
+                        "text": "0x0DE0000000004AC9",
+                        "events": [36],
+                        "batch": 10,
+                        "seconds": 2.5,
+                        "minimum": 5
+                    }
+                ]
+            }"#,
+        )
+        .unwrap(),
+    );
+
+    let boosted_healer = 0x02E0_0000_0000_0004_u64;
+    let zero_heal_hero = 0x02E0_0000_0000_0006_u64;
+    let zero_assist_hero = 0x02E0_0000_0000_0007_u64;
+    let generic_hero = 0x02E0_0000_0000_006E_u64;
+
+    let mut board = MatchScoreboard::default().with_onfire_table(table);
+    board.register_player(1, 0, boosted_healer, "Mercy".into(), 0.0);
+    board.register_player(2, 0, zero_heal_hero, "Roadhog".into(), 0.0);
+    board.register_player(3, 0, generic_hero, "Soldier".into(), 0.0);
+    board.register_player(4, 0, zero_assist_hero, "Rein".into(), 0.0);
+
+    // Boosted healer gets 0.06 * 500 = 30 fire and a batched toast popup.
+    board.record_heal(1, 500.0, 4.0);
+    assert!((board.player(1).unwrap().on_fire.score - 30.0).abs() < 1e-4);
+    assert_eq!(
+        board.take_score_popups(),
+        vec![ScorePopupEvent {
+            owner: 1,
+            score: 30,
+            label: SCORE_LABEL_HEAL,
+        }]
+    );
+
+    // Zero-override hero gets 0 fire and no popup for self-heal.
+    board.record_self_heal(2, 300.0, 4.0);
+    assert_eq!(board.player(2).unwrap().on_fire.score, 0.0);
+    assert!(board.take_score_popups().is_empty());
+
+    // Generic hero gets base 0.04 * 500 = 20 fire (below 25 batch threshold -> no popup yet).
+    board.record_heal(3, 500.0, 4.0);
+    assert!((board.player(3).unwrap().on_fire.score - 20.0).abs() < 1e-4);
+    assert!(board.take_score_popups().is_empty());
+
+    // Payload progress uses event 22 weight (2.0 * 5.0 = 10.0), not hardcoded 10.0 * dt.
+    board.record_objective_progress(3, 5.0, SCORE_LABEL_PAYLOAD, 25.0, 5.0, 5.0);
+    assert!((board.player(3).unwrap().on_fire.score - 30.0).abs() < 1e-4);
+
+    // Elimination with objective bonus uses event 36 (10.0), boosted assist (35), zero assist (0).
+    board.record_defensive_assist_link(1, 3, 5.0);
+    board.record_defensive_assist_link(4, 3, 5.0);
+    board.record_damage(3, 99, 200.0, false, 5.0);
+    let awards = board.record_elimination(3, 99, true, 5.5);
+    let soldier = awards.iter().find(|a| a.owner == 3).unwrap();
+    let mercy = awards.iter().find(|a| a.owner == 1).unwrap();
+    let rein = awards.iter().find(|a| a.owner == 4).unwrap();
+    assert_eq!((soldier.fire, soldier.is_assist), (100, false));
+    assert_eq!((mercy.fire, mercy.is_assist), (35, true));
+    assert_eq!((rein.fire, rein.is_assist), (0, true));
+    assert!(
+        board
+            .take_score_popups()
+            .iter()
+            .any(|p| p.owner == 3 && p.label == SCORE_LABEL_OBJECTIVE_DEFENSE && p.score == 10)
+    );
+}
+
+#[test]
+fn load_onfire_table_reports_missing_file_cleanly() {
+    let mut board = MatchScoreboard::default();
+    let missing = std::env::temp_dir().join("orpheus_missing_board_onfire_174.json");
+    if missing.exists() {
+        std::fs::remove_file(&missing).unwrap();
+    }
+    assert!(!board.load_onfire_table(&missing).unwrap());
+    assert!(board.onfire_table().is_none());
+}
