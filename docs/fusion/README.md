@@ -21,6 +21,8 @@ entries have no migration task. The 79 INVESTIGATE entries call for evidence
 only. The three PORT entries cover [command bounds](#cmp-n01),
 [object identity](#cmp-w03) and [vector steps](#cmp-w06). No entry authorizes DROP.
 
+- **V5 expansion baseline** — EURYDICE `main` at [`2975a9effbc3`](https://github.com/leafall903/EURYDICE/commit/2975a9effbc3322fc0878b0efc425114f1a8b258) vs. OpenWatch snapshot `45b5c2cee33e` (cross-checked against ORPHEUS `#249` live playtest and all 11 `status_scripts` rollback classes). Added **77 entries** (3 `KEEP` with no migration task + 74 actionable task cards), bringing the register to **255 decisions** and **221 task references** (34 `KEEP`, 79 `INVESTIGATE`).
+
 For an unlisted mechanism, compare both implementations and limit the fix to
 the demonstrated gap. If a decision no longer fits, follow the
 [reassessment process](../../CODE_STYLE.md#mechanism-decisions) and link the
@@ -30,18 +32,18 @@ reviewed change from the affected entry. Preserve the earlier reasoning.
 
 | Area | Decisions | Tasks |
 | --- | ---: | ---: |
-| [Core types and assets](#core-types-and-assets) | 16 | 9 |
-| [Networking and prediction](#networking-and-prediction) | 19 | 16 |
-| [Accounts and lobby](#accounts-and-lobby) | 23 | 18 |
-| [Rooms and replay](#rooms-and-replay) | 15 | 13 |
-| [StateScript](#statescript) | 15 | 13 |
-| [Physics and navigation](#physics-and-navigation) | 13 | 12 |
-| [Combat and status](#combat-and-status) | 12 | 8 |
-| [Heroes and entities](#heroes-and-entities) | 13 | 11 |
-| [Maps and modes](#maps-and-modes) | 14 | 14 |
-| [Workshop](#workshop) | 18 | 17 |
-| [Extensions and tools](#extensions-and-tools) | 6 | 4 |
-| [Verification and engineering](#verification-and-engineering) | 14 | 12 |
+| [Core types and assets](#core-types-and-assets) | 20 | 13 |
+| [Networking and prediction](#networking-and-prediction) | 26 | 23 |
+| [Accounts and lobby](#accounts-and-lobby) | 33 | 28 |
+| [Rooms and replay](#rooms-and-replay) | 20 | 17 |
+| [StateScript](#statescript) | 23 | 20 |
+| [Physics and navigation](#physics-and-navigation) | 16 | 15 |
+| [Combat and status](#combat-and-status) | 18 | 14 |
+| [Heroes and entities](#heroes-and-entities) | 21 | 19 |
+| [Maps and modes](#maps-and-modes) | 20 | 20 |
+| [Workshop](#workshop) | 23 | 22 |
+| [Extensions and tools](#extensions-and-tools) | 15 | 13 |
+| [Verification and engineering](#verification-and-engineering) | 20 | 17 |
 
 ## Core types and assets
 
@@ -140,6 +142,30 @@ Collect results and select errors in input order. Preserve progress reporting an
 **Graph metadata** · `INVESTIGATE` · `F-A16`
 
 Compare native classes, state groups and edges with supplemental imports for identical inputs. Establish production needs before making any offline format mandatory.
+
+### CMP-A17
+
+**On-Fire data tables** · `EXTEND` · `F-A17`
+
+Derive `data/game_onfire_174.json` (event weights, flagged events, per-hero overrides) in `orpheus-assets` and replace hardcoded `ON_FIRE_*` and `SCORE_LABEL_*` constants in `game_progression/mod.rs`. Preserves `PopupBucket` batching and score popup emission.
+
+### CMP-A18
+
+**Hero options and player setting defaults** · `EXTEND` · `F-A18`
+
+Derive `data/game_heroptions_174.json` (global and per-hero `0x0D8` control option schemas) and `data/player_settings_174.json` (`0x0C880000000000E0` defaults for unsaved keys) in `orpheus-assets`. Feeds [CMP-H08](#cmp-h08) and [CMP-H09](#cmp-h09) without hardcoding defaults.
+
+### CMP-A19
+
+**Archives arrival roots and encounter tables** · `EXTEND` · `F-A19`
+
+Derive `data/retribution_arrival_roots_174.json` (sampled root-motion displacement tracks) and `data/retribution_encounter_174.json` generically from install animation and map assets in `orpheus-assets`.
+
+### CMP-A20
+
+**Auxiliary bodies, queue AI, preload and season catalogs** · `EXTEND` · `F-A20`
+
+Derive `data/game_extra_bodies_174.json`, `data/game_queue_ai_174.json`, `data/lobby_preload_174.json`, and `data/lobby_seasons_174.json` in `orpheus-assets` for alternate forms, Play vs AI queues, preload allowlists, and seasonal ranking.
 
 ## Networking and prediction
 
@@ -256,6 +282,48 @@ Trace pending values, commits and stale generation cancellation through damage, 
 **Encounter outcomes** · `INVESTIGATE` · `F-N19`
 
 Test delayed match results after an encounter ends. Establish whether both must be queued per connection before advancing the cursor or changing retry order.
+
+### CMP-N20
+
+**Leaving-peer link retirement race** · `FIX` · `F-N20`
+
+Fix `room invariant: scheduled peer has no active link` in `room_thread.rs` and `state/runtime.rs` so a peer whose link is removed after `send_home` retires cleanly without killing the entire room.
+
+### CMP-N21
+
+**Self-exited room shutdown channel noise** · `FIX` · `F-N21`
+
+Check `handle.is_finished()` before sending `RoomCommand::Shutdown` in `room_thread.rs` and `router.rs`, silencing expected post-exit warnings while preserving thread panic diagnostics.
+
+### CMP-N22
+
+**Client component dependency table** · `PORT` · `F-N22`
+
+Derive transitive STU component-dependency bitmasks (`internal/game/clientcomp`) so replication gates movement (`28`), health (`51`), and filter-gate (`97`) blocks accurately and prevents client error `0x40135`.
+
+### CMP-N23
+
+**Input pacing, shared observer deltas and oversized script chunking** · `EXTEND` · `F-N23`
+
+Implement confirmed follow-ups from closed `F-N03` (credit-bucket input pacing), `F-N06` (per-tick `sharedFrame` observer delta reuse), and `F-N11` (`ChunkRoom`/`SplitChunk` oversized script delta splitting).
+
+### CMP-N24
+
+**Outbound send pacing and parallel observer fan-out** · `EXTEND` · `F-N24`
+
+Add a cancellable byte-rate outbound pacer (`internal/sendpace`) and opt-in `graphRisk`-guarded parallel observer snapshot building (`internal/game/observers/parallel.go`) verified byte-identical to the serial baseline.
+
+### CMP-N25
+
+**Independent clientview replication shadow validator** · `PORT` · `F-N25`
+
+Port a test-only client shadow decoder (`internal/game/clientview`) that consumes emitted wire frames and detects orphan updates, double creates, leaked graph instances, and invalid edge transitions.
+
+### CMP-N26
+
+**Datagram-over-TCP relay and loopback peer-process ownership** · `PORT` · `F-N26`
+
+Port optional length-prefixed datagram-over-TCP bridge (`internal/dgramtcp`) keeping direct UDP default, plus Windows/Unix loopback peer-PID lookup (`internal/netowner`) for local registration hardening.
 
 ## Accounts and lobby
 
@@ -397,6 +465,66 @@ Test one-time debit and refund per ticket, member and pool across claim, cancell
 
 Keep fuzzy input at the lookup boundary. Pass typed identifiers to commit and spawn and preserve authoritative ownership checks.
 
+### CMP-B24
+
+**Rotating login tickets and session key store** · `EXTEND` · `F-B24`
+
+Follow-up to closed `F-B01`: replace static `player@localhost` and zeroed `[0;64]` session keys in `bnet_rpc.rs` with a TTL-bounded, revocable ticket store and strict 7-attr referral validation.
+
+### CMP-B25
+
+**Loopback admin JSON protocol and hash-chained audit log** · `PORT` · `F-B25`
+
+Port loopback-only ephemeral-token JSON admin server (`internal/admin`, `admin.json`) and fail-closed SHA-256 hash-chained audit log with secret redaction and offline repair (`internal/audit`).
+
+### CMP-B26
+
+**SRP-6a password login, sealed sign-on channel and rate limiting** · `PORT` · `F-B26`
+
+Port SRP-6a password verifier authentication (`internal/srp`, `internal/passwords`), HKDF AEAD sealed sign-on channel (`internal/securechan`), gated signup, and brute-force failure backoff (`internal/signon`), keeping dev loopback opt-in.
+
+### CMP-B27
+
+**Moderation, sanctions, restriction slots, sanction letters and avoid list** · `PORT` · `F-B27`
+
+Port kick, silence, suspend, ban, and IP-bar enforcement, client restriction table (`41604`/`41605` slots 4 & 8), `0EB` sanction letters (`43000`/`43100`), and persistent Avoid-as-Teammate (`20821`) with matchmaker separation.
+
+### CMP-B28
+
+**In-game admin/test chat commands, Staff channel and wordlists** · `PORT` · `F-B28`
+
+Port permission-gated in-game chat commands (`!hero`, `!map`, `!team`, `!ult`, `!heal`, `!bot`/`!ally`/`!pocket`/`!puppet`, `!endgame`, `/kick`/`/ban`/`/suspend`/`/silence`), Staff channel, and live-switchable chat/account wordlists.
+
+### CMP-B29
+
+**Standalone built-in voice server (XMPP + SDP/UDP relay)** · `PORT` · `F-B29`
+
+Expand closed `F-B07`: port self-contained XMPP signaling, replay-protected signed tokens, SDP answer generation, and bounded UDP RTP media forwarding (`internal/voiceserver`, `internal/voice`) wired to `VoiceChatRouter` and silence rules.
+
+### CMP-B30
+
+**Server-side account lifecycle, grants and atomic balances** · `EXTEND` · `F-B30`
+
+Expose transactional `account.create`, `account.delete` (archive), `account.password`, catalog-driven `account.give`/`take`, and atomic signed-32-bit `account.balance`/lootbox adjustments with live connected-client push.
+
+### CMP-B31
+
+**Unified login/live content builder and operator overrides** · `EXTEND` · `F-B31`
+
+Extract a unified `LoginMessages`/`LiveMessages` content builder supporting live pushes for team-side choice, events, hero challenges, seasons, and 7-slot Arcade overrides while preserving `login_flow.rs` ordering.
+
+### CMP-B32
+
+**Lobby router flood limits, On-Fire hysteresis and challenge separation** · `EXTEND` · `F-B32`
+
+Implement confirmed follow-ups from closed `F-B10` (On-Fire minimum hold/hysteresis), `F-B11` (startup duplicate-opcode rejection and per-route flood buckets), and `F-B14` (achievement vs seasonal challenge settlement keys).
+
+### CMP-B33
+
+**Skill-window matchmaking fairness and two-phase redemption ledger** · `EXTEND` · `F-B33`
+
+Implement confirmed follow-ups from closed `F-B06` (`skill.Window` growth & `FairFloor=0.40` team balancing) and `F-B16` (recoverable two-phase redemption ledger with rollback on profile write failure).
+
 ## Rooms and replay
 
 ### CMP-R01
@@ -488,6 +616,36 @@ Freeze a serial baseline and identify shared writes and ordered commits. Measure
 **Detach races** · `INVESTIGATE` · `F-R15`
 
 Order detach acknowledgment, destination selection and subsequent lookup with barriers. Trace stale messages and error ownership separately from startup rollback.
+
+### CMP-R16
+
+**Single-ECS room simulation** · `KEEP`
+
+Keep pure-Rust single-world `Bevy ECS` `RoomSimulation` with dedicated per-room OS threads (`ResidentRoom`) and `catch_unwind` fault isolation (`guard_room`). Do not split authoritative state across ad-hoc mutex-guarded maps.
+
+### CMP-R17
+
+**Killcam wire reel encoder and ClearFirst framing** · `PORT` · `F-R17`
+
+Follow-up to closed `F-R06`: implement wire reel serialization (`25010`/`25011`/`25012`, `keptCut`, bot-killer-to-victim view fallback) plus `ClearFirst` (`ClearLead = 2` ticks before frame 0) destroying reused entity IDs to prevent client `0x40136` disconnects.
+
+### CMP-R18
+
+**Custom-game host controls** · `EXTEND` · `F-R18`
+
+Extend `RoomCommand`/`Request` with `SetAI`, `EndMatch`, `RestartMatch` (same-map), `PauseOnDisconnect`, and `MinimumLatencyNS` (`internal/gamehost`).
+
+### CMP-R19
+
+**Lobby replay sharing store and lookup rate limiter** · `EXTEND` · `F-R19`
+
+Follow-up to closed `F-R07`: implement persistent lobby `ReplayStore`, `Lookups` rate/miss limiter (`10/min`, `20 misses/hr`, `4096` key cap), and lookalike code normalization.
+
+### CMP-R20
+
+**Multi-socket UDP route probing and opt-in eventlog sink** · `PORT` · `F-R20`
+
+Port zero-alloc `OWROUTE1`→`OWROUTE2` UDP probe echo & multi-socket failover/copy selector (`internal/gameroute`) plus atomic-bool-gated `OW_MATRIX_LOG` diagnostic sink (`internal/game/eventlog`).
 
 ## StateScript
 
@@ -581,6 +739,54 @@ Compare authored placements, derived catalog, live instances and first frames by
 
 Reverse two placements in one startup batch. Compare directed and broadcast delivery by side, topic origin, binding and cancellation. Avoid global caching or cross-side mirroring.
 
+### CMP-V16
+
+**Two-phase StateScript compile IR and centralized STU schema** · `KEEP`
+
+Keep load-time decoding into typed `CompiledStateClass` and `CompiledActionClass` IR (`orpheus-statescript::compile`) and centralized `orpheus-stu::schema` constants with zero runtime hash lookups or silent fallbacks.
+
+### CMP-V17
+
+**General STUStatescriptStateModifyHealth execution** · `REIMPLEMENT` · `F-V17`
+
+Replace the narrow field-shape whitelist in `begin_state.rs` with a generic compiled `ModifyHealth` descriptor (`m_healthPoolOwner`, `m_loopModification`, `m_overTimeSeconds`, `m_finishStateAfterModification`, `m_behavior`, `m_evenIfInvincible`, `TrackTargets` sync), eliminating the 42× `0267` n17 rollbacks.
+
+### CMP-V18
+
+**Unified EntityRelation resolution for STU_2B2E2F6D** · `FIX` · `F-V18`
+
+Extend `npc_related_entity`, `owner_related_entity`, and `EntityScriptHost::resolve_relation` to resolve `CreatorBody`, `ScriptReferenceEntity`, and `ScriptOriginalSourceEntity`, eliminating the 6× `1101` n13 rollbacks.
+
+### CMP-V19
+
+**Generic TrackedTarget offset and origin handling** · `FIX` · `F-V19`
+
+Fix `Vm::refresh_tracked_targets` (`tracking_ai.rs:4-40`) to support entity-relative/world offsets when `origin != 0`, eliminating the 5× Mei Ice Wall `0636` n59 `tracked target offset` rollbacks.
+
+### CMP-V20
+
+**Target-tag actions on bodies without pre-authored tags** · `FIX` · `F-V20`
+
+Lazily initialize empty `base_target_tags` in `set_lifetime_tag` (`room_script_world/capabilities/entities.rs:18-65`) for valid live pets/entities with `body.target_tags == None`, eliminating the B.O.B. `1537` n160 `STU_3E5D9838` rollback.
+
+### CMP-V21
+
+**Remaining rollback STU classes and STU_FF3471E9 parity** · `EXTEND` · `F-V21`
+
+Decode retail schemas and implement generic compile-IR/VM handlers for `STU_DFAB9029` (5× `0C71`), `STU_98C7D67E` (4× `0BD9`), `STU_44EA779A` (2× `0083`), and `STU_93286795` (1× `1A2A`), fix `STU_FF3471E9` velocity-op rows (`165A` n4), and rename misleading `SPECIAL_HEALTH_MODIFIER_STATE` in `orpheus-stu`.
+
+### CMP-V22
+
+**Cross-actor NPC status message delivery** · `EXTEND` · `F-V22`
+
+Extend `npc_send_message` (`npc_pair.rs:727-795`) to route valid cross-actor status messages through the room dispatch queue instead of failing `external game message delivery` (`0037` n2).
+
+### CMP-V23
+
+**Keyed bulk array insertion and collision-animation gating** · `EXTEND` · `F-V23`
+
+Implement confirmed follow-ups from closed `F-V12` (keyed bulk array row storage using `CMP-V08` equality) and `F-V13` (`STUStatescriptStateInvisible`/`Hidden` collision-animation top-layer exit).
+
 ## Physics and navigation
 
 ### CMP-P01
@@ -661,6 +867,24 @@ Compare center hits, body support and ownership on adjacent platforms, narrow ed
 
 Separate immutable package loading from tool reloads. Count repeated failed reads and establish invalidation needs before caching failures. Never substitute another package silently.
 
+### CMP-P14
+
+**Irregular prop and railing ground-probe jitter and auto-jump** · `FIX` · `F-P14`
+
+Fix `mover_ground.rs` (`FACE_SLACK` `[0,1,0]` normal overwrite, `approach_support` `Standing`↔`FELL` oscillation, and `obstacleGround` head-standing) against `internal/game/mover/probe.go`, eliminating box/barrel/railing stutter and erratic auto-jumping.
+
+### CMP-P15
+
+**Placement 5-point cross search and downward-pitch aim query** · `EXTEND` · `F-P15`
+
+Follow-up to closed `F-P06`: implement `placement::compute` (5-point cross search preserving `HasPreview`) and `placement::find_aim` (downward-pitch retry with `barred.Query`) atop `capsule_placement`.
+
+### CMP-P16
+
+**Immediate post-teleport platform relink and HeldOn air-tick freeze** · `EXTEND` · `F-P16`
+
+Follow-up to closed `F-P09`: trigger immediate `relink_now` after `apply_teleport`/`apply_relocation` and add `HeldOn` air-tick freeze in `CorrectionHistory`.
+
 ## Combat and status
 
 ### CMP-C01
@@ -734,6 +958,42 @@ Fix quantized input, pellet count and random position. Compare every direction a
 **Breakable commits** · `INVESTIGATE` · `F-C12`
 
 Place a nearer interceptor before a distant breakable. Trace candidate selection, winning contact, bitmap commit and next observed frame independently of sight snapshots and [CMP-C07](#cmp-c07).
+
+### CMP-C13
+
+**Per-volley STURayCastType filter and thin-ray terrain sweep** · `PORT` · `F-C13`
+
+Port `internal/game/rayfilter` (`HullCategories & LayerCategories`, `Decide`, `Receivers.Result`) and switch map-geometry projectile sweeps in `queries.rs:512-540` to thin rays (keeping radius for entity capsules), fixing bullet-vs-railing inconsistency across heroes.
+
+### CMP-C14
+
+**Barrier and weapon-contact impact notices (25000)** · `EXTEND` · `F-C14`
+
+Resolve weapon/projectile `ContactSet` and emit reliable `25000` (`TakenNotice`) from `damage_barrier_or_deployable_with_options` and actor hit settlement, restoring universal barrier hit VFX/SFX.
+
+### CMP-C15
+
+**StateScript healed and healing_given confirmation events** · `EXTEND` · `F-C15`
+
+Dispatch `healed` (`0043.025`, including `healedAmount`) and `healing_given` messages on positive heal settlement (`internal/game/combat/heal.go:173-200`), restoring hero heal confirmation SFX/VFX and ultimate charge hooks.
+
+### CMP-C16
+
+**Knockback record parity and deflected override vectors** · `MERGE` · `F-C16`
+
+Align `Knockback` decoding (`m_knockbackMinVerticalImpulse` as floor, ignore `m_knockbackScalar`, `0.004` threshold, `shotKnockOf` landing centre) and rotate `direct_knockback` in `ProjectileFlight::redirect`.
+
+### CMP-C17
+
+**Deflect OBB box geometry, projectile tag filter and sight cast** · `EXTEND` · `F-C17`
+
+Replace cone-only `check_player_deflect` (`spatial_queries.rs:257-283`) with eye-space OBB slab test, projectile tag `Filter.Admits`, and map LOS raycast (`internal/game/combat/deflect.go`).
+
+### CMP-C18
+
+**Ground-cleared PushCreditComponent environmental kill credit** · `EXTEND` · `F-C18`
+
+Follow-up to closed `F-C10`: add `PushCreditComponent` carrying `loadout` and `tags` cleared on safe landing/self-jump, replacing the flat 10s any-damage `RecentAttackerComponent` window for environmental kills.
 
 ## Heroes and entities
 
@@ -814,6 +1074,54 @@ Trace waits, slot overrides and category priority. Distinguish immediate complet
 **Summon tags** · `INVESTIGATE` · `F-H13`
 
 Trace tags and external variables across commit by request, target generation and effect source. Distinguish owner, pet and stale writes without assuming automatic inheritance.
+
+### CMP-H14
+
+**Hero-class actor kill, respawn, weapon-mount and swap input-latch lifecycle** · `FIX` · `F-H14`
+
+Fix widespread soft-locks/freezes when killing `hero_body: true` targets (Tracer across 8 heroes, Ana no-respawn), D.Va cliff death soft-lock, missing weapon model on rejoin, and hero-swap auto-LMB lockout.
+
+### CMP-H15
+
+**Single-spawn deployable dedup, recast teardown and remote-control entities** · `FIX` · `F-H15`
+
+Fix generic 2× duplicate spawns (Torb/Junkrat/Mei/Ashe/Sombra), recast/expiry teardown (barriers, Steel Trap, Dynamite, D.Va detonated mech & ally `!`), and missing entity spawns/camera control (Minefield, Accretion, RIP-Tire, Molten Core, Immortality Field, Symmetra Turret/TP).
+
+### CMP-H16
+
+**Passive movement input gating, indoor E conflict and targeting asymmetry** · `FIX` · `F-H16`
+
+Fix auto wall-climb/wall-ride without Jump, Genji double jump & Swift Strike elim reset, Mercy GA slingshot/superjump, Widow/Ball grapple recast/corner stick, Bastion indoor `E` opening hero select, and Sombra/Mercy/Ana/Zen targeting asymmetry on Practice Range bots.
+
+### CMP-H17
+
+**Health-pack hack targeting priority and STU ConfigVar duration** · `FIX` · `F-H17`
+
+Remove hardcoded `MIN_AIM_COS` (`placed_pickups.rs:155-190`) and raw JSON duration lookup (`owner_abilities.rs:715-738`) so aiming directly at a health pack hacks the pack (not an adjacent bot) for the evaluated STU duration.
+
+### CMP-H18
+
+**Character voice anti-repeat history, chance and per-team cooldowns** · `EXTEND` · `F-H18`
+
+Follow-up to closed `F-H03`: add 2-deep anti-repeat history, per-stimulus `Chance`, `[Cooldown[0], Cooldown[1]]` range, and `PerTeam` cooldowns (`internal/game/comms/voice.go`), fixing training-bot/Tracer/heal voice spam.
+
+### CMP-H19
+
+**Unified HeroSelectFilters stack and CanPlayCopy role-lock bypass** · `EXTEND` · `F-H19`
+
+Follow-up to closed `F-H07`: implement unified `HeroSelectFilters` precedence (`BlockCategories`/`Block` > `Only` > `Allow` + `KeepRepeated`) and `CanPlayCopy` role-lock bypass (`internal/game/heroselect/filter.go`).
+
+### CMP-H20
+
+**Tactical 0x0B5 visibility joining and foreign m_entity keyed-var guard** · `EXTEND` · `F-H20`
+
+Follow-up to closed `F-H11` and `F-H13`: add `m_mainIslandIDs` + `STUAISupplementalPathDataFile` (`0x0B5`) visibility joining (`navigation.rs`) and foreign `m_entity` indexed/keyed `SetVar` rejection parity.
+
+### CMP-H21
+
+**Arbitrary hero AI brain, data-driven tactics, vs AI and ally/follower AI** · `REIMPLEMENT` · `F-H21`
+
+Implement generic 3-layer server-side hero AI (`m_aiController` `0x1853`, `teamSense`/objective drive, data-driven `bot_heroes` tactics covering all 32 heroes and 8 PvE archetypes) supporting `vs AI`, custom AI, and `follow`/`pocket` ally bots.
 
 ## Maps and modes
 
@@ -900,6 +1208,42 @@ Align authored decisions, valid snapshots, match results and room winner by fram
 **Overtime binding** · `INVESTIGATE` · `F-M14`
 
 Verify candidate bindings, active tracker, countdown and withdrawal against field provenance. Preserve established decay behavior and avoid constant-ID selection.
+
+### CMP-M15
+
+**Practice Range target-hero console and spawn-room table screen flash** · `FIX` · `F-M15`
+
+Gate `suppress_h`, `picker_ux`, and `picker_lock` strictly on `near_console` and `practice_target_picker_open` in `presentation_practice.rs` and `body.rs`, fixing the `H` screen flash on the target console and spawn-room table.
+
+### CMP-M16
+
+**Map barred_height extraction and lethal/barring kill-volume enforcement** · `FIX` · `F-M16`
+
+Extract map `002` `+0x204` `barred_height` in `map_env.rs`, expose `barred_query` on `MapEnvironment`, enforce pit kills below `barred_height`, and wire `STUConfigVarIsAboveKillVolume` / Meteor Strike bounds.
+
+### CMP-M17
+
+**Spawn-room yellow barrier film and hero-select prompt presentation** · `FIX` · `F-M17`
+
+Fix `derive_spawn_room_visuals` (`map_env.rs:294-345`) and `queue_spawn_room_visuals` (`scene_presentation.rs:9-39`) so yellow translucent barrier film renders outside spawn doors and the 'press H' prompt appears reliably inside spawn across all heroes.
+
+### CMP-M18
+
+**Archives 3 PvE mission hosts and encounter runtime** · `EXTEND` · `F-M18`
+
+Follow-up to closed `F-M10`: implement generic data-driven `ArchivesMissionHost` for Uprising (`0x6FE`), Retribution (`0x79F`), and Storm Rising (`0xAFE`), `directorGraph` fight sequencing, `pveSpawning` ecology/budget/black-door scheduler, and `advanceVehicles` spline follower.
+
+### CMP-M19
+
+**Junkenstein NPC identity, nameplates, entrance clips and VFX** · `EXTEND` · `F-M19`
+
+Propagate hero record external names onto NPC controller components `75` and `92` (fixing nameless bots & corpses), trigger authored entrance clips (`0xC89`) & moan stimuli, and align enemy VFX team ownership.
+
+### CMP-M20
+
+**Deathmatch FFA winner, Elimination draw rounds and CTF drop** · `EXTEND` · `F-M20`
+
+Implement confirmed follow-ups from closed `F-M04` (own-flag `AtBase` gate + `drop_flag_for_carrier` on death/disconnect), `F-M05` (`ffa_winner: Option<u32>`), and `F-M06` (`draw_round` on simultaneous wipe/tiebreaker).
 
 ## Workshop
 
@@ -1011,6 +1355,36 @@ Add confirmed calls through existing normalization and type checks. Convert unit
 
 Test confirmed values through actual room poses using existing direction conventions. Cover zero vectors and wraparound without changing coordinate systems.
 
+### CMP-W19
+
+**Workshop create_hud multi-player Visible To truncation** · `FIX` · `F-W19`
+
+Follow-up to closed `F-W15`: change `WorkshopHudText.audience` (`rust/crates/workshop/src/hud.rs:139`) from `Option<u32>` (`.as_entity()`) to `Vec<u32>` (`.as_entities()`) so `All Players(Team 1)` delivers to every team member.
+
+### CMP-W20
+
+**WorkshopVm retail limits and typed RGBA Custom Color** · `FIX` · `F-W20`
+
+Align `MAX_ARRAY_LEN` (256→1000) and `MAX_ACTIONS_PER_RULE_EXEC` (2048→10000) while keeping `MAX_NESTED_VALUES` DoS guards, and encode `Custom Color` as packed RGBA instead of a formatted display string.
+
+### CMP-W21
+
+**Workshop Extensions (0x1D5) catalog and 20300 list** · `EXTEND` · `F-W21`
+
+Derive the 10 extension definitions from `0x0CA00000000001D5` in `workshop_names.rs`, parse `extensions { ... }` blocks in `parser.rs`, and forward up to 32 extension IDs in `20300` GameSetup.
+
+### CMP-W22
+
+**Built-in canned string table (0x162) and client-side Custom String** · `EXTEND` · `F-W22`
+
+Derive `m_cannedStrings` from `0x0CA0000000000162` in `workshop_names.rs` and support index lookup and client-localized `Custom String` formatting (`internal/game/workshop/clienttext.go`).
+
+### CMP-W23
+
+**Offline-first workshop.codes HTTP fetcher and bounded cache** · `PORT` · `F-W23`
+
+Port optional server-side `workshop.codes` fetcher (`3s` crawl delay, same-origin redirect, `64 KiB`/`2 MiB` caps, atomic cache, `ErrOffline`), keeping `orpheus-workshop` pure and offline.
+
 ## Extensions and tools
 
 ### CMP-X01
@@ -1048,6 +1422,60 @@ Require release ownership, hosting, recovery and distribution decisions before d
 **View statistics** · `INVESTIGATE` · `F-X06`
 
 Assess segmentation and error attribution on synthetic input only. Retain minimal anonymous counts and stop without diagnostic value. Exclude user collection, monitoring and penalties.
+
+### CMP-X07
+
+**Fail-closed DLL network policy hooks** · `PORT` · `F-X07`
+
+Port pure-Rust IP/CIDR/hostname matcher (`net_policy.rs`) and 56 fail-closed Windows socket/DNS/process egress hooks with pre-resume self-test (`dll/policy*.cpp`, `dll/net_rules.cpp`), keeping `unsafe` quarantined inside `orpheus-relay`/`orpheus-launcher`.
+
+### CMP-X08
+
+**Win32 API settings redirection (ow1Settings.ini)** · `PORT` · `F-X08`
+
+Port `CreateFileW`/`GetFileAttributes*`/`MoveFileExW` redirection (`dll/settings_redirect.cpp`) rewriting `Settings_v0.ini`→`ow1Settings.ini` and `GUI_Settings2.ini`→`ow1UISettings.ini` so shared OW2 settings are never modified.
+
+### CMP-X09
+
+**In-process crash dump and hang watchdog** · `PORT` · `F-X09`
+
+Port 8-slot VEH exception ring, local `<log>-crash-fatal.dmp` minidump writer, and 5s window-hang watchdog (`dll/crashdump.cpp`) inside `orpheus-relay` (strictly local, zero uploads).
+
+### CMP-X10
+
+**Tier-1 clean-install integrity policy and cached hash preflight** · `EXTEND` · `F-X10`
+
+Extend `check_client_preflight` with reusable `CleanInstallPolicy` (stray executable rejection, `allow_extra`) and atomic `(size, mtime_ns, sha256)` cache (`internal/cleanpolicy`, `docs/INTEGRITY.md` Tier 1).
+
+### CMP-X11
+
+**Descriptor-driven Warden client guard** · `PORT` · `F-X11`
+
+Port `SameCode`/`SameTable` runtime-descriptor verification (`dll/warden.cpp`) in `orpheus-relay` (unit-tested with mock `MemoryReader`, zero hardcoded offsets, fail-safe skip on mismatch).
+
+### CMP-X12
+
+**Lock-free runtime test switches** · `PORT` · `F-X12`
+
+Port immutable atomic-pointer switch store (`internal/switches/switches.go`: registered allowlist, UTF-8/no-control-char validation, 4096B max) in `orpheus-core` and expose audited `get`/`set`/`list` on the loopback admin/inspector surface.
+
+### CMP-X13
+
+**Scratch Linux dedicated server Docker image and Compose stack** · `PORT` · `F-X13`
+
+Port multi-stage static Rust `docker/Dockerfile` (`FROM scratch`, `USER 65532:65532`, read-only `/game`, writable `/config`) and `docker/compose.yml` (`docs/LINUX.md`).
+
+### CMP-X14
+
+**Ed25519-signed release and community server-list feed** · `PORT` · `F-X14`
+
+Port opt-in build-stamped Ed25519 release/server-list feed verifier, signed `feed_url` migration, and signing CLI (`internal/selfupdate`, `cmd/updatesign`, `tools/feedgen`, `docs/RELEASE-FEED.md`) with zero hardcoded URLs or keys in source.
+
+### CMP-X15
+
+**Companion add-on process supervisor and SSH-tunnel transport** · `PORT` · `F-X15`
+
+Port manifest-validated companion add-on supervisor (`internal/addons`, 64 KiB cap, `--admin` wiring, keeping `orpheus-lua-mod` primary) and optional `ssh://` OpenSSH port-forward wrapper (`internal/sshtunnel`).
 
 ## Verification and engineering
 
@@ -1134,3 +1562,39 @@ Trace Uprising, Retribution and Storm Rising from authored entries through spawn
 **PvP phases** · `INVESTIGATE` · `F-T14`
 
 Trace Assault, Escort, Hybrid and Control through opening, contest, overtime, side or point changes, ending and restart. Identify decision and publication owners. Preserve compatibility paths.
+
+### CMP-T15
+
+**Workspace-wide code quality gates and spatial fuzzer** · `KEEP`
+
+Keep the 25+ automated workspace guardrails (`rust/tests/code_quality_gates.rs`), unified tiered `cargo xtask test` runner, and headless 32-hero spatial property fuzzer (`rust/tests/fuzz_spatial.rs`).
+
+### CMP-T16
+
+**Root orpheus crate t3a test runner coverage** · `FIX` · `F-T16`
+
+Add `"orpheus"` to `crates` in `rust/xtask/src/main.rs:195-203` so all 23 `tier:t3a-runtime` tests in root `orpheus` execute during `cargo xtask test t3a`, plus a `code_quality_gates.rs` regression check.
+
+### CMP-T17
+
+**Direct production consumers for remaining 11 behavior fixtures** · `EXTEND` · `F-T17`
+
+Follow-up to `F-T04` (`#155`): wire loader→production-consumer assertions and failing negative-mutation checks for the 11 currently unmatched `fixtures/behavior/*.json` files.
+
+### CMP-T18
+
+**Static StateScript, STU field and Workshop coverage analyzers** · `PORT` · `F-T18`
+
+Port read-only `covdump`, `fieldcov`, `statecov`, and `wscov` (`cmd/{covdump,fieldcov,statecov,wscov}`) as `cargo xtask cov ...` subcommands preserving `script_coverage.rs`.
+
+### CMP-T19
+
+**Log-based gap census and per-hero/graph prediction floor pinning** · `PORT` · `F-T19`
+
+Port log gap census aggregator (`tools/gapcensus.py`) as `cargo xtask gap-census` and pin per-hero/graph offline prediction floor thresholds so regressions fail CI.
+
+### CMP-T20
+
+**Standalone headless fake-client lobby smoke CLI** · `EXTEND` · `F-T20`
+
+Expose a thin `cargo xtask smoke-lobby --addr HOST:PORT` reusing `orpheus-wire` / `wire_client.rs` to validate handshake, login, and strict reply schema decoding against any running server.
