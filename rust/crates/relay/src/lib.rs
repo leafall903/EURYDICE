@@ -11,6 +11,7 @@ pub mod gallery_patch;
 pub mod gallery_policy;
 pub mod net_policy;
 pub mod settings_redirect;
+pub mod warden_guard;
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
