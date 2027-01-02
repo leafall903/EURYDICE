@@ -151,6 +151,25 @@ impl RoomSimulation {
                 .is_some_and(|runtime| runtime.has_room_membership())
     }
 
+    /// Whether spawn-room healing is enabled by room-level settings/program state,
+    /// independent of map identity.
+    pub(crate) fn spawn_room_healing_allowed(&self) -> bool {
+        let healing_allowed = !self.has_workshop_program();
+        #[cfg(any(test, feature = "test-support"))]
+        let healing_allowed = healing_allowed && !self.config().disable_practice_spawn_heal;
+        healing_allowed
+    }
+
+    /// Whether a specific player body is eligible for spawn-room healing on `frame`.
+    pub(crate) fn player_spawn_room_healing_allowed(
+        &self,
+        wire: u32,
+        alive: bool,
+        frame: u32,
+    ) -> bool {
+        self.spawn_room_healing_allowed() && alive && !self.actor_is_anti_healed(wire, frame)
+    }
+
     pub(crate) fn step_room_membership(&mut self, frame: u32) -> Result<(), CombatError> {
         use crate::{
             room_membership::RoomMembership, room_script_world::components::ScriptEnvResource,
@@ -158,12 +177,6 @@ impl RoomSimulation {
         if !self.world.contains_resource::<RoomMembership>() {
             return Ok(());
         }
-        // The whole Workshop Chamber is a spawn room in Skirmish; healing there would undo all
-        // damage a Workshop mode deals. Without a mode the map heals as usual.
-        let healing_allowed = !self.has_workshop_program()
-            || self.config().map_guid != Some(crate::game_content::WORKSHOP_CHAMBER_MAP);
-        #[cfg(any(test, feature = "test-support"))]
-        let healing_allowed = healing_allowed && !self.config().disable_practice_spawn_heal;
         let facts = self
             .pvp_objective()
             .map_or(crate::room_membership::ModeFacts::default(), |round| {
@@ -210,16 +223,24 @@ impl RoomSimulation {
         let players: Vec<_> = self
             .actors_index()
             .players_by_wire
-            .values()
-            .copied()
+            .iter()
+            .map(|(&wire, &entity)| (wire, entity))
             .collect();
-        for entity in players {
+        for (wire, entity) in players {
+            let Some(alive) = self
+                .world
+                .get::<PlayerBodyState>(entity)
+                .map(PlayerBodyState::alive)
+            else {
+                continue;
+            };
+            let player_healing_allowed = self.player_spawn_room_healing_allowed(wire, alive, frame);
             let Some(mut state) = self.world.get_mut::<PlayerBodyState>(entity) else {
                 continue;
             };
             if let Some(runtime) = state.runtime.as_mut() {
                 runtime
-                    .reconcile_room_membership(&publications, frame, healing_allowed)
+                    .reconcile_room_membership(&publications, frame, player_healing_allowed)
                     .map_err(CombatError::RoomMembership)?;
             }
         }

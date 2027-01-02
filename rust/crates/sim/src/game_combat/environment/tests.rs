@@ -256,3 +256,83 @@ fn environment_volumes_settle_source_free_deaths_once_and_preserve_safe_lower_po
         }
     }
 }
+
+#[test]
+fn room_healing_eligibility_contract_is_map_independent_and_respects_status_and_settings() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/room-healing-eligibility-v1.json"
+    ))
+    .expect("parse room-healing-eligibility-v1.json");
+    let cases = fixture["cases"].as_array().expect("cases array");
+    assert!(cases.len() >= 7);
+
+    let program = orpheus_workshop::parse_workshop(
+        r#"rule("noop") { event { Ongoing - Global; } actions { Wait(1, Ignore Condition); } }"#,
+    )
+    .expect("parse workshop program");
+
+    for case in cases {
+        let id = case["id"].as_str().unwrap();
+        let map_hex = case["map_guid"].as_str().unwrap();
+        let map_guid = u64::from_str_radix(map_hex.trim_start_matches("0x"), 16).unwrap();
+        let workshop_program = case["workshop_program"].as_bool().unwrap();
+        let disable_practice_spawn_heal = case["disable_practice_spawn_heal"].as_bool().unwrap();
+        let alive = case["alive"].as_bool().unwrap();
+        let anti_heal = case["anti_heal"].as_bool().unwrap();
+        let expected_room = case["expected_room_healing_allowed"].as_bool().unwrap();
+        let expected_player = case["expected_player_healing_allowed"].as_bool().unwrap();
+
+        let mut room = RoomSimulation::new(Vec::new()).unwrap();
+        room.config_mut().map_guid = Some(map_guid);
+        room.set_disable_practice_spawn_heal(disable_practice_spawn_heal);
+        if workshop_program {
+            room.attach_workshop_program(program.clone());
+        }
+
+        let wire = 0xa000_0101;
+        let frame = 10;
+        let (hero, factory) = environment_player(HealthPools {
+            health: 200.0,
+            armour: 0.0,
+            shields: 0.0,
+        });
+        let spawn = OwnerBodySpawn {
+            controller: 0xa000_0100,
+            entity: wire,
+            skin: 0,
+            body_filter: team_bit(0).unwrap(),
+            slot: 0,
+            frame,
+            pose: Default::default(),
+            eye_position: None,
+            quanta: RETAIL_QUANTA,
+        };
+        let body_state = PlayerBodyState::new(
+            BodyId {
+                entity: wire,
+                generation: 1,
+            },
+            0xa000_0100,
+            0,
+            0,
+            hero.guid,
+            environment_mover([0.0, 0.0, 0.0]),
+            Some(Box::new(factory.start(spawn).unwrap())),
+            frame,
+            None,
+        );
+        room.spawn_player_body(body_state).unwrap();
+        assert!(room.set_actor_anti_heal_until(wire, anti_heal.then_some(frame + 20)));
+
+        assert_eq!(
+            room.spawn_room_healing_allowed(),
+            expected_room,
+            "case {id}: room healing mismatch"
+        );
+        assert_eq!(
+            room.player_spawn_room_healing_allowed(wire, alive, frame),
+            expected_player,
+            "case {id}: player healing mismatch"
+        );
+    }
+}
