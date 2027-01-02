@@ -197,6 +197,8 @@ fn run_test(args: &[String]) -> Result<(), String> {
             let filter = args.get(1).map(String::as_str);
             let started = Instant::now();
             let crates = [
+                "orpheus",
+                "orpheus-assets",
                 "orpheus-statescript",
                 "orpheus-sim",
                 "orpheus-lobby",

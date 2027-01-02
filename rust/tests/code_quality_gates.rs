@@ -2404,3 +2404,125 @@ fn zero_raw_stu_hash_literals_outside_statescript_and_assets() {
         violations.join("\n")
     );
 }
+
+#[test]
+fn xtask_t3a_covers_all_crates_with_tier_t3a_tests() {
+    use std::collections::BTreeSet;
+
+    fn parse_cargo_package_name(manifest_path: &Path) -> Option<String> {
+        let content = fs::read_to_string(manifest_path).ok()?;
+        let mut in_package = false;
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('[') && trimmed.ends_with(']') {
+                in_package = trimmed == "[package]";
+                continue;
+            }
+            if in_package {
+                if let Some(rest) = trimmed.strip_prefix("name") {
+                    let rest = rest.trim_start();
+                    if let Some(val) = rest.strip_prefix('=') {
+                        let val = val.trim();
+                        if let Some(quoted) =
+                            val.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
+                        {
+                            return Some(quoted.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn parse_xtask_t3a_crates(xtask_src: &str) -> BTreeSet<String> {
+        let t3a_pos = xtask_src
+            .find("\"t3a\" => {")
+            .expect("expected `\"t3a\" => {` branch in rust/xtask/src/main.rs");
+        let after_t3a = &xtask_src[t3a_pos..];
+        let crates_pos = after_t3a
+            .find("let crates = [")
+            .expect("expected `let crates = [` inside xtask t3a branch");
+        let after_open = &after_t3a[crates_pos + "let crates = [".len()..];
+        let close_pos = after_open
+            .find("];")
+            .expect("expected closing `];` for xtask t3a crates array");
+        let array_body = &after_open[..close_pos];
+
+        let mut crates = BTreeSet::new();
+        for line in array_body.lines() {
+            let code = strip_line_comment(line);
+            let mut rest = code;
+            while let Some(start) = rest.find('"') {
+                let after_quote = &rest[start + 1..];
+                let Some(end) = after_quote.find('"') else {
+                    break;
+                };
+                let pkg = after_quote[..end].trim();
+                if !pkg.is_empty() {
+                    crates.insert(pkg.to_owned());
+                }
+                rest = &after_quote[end + 1..];
+            }
+        }
+        crates
+    }
+
+    fn src_dir_has_t3a_runtime_tag(src_dir: &Path) -> bool {
+        let mut files = Vec::new();
+        collect_files_with_ext(src_dir, "rs", &mut files);
+        files.iter().any(|path| {
+            let Ok(content) = fs::read_to_string(path) else {
+                return false;
+            };
+            content.lines().any(|line| {
+                let trimmed = line.trim();
+                !trimmed.starts_with("//") && trimmed.contains("tier:t3a-runtime")
+            })
+        })
+    }
+
+    let root = repo_root();
+    let xtask_path = root.join("rust/xtask/src/main.rs");
+    let xtask_src = fs::read_to_string(&xtask_path)
+        .unwrap_or_else(|err| panic!("failed to read {}: {err}", xtask_path.display()));
+    let configured = parse_xtask_t3a_crates(&xtask_src);
+    assert!(
+        !configured.is_empty(),
+        "parsed empty crate list from rust/xtask/src/main.rs `t3a` branch"
+    );
+
+    let mut crates_with_t3a = BTreeSet::new();
+    let root_src = root.join("rust/src");
+    if src_dir_has_t3a_runtime_tag(&root_src) {
+        let root_pkg = parse_cargo_package_name(&root.join("Cargo.toml"))
+            .expect("expected [package] name in root Cargo.toml");
+        crates_with_t3a.insert(root_pkg);
+    }
+
+    let crates_dir = root.join("rust/crates");
+    let entries = fs::read_dir(&crates_dir)
+        .unwrap_or_else(|err| panic!("failed to read {}: {err}", crates_dir.display()));
+    for entry in entries.flatten() {
+        let crate_dir = entry.path();
+        if !crate_dir.is_dir() {
+            continue;
+        }
+        let src_dir = crate_dir.join("src");
+        if !src_dir.is_dir() {
+            continue;
+        }
+        if src_dir_has_t3a_runtime_tag(&src_dir) {
+            let manifest = crate_dir.join("Cargo.toml");
+            let pkg = parse_cargo_package_name(&manifest)
+                .unwrap_or_else(|| panic!("expected [package] name in {}", manifest.display()));
+            crates_with_t3a.insert(pkg);
+        }
+    }
+
+    let missing: Vec<String> = crates_with_t3a.difference(&configured).cloned().collect();
+    assert!(
+        missing.is_empty(),
+        "Crates containing `tier:t3a-runtime` tests in src/ are missing from rust/xtask/src/main.rs `t3a` crates list:\n  missing: {missing:?}\n  configured: {configured:?}"
+    );
+}
