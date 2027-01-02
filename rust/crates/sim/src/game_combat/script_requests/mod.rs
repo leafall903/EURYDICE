@@ -200,7 +200,12 @@ impl RoomSpatialFrame {
             None => {
                 let team_only = matches!(query, ActorVoiceQuery::OwnerDeath(_))
                     || (matches!(query, ActorVoiceQuery::Criterion(_))
-                        && stimulus == crate::actor_voice::STIMULUS_BATTLE_OPENING);
+                        && matches!(
+                            stimulus,
+                            crate::actor_voice::STIMULUS_BATTLE_OPENING
+                                | crate::actor_voice::STIMULUS_HELLO
+                                | crate::actor_voice::STIMULUS_THANKS
+                        ));
                 self.candidates
                     .iter()
                     .filter(|listener| {
