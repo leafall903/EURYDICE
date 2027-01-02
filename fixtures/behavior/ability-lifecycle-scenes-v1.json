@@ -1,0 +1,133 @@
+{
+  "schema_version": 1,
+  "case_id": "ability-lifecycle-scenes.synthetic.v1",
+  "license": "MIT",
+  "evidence": "synthetic-offline-contract",
+  "client_acceptance": "pending",
+  "provenance": {
+    "openwatch_snapshot_license": "LicenseRef-OpenWatch-Snapshot-1.0",
+    "openwatch_commit": "45b5c2ce",
+    "openwatch_paths": [
+      "internal/game/match/hd1_flightended_test.go",
+      "internal/game/match/missiontape_test.go"
+    ],
+    "eurydice_paths": [
+      "rust/tests/conformance.rs",
+      "rust/src/game_replication_lobby_tests.rs"
+    ],
+    "notes": "Combines OpenWatch's explicit unreached-moment reporting (missiontape_test.go: finish) and flight-end / hero-swap cleanup probes (hd1_flightended_test.go) with EURYDICE's slot matrices, delivery probes, and entity-generation lifecycle checks. All hero labels, IDs, and effect keys in this fixture are synthetic."
+  },
+  "phase_matrix": [
+    {
+      "hero_key": "synthetic_hero_alpha",
+      "slot": "ultimate",
+      "planned_phases": [
+        "cast_accepted",
+        "flight_ended",
+        "effect_applied",
+        "cleanup_revoked"
+      ],
+      "observed_events": [
+        { "tick": 10, "phase": "cast_accepted", "entity_id": 2147483649, "generation": 1, "owner_id": 2684354816, "owner_generation": 1 },
+        { "tick": 24, "phase": "flight_ended", "entity_id": 2147483649, "generation": 1, "owner_id": 2684354816, "owner_generation": 1 },
+        { "tick": 28, "phase": "effect_applied", "entity_id": 2147483650, "generation": 1, "owner_id": 2684354816, "owner_generation": 1 },
+        { "tick": 90, "phase": "cleanup_revoked", "entity_id": 2147483650, "generation": 1, "owner_id": 2684354816, "owner_generation": 1 }
+      ],
+      "unreached_reasons": {}
+    },
+    {
+      "hero_key": "synthetic_hero_beta",
+      "slot": "ability_1",
+      "planned_phases": [
+        "cast_accepted",
+        "effect_applied",
+        "cleanup_revoked"
+      ],
+      "observed_events": [
+        { "tick": 12, "phase": "cast_accepted", "entity_id": 2147483660, "generation": 1, "owner_id": 2684355072, "owner_generation": 1 },
+        { "tick": 18, "phase": "effect_applied", "entity_id": 2147483660, "generation": 1, "owner_id": 2684355072, "owner_generation": 1 }
+      ],
+      "unreached_reasons": {
+        "cleanup_revoked": "interrupted_by_observation_cutoff"
+      }
+    },
+    {
+      "hero_key": "synthetic_hero_gamma",
+      "slot": "passive",
+      "planned_phases": [
+        "passive_armed",
+        "effect_applied",
+        "cleanup_revoked"
+      ],
+      "observed_events": [],
+      "unreached_reasons": {
+        "passive_armed": "not_triggered_in_scene",
+        "effect_applied": "precondition_unmet",
+        "cleanup_revoked": "precondition_unmet"
+      }
+    }
+  ],
+  "cleanup_scenes": [
+    {
+      "name": "death_cleanup",
+      "kind": "death",
+      "trigger_tick": 100,
+      "cleanup_window_ticks": 30,
+      "owner_id": 2684354816,
+      "owner_old_generation": 1,
+      "owner_new_generation": 2,
+      "initial_entities": [
+        { "entity_id": 2147483700, "generation": 1, "owner_id": 2684354816, "owner_generation": 1, "kind": "summon" }
+      ],
+      "initial_effects": [
+        { "effect_id": 5001, "owner_id": 2684354816, "owner_generation": 1, "target_id": 2684354816, "target_generation": 1 }
+      ],
+      "events": [
+        { "tick": 100, "op": "owner_died", "entity_id": 2684354816, "generation": 1, "owner_id": 2684354816, "owner_generation": 1 },
+        { "tick": 104, "op": "entity_destroyed", "entity_id": 2147483700, "generation": 1, "owner_id": 2684354816, "owner_generation": 1 },
+        { "tick": 104, "op": "effect_revoked", "effect_id": 5001, "entity_id": 2684354816, "generation": 1, "owner_id": 2684354816, "owner_generation": 1 },
+        { "tick": 120, "op": "body_spawned", "entity_id": 2684354816, "generation": 2, "owner_id": 2684354816, "owner_generation": 2 }
+      ]
+    },
+    {
+      "name": "body_swap_cleanup",
+      "kind": "body_swap",
+      "trigger_tick": 200,
+      "cleanup_window_ticks": 15,
+      "owner_id": 2684355072,
+      "owner_old_generation": 1,
+      "owner_new_generation": 2,
+      "initial_entities": [
+        { "entity_id": 2147483710, "generation": 1, "owner_id": 2684355072, "owner_generation": 1, "kind": "field" }
+      ],
+      "initial_effects": [
+        { "effect_id": 5002, "owner_id": 2684355072, "owner_generation": 1, "target_id": 2684355072, "target_generation": 1 }
+      ],
+      "events": [
+        { "tick": 200, "op": "body_swapped", "entity_id": 2684355072, "generation": 2, "owner_id": 2684355072, "owner_generation": 1 },
+        { "tick": 202, "op": "entity_destroyed", "entity_id": 2147483710, "generation": 1, "owner_id": 2684355072, "owner_generation": 1 },
+        { "tick": 202, "op": "effect_revoked", "effect_id": 5002, "entity_id": 2684355072, "generation": 1, "owner_id": 2684355072, "owner_generation": 1 }
+      ]
+    },
+    {
+      "name": "same_id_rebuild_cleanup",
+      "kind": "same_id_rebuild",
+      "trigger_tick": 300,
+      "cleanup_window_ticks": 10,
+      "owner_id": 2684355328,
+      "owner_old_generation": 1,
+      "owner_new_generation": 2,
+      "initial_entities": [
+        { "entity_id": 2147483720, "generation": 1, "owner_id": 2684355328, "owner_generation": 1, "kind": "deployable" }
+      ],
+      "initial_effects": [
+        { "effect_id": 5003, "owner_id": 2684355328, "owner_generation": 1, "target_id": 2147483720, "target_generation": 1 }
+      ],
+      "events": [
+        { "tick": 300, "op": "entity_destroyed", "entity_id": 2147483720, "generation": 1, "owner_id": 2684355328, "owner_generation": 1 },
+        { "tick": 300, "op": "effect_revoked", "effect_id": 5003, "entity_id": 2147483720, "generation": 1, "owner_id": 2684355328, "owner_generation": 1 },
+        { "tick": 305, "op": "entity_created", "entity_id": 2147483720, "generation": 2, "owner_id": 2684355328, "owner_generation": 2 }
+      ]
+    }
+  ]
+}

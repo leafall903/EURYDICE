@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+#[path = "conformance/ability_lifecycle.rs"]
+mod ability_lifecycle;
 #[path = "conformance/adapters.rs"]
 mod adapters;
 #[allow(dead_code)]
