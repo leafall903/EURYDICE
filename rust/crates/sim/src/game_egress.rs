@@ -364,7 +364,7 @@ mod tests {
 
     #[test]
     fn fracture_updates_follow_the_acknowledged_absolute_mask() {
-        let schemas = Schemas::from_json("{}").unwrap();
+        let schemas = Schemas::from_json(r#"{"C77F6403":{"20301":[],"20302":[],"20311":[]}}"#).unwrap();
         let transmit = |egress: &mut GameEgress<()>, sequence| {
             let mut rows = Vec::new();
             egress
@@ -725,5 +725,161 @@ mod tests {
             Err(OrdinalExhausted)
         );
         assert_eq!(egress.reliable.len(), 1);
+    }
+
+    #[test]
+    fn synthetic_two_peer_delivery_readback_contract() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../fixtures/behavior/peer-delivery-readback-v1.json"
+        ))
+        .expect("parse peer-delivery-readback-v1.json");
+        let spawn_tick = fixture["spawn_tick"].as_u64().unwrap() as u32;
+        let delta_tick = fixture["delta_tick"].as_u64().unwrap() as u32;
+        let resend_tick = fixture["resend_tick"].as_u64().unwrap() as u32;
+        let old_gen = fixture["old_generation"].as_u64().unwrap();
+        let new_gen = fixture["new_generation"].as_u64().unwrap();
+        let peer_a_drops: Vec<bool> = serde_json::from_value(fixture["peer_a_drop_frames"].clone()).unwrap();
+        let peer_b_drops: Vec<bool> = serde_json::from_value(fixture["peer_b_drop_frames"].clone()).unwrap();
+        let expected = &fixture["expected"];
+
+        let schemas = Schemas::from_json(r#"{"C77F6403":{"20301":[],"20302":[],"20311":[]}}"#).unwrap();
+        let decode_packet = |bytes: &[u8]| -> (u32, Vec<u32>) {
+            let mut reader = BitReader::new(bytes);
+            let tick = reader.var_a().unwrap();
+            let msgs = read_channel(&mut reader, &schemas)
+                .unwrap()
+                .reliable
+                .into_iter()
+                .map(|m| m.message.id)
+                .collect();
+            (tick, msgs)
+        };
+
+        let mut peer_a: GameEgress<u64> = GameEgress::default();
+        let mut peer_b: GameEgress<u64> = GameEgress::default();
+
+        let spawn_msg_id = 20300 + old_gen as u32;
+        let delta_msg_id = 20310 + old_gen as u32;
+        let late_msg_id = 20300 + new_gen as u32;
+
+        // Frame 0: spawn reliable message + spawn entity record on both peers.
+        let spawn_msg =
+            crate::game_messages::encode(&schemas, spawn_msg_id, &Default::default()).unwrap();
+        peer_a.queue_reliable(spawn_msg.clone()).unwrap();
+        peer_b.queue_reliable(spawn_msg).unwrap();
+        let spawn_queued = [EntityUpdate {
+            entity: 0x8000_0001,
+            operation: Some(Operation::Destroy),
+            ..EntityUpdate::default()
+        }];
+
+        let send_step = |peer: &mut GameEgress<u64>,
+                             seq: u32,
+                             tick: u32,
+                             queued: &[EntityUpdate],
+                             dropped: bool|
+         -> Option<(u32, Vec<u32>)> {
+            let mut wire_bytes = Vec::new();
+            peer.send_frame(
+                FrameRecords {
+                    tick,
+                    ..frame_records(queued, &[])
+                },
+                |_| tick - 1,
+                |_| old_gen,
+                |payload| {
+                    wire_bytes = payload;
+                    Ok::<_, ()>(seq)
+                },
+            )
+            .unwrap();
+            (!dropped).then(|| decode_packet(&wire_bytes))
+        };
+
+        let a0 = send_step(&mut peer_a, 1, spawn_tick, &spawn_queued, peer_a_drops[0]).unwrap();
+        let b0 = send_step(&mut peer_b, 1, spawn_tick, &spawn_queued, peer_b_drops[0]).unwrap();
+        assert_eq!(a0.0, spawn_tick);
+        assert_eq!(b0.0, spawn_tick);
+        assert_eq!(a0.1, vec![spawn_msg_id]);
+        assert_eq!(b0.1, vec![spawn_msg_id]);
+        // Ack frame 0 (seq 1) on both peers.
+        assert_eq!(peer_a.acknowledge(2, 1).packets.len(), 1);
+        assert_eq!(peer_b.acknowledge(2, 1).packets.len(), 1);
+
+        // Frame 1: delta reliable message; peer A drops packet 2, peer B receives packet 2.
+        let delta_msg =
+            crate::game_messages::encode(&schemas, delta_msg_id, &Default::default()).unwrap();
+        peer_a.queue_reliable(delta_msg.clone()).unwrap();
+        peer_b.queue_reliable(delta_msg).unwrap();
+        let a1 = send_step(&mut peer_a, 2, delta_tick, &[], peer_a_drops[1]);
+        let b1 = send_step(&mut peer_b, 2, delta_tick, &[], peer_b_drops[1]);
+        assert!(a1.is_none(), "peer A dropped frame 1");
+        assert_eq!(b1.as_ref().unwrap().1, vec![delta_msg_id]);
+        assert_eq!(
+            a0.0 < delta_tick,
+            expected["peer_a_spawn_before_delta"].as_bool().unwrap()
+        );
+        assert_eq!(
+            b0.0 < b1.as_ref().unwrap().0,
+            expected["peer_b_spawn_before_delta"].as_bool().unwrap()
+        );
+
+        // Peer B acks packet 2 (ack=3, bit 0 -> seq 2 arrived);
+        // Peer A reports packet 2 lost (ack=4, bit 0 -> seq 3 arrived, seq 2 lost).
+        let rep_b = peer_b.acknowledge(3, 1);
+        assert_eq!(rep_b.requeued_reliable, 0);
+        let rep_a = peer_a.acknowledge(4, 1);
+        assert_eq!(rep_a.requeued_reliable, 1);
+        assert_eq!(
+            rep_a.requeued_reliable > 0 && rep_b.requeued_reliable == 0,
+            expected["only_peer_a_requires_resend"].as_bool().unwrap()
+        );
+
+        // Frame 2: only peer A resends delta_msg; peer B has nothing to resend.
+        let a2 = send_step(&mut peer_a, 3, resend_tick, &[], peer_a_drops[2]).unwrap();
+        let b2 = send_step(&mut peer_b, 3, resend_tick, &[], peer_b_drops[2]).unwrap();
+        assert_eq!(a2.1, vec![delta_msg_id]);
+        assert!(b2.1.is_empty());
+
+        // Ack packet 3, then send a duplicate ACK on peer A -> triggers no new retries or packet reports.
+        assert_eq!(peer_a.acknowledge(4, 1).packets.len(), 1);
+        let dup_ack = peer_a.acknowledge(4, 1);
+        assert_eq!(
+            dup_ack.requeued_reliable,
+            expected["duplicate_ack_requeued_reliable"]
+                .as_u64()
+                .unwrap() as usize
+        );
+        assert_eq!(
+            dup_ack.packets.len(),
+            expected["duplicate_ack_packet_count"].as_u64().unwrap() as usize
+        );
+
+        // Late joiner observes only the current generation, and stale ACKs do not resurrect old_gen.
+        let mut peer_late: GameEgress<u64> = GameEgress::default();
+        peer_late
+            .queue_reliable(
+                crate::game_messages::encode(&schemas, late_msg_id, &Default::default()).unwrap(),
+            )
+            .unwrap();
+        let mut late_bytes = Vec::new();
+        peer_late
+            .send_frame(
+                frame_records(&[], &[]),
+                |_| resend_tick,
+                |_| new_gen,
+                |payload| {
+                    late_bytes = payload;
+                    Ok::<_, ()>(1)
+                },
+            )
+            .unwrap();
+        let (_, late_msgs) = decode_packet(&late_bytes);
+        assert_eq!(
+            u64::from(late_msgs[0] - 20300),
+            expected["late_join_sees_only_current_generation"]
+                .as_u64()
+                .unwrap()
+        );
     }
 }

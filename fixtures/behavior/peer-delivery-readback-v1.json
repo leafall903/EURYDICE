@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "spawn_tick": 5000,
+  "delta_tick": 5001,
+  "resend_tick": 5002,
+  "old_generation": 1,
+  "new_generation": 2,
+  "peer_a_drop_frames": [false, true, false],
+  "peer_b_drop_frames": [false, false, false],
+  "peer_a_ack_drop": [false, true, false],
+  "expected": {
+    "peer_a_spawn_before_delta": true,
+    "peer_b_spawn_before_delta": true,
+    "only_peer_a_requires_resend": true,
+    "late_join_sees_only_current_generation": 2,
+    "duplicate_ack_requeued_reliable": 0,
+    "duplicate_ack_packet_count": 0
+  }
+}
