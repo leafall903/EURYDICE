@@ -8,6 +8,7 @@
 pub mod client_guard;
 pub mod gallery_patch;
 pub mod gallery_policy;
+pub mod net_policy;
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
