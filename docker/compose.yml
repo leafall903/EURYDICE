@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: LicenseRef-OpenWatch-Snapshot-1.0
+# Adapted from OpenWatch docker/compose.yml (commit 45b5c2ce, OpenWatch Snapshot License 1.0).
+#
+# EURYDICE / ORPHEUS Linux dedicated server Compose stack.
+# Requires a lawfully prepared 104319 runtime pack directory mounted read-only at /game.
+# Persistent server state, logs, and local profiles stay separated inside /config.
+#
+# Example:
+#   ORPHEUS_RUNTIME_DIR=/path/to/runtime-104319 docker compose -f docker/compose.yml up -d
+#
+# To advertise a specific LAN/public address to clients, override `command` to add:
+#   --game-host <lan-or-public-host>
+
+services:
+  orpheus:
+    image: ${IMAGE_REPO:-orpheus-server}:${IMAGE_TAG:-local}
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      args:
+        ORPHEUS_COMMIT: ${ORPHEUS_COMMIT:-local}
+        ORPHEUS_SOURCE_URL: ${ORPHEUS_SOURCE_URL:-}
+        ORPHEUS_FEATURES: ${ORPHEUS_FEATURES:-}
+    container_name: orpheus
+    user: "65532:65532"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      TZ: ${TZ:-Etc/UTC}
+      ORPHEUS_RUNTIME_DIR: /game
+      ORPHEUS_LOG: ${ORPHEUS_LOG:-info}
+    volumes:
+      - "${ORPHEUS_RUNTIME_DIR:?set ORPHEUS_RUNTIME_DIR to your prepared 104319 runtime pack directory}:/game:ro"
+      - orpheus-config:/config
+    ports:
+      - "${ORPHEUS_STALL_PORT:-1119}:1119/tcp"
+      - "${ORPHEUS_LOBBY_PORT:-3724}:3724/tcp"
+      - "${ORPHEUS_RPC_PORT:-21119}:21119/tcp"
+      - "${ORPHEUS_GAME_PORT:-3730}:3730/udp"
+    command:
+      - host
+      - --host
+      - 0.0.0.0
+      - --runtime
+      - /game
+      - --data-dir
+      - /config/state
+      - --stall-port
+      - "1119"
+      - --lobby-port
+      - "3724"
+      - --rpc-port
+      - "21119"
+      - --game-port
+      - "3730"
+    restart: unless-stopped
+
+volumes:
+  orpheus-config:

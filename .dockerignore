@@ -1,0 +1,22 @@
+# Keep Docker build context lean and free of local assets, builds, and secrets.
+.git
+.github
+target
+build
+dist
+log
+logs
+captures
+profiles
+runtime-*
+*.exe
+*.dll
+*.pdb
+*.so
+*.dylib
+*.log
+*.env
+*.key
+*.pem
+*.crt
+client_profile.json
