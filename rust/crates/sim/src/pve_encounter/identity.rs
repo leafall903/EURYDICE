@@ -282,7 +282,7 @@ mod tests {
         assert_eq!(create.flags, WITH_TRANSFORM | WITH_SCALE);
         assert_eq!(create.flags & WITH_PARTICIPANT, 0);
 
-        let indices: Vec<u16> = create.components.iter().map(|c| c.index).collect();
+        let indices: Vec<u8> = create.components.iter().map(|c| c.index).collect();
         assert_eq!(indices, vec![26, 75, 92]);
 
         let comp75 = create.components.iter().find(|c| c.index == 75).unwrap();

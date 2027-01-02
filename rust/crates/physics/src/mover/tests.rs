@@ -4420,15 +4420,11 @@ fn teleport_onto_and_off_moving_platform_relinks_parent_same_tick() {
         [[-20.0, 0.0, -20.0], [-20.0, 0.0, 20.0], [20.0, 0.0, -20.0]],
         [[-20.0, 0.0, 20.0], [20.0, 0.0, 20.0], [20.0, 0.0, -20.0]],
     ];
-    let rays = TriangleIndex::new(
-        tris.iter()
-            .copied()
-            .map(|vertices| SceneTriangle {
-                vertices,
-                mask: category,
-                surface: 0,
-            }),
-    )
+    let rays = TriangleIndex::new(tris.iter().copied().map(|vertices| SceneTriangle {
+        vertices,
+        mask: category,
+        surface: 0,
+    }))
     .unwrap();
     let platform = platform_slab_mesh(8.0, 12.0, 0.5, -2.0, 2.0, category);
     let world = Arc::new(
@@ -4500,15 +4496,11 @@ fn relocation_off_moving_platform_clears_parent_and_carry_remainder_same_tick() 
         [[-20.0, 0.0, -20.0], [-20.0, 0.0, 20.0], [20.0, 0.0, -20.0]],
         [[-20.0, 0.0, 20.0], [20.0, 0.0, 20.0], [20.0, 0.0, -20.0]],
     ];
-    let rays = TriangleIndex::new(
-        tris.iter()
-            .copied()
-            .map(|vertices| SceneTriangle {
-                vertices,
-                mask: category,
-                surface: 0,
-            }),
-    )
+    let rays = TriangleIndex::new(tris.iter().copied().map(|vertices| SceneTriangle {
+        vertices,
+        mask: category,
+        surface: 0,
+    }))
     .unwrap();
     let platform = platform_slab_mesh(-2.0, 2.0, 0.5, -2.0, 2.0, category);
     let world = Arc::new(

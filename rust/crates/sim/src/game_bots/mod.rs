@@ -455,8 +455,9 @@ pub use follower::{
     FollowerMode, FollowerTracker, OwnerRef,
 };
 pub use hero_brain::{
-    AiControllerIdentity, AiControllerIntent, AiControllerState, AiDifficulty, BotAimState,
-    BotPlan, BotSkill, CustomAiDiff, CustomAiSpec, HeroAiController, PlanContext, TacticPress,
+    AIM_WAIT_TICKS, AiControllerIdentity, AiControllerIntent, AiControllerState, AiDifficulty,
+    BotAimState, BotPlan, BotSkill, CustomAiDiff, CustomAiSpec, DECIDE_EVERY_TICKS,
+    HeroAiController, MAX_PITCH_RAD, PlanContext, TACTIC_TAP_TICKS, TacticPress, TacticRunner,
     TeamActorSample, TeamSense, choose_plan, diff_custom_ai_roster, lead_point, on_target,
 };
 pub use hero_tactics::{

@@ -458,7 +458,8 @@ impl HeroTacticsTable {
 
     /// Parse a tactics JSON document with strict schema validation.
     pub fn from_json(text: &str) -> io::Result<Self> {
-        let raw: RawTacticsFile = serde_json::from_str(text).map_err(invalid_data)?;
+        let raw: RawTacticsFile =
+            serde_json::from_str(text).map_err(|e| invalid_data(e.to_string()))?;
         let mut profiles = HashMap::with_capacity(raw.heroes.len());
         for (name, entry) in raw.heroes {
             let profile = parse_profile(&name, entry)?;
