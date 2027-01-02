@@ -352,6 +352,7 @@ pub mod mine_room;
 mod mod_bridge;
 mod movement;
 pub(crate) mod placed_messages;
+pub use placed_messages::{PlacedReceiverRetirement, PlacedReceiverRetirementReason};
 mod placed_pickups;
 mod placed_voice;
 mod workshop_actions;

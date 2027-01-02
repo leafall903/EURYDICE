@@ -81,6 +81,14 @@ impl Faults {
         self.peer_sends = self.peer_sends.wrapping_add(1);
     }
 
+    pub(in crate::game_combat::placed_messages) fn peer_sends(&self) -> u64 {
+        self.peer_sends
+    }
+
+    pub(in crate::game_combat::placed_messages) fn has_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
     pub(super) fn defer(&mut self, to: Recipient, sender: u32, error: InitFault) {
         self.pending.get_or_insert((to, sender, error));
     }

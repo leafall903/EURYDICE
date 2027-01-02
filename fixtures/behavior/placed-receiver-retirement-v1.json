@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "case_id": "placed-receiver-retirement-v1",
+  "target_build": 104319,
+  "source": "Synthetic passive AREA receivers covering independent fault retirement, shared-write room exit, and per-observer ack revocation.",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "Verify retired placed receivers emit one Destroy per observer that saw them, late joiners receive no ghost Destroy, dropped acks resend only unacknowledged revocations, and shared-write faults still exit the room.",
+  "input": {
+    "topic": "0x02400000000013D7",
+    "faulting_wire": "0x10000011",
+    "adjacent_wire": "0x10000012",
+    "prior_team": 1,
+    "assigned_team": 2,
+    "state_burst": 1001
+  },
+  "expected": {
+    "independent_retirement_count": 1,
+    "adjacent_broadcast_count": 1,
+    "late_joiner_revocation_records": 0,
+    "observer_revocation_records": 2,
+    "unacked_resent_records": 1,
+    "shared_write_exits_room": true
+  }
+}

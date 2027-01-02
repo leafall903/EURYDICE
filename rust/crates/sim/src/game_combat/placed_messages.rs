@@ -1,12 +1,22 @@
 //! Static map receivers. Passive AREA listeners and authored ENTITY roots
 //! share one room clock while retaining their separate entry policies.
+//!
+//! Fault containment adapts the per-object drop model from OpenWatch
+//! `internal/game/mapobjs/runner.go` (`contained` / `Drop`) while retaining
+//! EURYDICE's room-exit safety invariant: a passive listener is retired alone
+//! only when its faulting step is proven free of shared writes (team table,
+//! mode inbox, peer sends, broadcasts, or external enqueue faults). Shared
+//! write faults still exit the entire room via `CombatError::PlacementScript`.
 use super::{CombatError, Entity, RoomSimulation, RoomSpatialFrame, World};
 use crate::{
     game_content::{AreaScriptPlacement, GameMap},
     room_primitives::MAP_ENTITY_BIT,
     room_script_world::{
         RoomScriptWorld,
-        components::{RoomPublicationSample, RoomPublicationSubject, ScriptEnvResource},
+        components::{
+            RoomPlacementTeams, RoomPublicationSample, RoomPublicationSubject, RoomStartupScripts,
+            ScriptEnvResource,
+        },
     },
     script_expr::{self, EmptyContext},
     script_graph::GraphStore,
@@ -111,6 +121,21 @@ pub(crate) fn prepare(
     Ok(bindings)
 }
 
+/// Single retirement record emitted once per retired placed receiver wire.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PlacedReceiverRetirement {
+    pub wire: u32,
+    pub frame: u32,
+    pub reason: PlacedReceiverRetirementReason,
+}
+
+/// Reason a placed receiver was retired from room execution.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PlacedReceiverRetirementReason {
+    Explicit,
+    IndependentFault(String),
+}
+
 struct Receiver {
     subject: Entity,
     topics: BTreeSet<u64>,
@@ -122,6 +147,9 @@ struct Receivers {
     listeners: Vec<Receiver>,
     pending: Vec<(u32, RoomMessage)>,
     first_tick: Option<u32>,
+    last_frame: u32,
+    retired_wires: BTreeSet<u32>,
+    retirements: Vec<PlacedReceiverRetirement>,
     direct: Option<direct::Registry>,
     direct_faults: direct::Faults,
 }
@@ -216,13 +244,24 @@ impl RoomSimulation {
         let old_subjects: Vec<Entity> = {
             let mut receivers = self.world.resource_mut::<Receivers>();
             receivers.pending.clear();
+            for listener in &listeners {
+                if let Some(subject) = self.world.get::<RoomPublicationSubject>(listener.subject) {
+                    receivers.retired_wires.remove(&subject.wire);
+                }
+            }
             std::mem::replace(&mut receivers.listeners, listeners)
                 .into_iter()
                 .map(|listener| listener.subject)
                 .collect()
         };
         for subject in old_subjects {
-            let _ = self.world.despawn(subject);
+            if !self.world.despawn(subject) {
+                orpheus_core::log_warn!(
+                    "placement",
+                    "replaced placed receiver subject {} already absent on despawn",
+                    subject.index()
+                );
+            }
         }
         Ok(())
     }
@@ -231,6 +270,7 @@ impl RoomSimulation {
         let Some(mut receivers) = self.world.remove_resource::<Receivers>() else {
             return false;
         };
+        let frame = receivers.last_frame;
         let mut retired_subjects = Vec::new();
         let mut kept = Vec::with_capacity(receivers.listeners.len());
         for listener in receivers.listeners.drain(..) {
@@ -249,12 +289,37 @@ impl RoomSimulation {
         receivers.pending.retain(|(sender, msg)| {
             *sender != wire && listeners.iter().any(|l| l.topics.contains(&msg.id))
         });
-        self.world.insert_resource(receivers);
         let retired = !retired_subjects.is_empty();
+        if retired {
+            receivers.record_retirement(wire, frame, PlacedReceiverRetirementReason::Explicit);
+        }
+        self.world.insert_resource(receivers);
         for subject in retired_subjects {
-            let _ = self.world.despawn(subject);
+            if !self.world.despawn(subject) {
+                orpheus_core::log_warn!(
+                    "placement",
+                    "placed receiver 0x{wire:08x} subject {} already absent on despawn",
+                    subject.index()
+                );
+            }
         }
         retired
+    }
+
+    /// Drain newly recorded placed-receiver retirements (each wire is emitted once
+    /// per retirement lifecycle, even if faulted or retired repeatedly).
+    pub fn take_placed_receiver_retirements(&mut self) -> Vec<PlacedReceiverRetirement> {
+        let Some(mut receivers) = self.world.get_resource_mut::<Receivers>() else {
+            return Vec::new();
+        };
+        std::mem::take(&mut receivers.retirements)
+    }
+
+    /// Return whether `wire` is currently marked as retired in this room.
+    pub fn is_placed_receiver_retired(&self, wire: u32) -> bool {
+        self.world
+            .get_resource::<Receivers>()
+            .is_some_and(|receivers| receivers.retired_wires.contains(&wire))
     }
 
     pub(super) fn advance_placed_messages(
@@ -266,6 +331,7 @@ impl RoomSimulation {
             return Ok(());
         };
         let frame = tick.saturating_sub(*receivers.first_tick.get_or_insert(tick)) + 1;
+        receivers.last_frame = frame;
         let result = receivers.step(&mut self.world, frame, spatial);
         let direct = receivers.direct.clone();
         self.world.insert_resource(receivers);
@@ -280,6 +346,23 @@ impl RoomSimulation {
 }
 
 impl Receivers {
+    fn record_retirement(
+        &mut self,
+        wire: u32,
+        frame: u32,
+        reason: PlacedReceiverRetirementReason,
+    ) -> bool {
+        if !self.retired_wires.insert(wire) {
+            return false;
+        }
+        self.retirements.push(PlacedReceiverRetirement {
+            wire,
+            frame,
+            reason,
+        });
+        true
+    }
+
     fn step(
         &mut self,
         world: &mut World,
@@ -290,23 +373,110 @@ impl Receivers {
             return Err(fault);
         }
         let pending = std::mem::take(&mut self.pending);
-        for receiver in &mut self.listeners {
+        let mut remaining = std::mem::take(&mut self.listeners).into_iter();
+        let mut kept = Vec::new();
+        let mut retired_subjects = Vec::new();
+        let mut retired_senders = BTreeSet::new();
+        while let Some(mut receiver) = remaining.next() {
+            let wire = world
+                .get::<RoomPublicationSubject>(receiver.subject)
+                .map(|subject| subject.wire);
+            let team_before = wire.and_then(|w| {
+                world
+                    .get_resource::<RoomPlacementTeams>()
+                    .and_then(|teams| teams.0.get(&w).copied())
+            });
+            let mode_sends_before = world
+                .get_resource::<RoomStartupScripts>()
+                .map_or(0, |scripts| scripts.mode_inbox.len());
+            let peer_sends_before = self.direct_faults.peer_sends();
+            let pending_before = self.pending.len();
+            let had_pending_fault = self.direct_faults.has_pending();
+
             world
                 .entity_mut(receiver.subject)
                 .insert(RoomPublicationSample {
                     time_ms: u64::from(frame) * FRAME_MS,
                     spatial: Arc::clone(spatial),
                 });
-            for (sender, message) in &pending {
-                if receiver.topics.contains(&message.id) {
-                    receiver
-                        .vm
-                        .queue_placement_message_from(*sender, message.clone())?;
+            let step_result = (|| -> Result<(), crate::script_init::InitFault> {
+                for (sender, message) in &pending {
+                    if !retired_senders.contains(sender) && receiver.topics.contains(&message.id) {
+                        receiver
+                            .vm
+                            .queue_placement_message_from(*sender, message.clone())?;
+                    }
+                }
+                receiver
+                    .vm
+                    .advance_frame(frame, &mut RoomScriptWorld::new(world, receiver.subject))
+            })();
+            match step_result {
+                Ok(()) => kept.push(receiver),
+                Err(fault) => {
+                    let team_after = wire.and_then(|w| {
+                        world
+                            .get_resource::<RoomPlacementTeams>()
+                            .and_then(|teams| teams.0.get(&w).copied())
+                    });
+                    let mode_sends_after = world
+                        .get_resource::<RoomStartupScripts>()
+                        .map_or(0, |scripts| scripts.mode_inbox.len());
+                    let peer_sends_after = self.direct_faults.peer_sends();
+                    let pending_after = self.pending.len();
+                    let new_pending_fault = !had_pending_fault && self.direct_faults.has_pending();
+                    let shared_write = team_before != team_after
+                        || mode_sends_after != mode_sends_before
+                        || peer_sends_after != peer_sends_before
+                        || pending_after != pending_before
+                        || new_pending_fault;
+                    let Some(wire) = wire.filter(|_| !shared_write) else {
+                        kept.push(receiver);
+                        kept.extend(remaining);
+                        self.listeners = kept;
+                        orpheus_core::log_warn!(
+                            "placement",
+                            "AREA frame={} receiver={:?} recovery=exit_room shared_write={} error={fault}",
+                            frame,
+                            wire,
+                            shared_write
+                        );
+                        return Err(fault);
+                    };
+                    retired_subjects.push(receiver.subject);
+                    retired_senders.insert(wire);
+                    self.record_retirement(
+                        wire,
+                        frame,
+                        PlacedReceiverRetirementReason::IndependentFault(fault.to_string()),
+                    );
+                    orpheus_core::log_warn!(
+                        "placement",
+                        "AREA frame={} receiver={:08X} recovery=retire_independent error={fault}",
+                        frame,
+                        wire
+                    );
                 }
             }
-            receiver
-                .vm
-                .advance_frame(frame, &mut RoomScriptWorld::new(world, receiver.subject))?;
+        }
+        self.listeners = kept;
+        if !retired_senders.is_empty() {
+            let listeners = &self.listeners;
+            self.pending.retain(|(sender, msg)| {
+                !retired_senders.contains(sender)
+                    && listeners
+                        .iter()
+                        .any(|listener| listener.topics.contains(&msg.id))
+            });
+        }
+        for subject in retired_subjects {
+            if !world.despawn(subject) {
+                orpheus_core::log_warn!(
+                    "placement",
+                    "retired placed receiver subject {} already absent on despawn",
+                    subject.index()
+                );
+            }
         }
         Ok(())
     }
@@ -736,5 +906,258 @@ mod tests {
                 .as_bool()
                 .unwrap()
         );
+    }
+
+    fn retirement_fixture() -> Json {
+        serde_json::from_str(include_str!(
+            "../../../../../fixtures/behavior/placed-receiver-retirement-v1.json"
+        ))
+        .expect("parse placed-receiver-retirement-v1.json")
+    }
+
+    fn parse_hex_u64(raw: &Json) -> u64 {
+        u64::from_str_radix(raw.as_str().unwrap().trim_start_matches("0x"), 16).unwrap()
+    }
+
+    fn parse_hex_u32(raw: &Json) -> u32 {
+        u32::from_str_radix(raw.as_str().unwrap().trim_start_matches("0x"), 16).unwrap()
+    }
+
+    fn build_passive_fault_room(
+        fixture: &Json,
+        mutate_shared_team: bool,
+    ) -> (RoomSimulation, u64, u32, u32) {
+        use serde_json::json;
+        let input = &fixture["input"];
+        let topic = parse_hex_u64(&input["topic"]);
+        let faulting_wire = parse_hex_u32(&input["faulting_wire"]);
+        let adjacent_wire = parse_hex_u32(&input["adjacent_wire"]);
+        let prior_team = input["prior_team"].as_i64().unwrap() as i8;
+        let assigned_team = input["assigned_team"].as_i64().unwrap();
+        let state_burst = input["state_burst"].as_u64().unwrap() as usize;
+        let mode_guid = 0x0230_0000_0000_0020u64;
+
+        let topic_var = json!({"$": "STUConfigVarGameMessage", "m_gameMessage": input["topic"]});
+        let dyn_var = |slot: u32| json!({"$": "STUConfigVarDynamic", "m_identifier": slot, "m_60DB8F99": false});
+
+        let mut links = Vec::new();
+        if mutate_shared_team {
+            links.push(json!([1, "m_inPlug"]));
+        }
+        links.extend(vec![json!([2, "m_beginPlug"]); state_burst]);
+
+        let faulting_graph = json!({
+            "index": 101,
+            "items": 3,
+            "entries": [0],
+            "states": [2],
+            "remote": [],
+            "sync_vars": [],
+            "containers": {},
+            "fields": {},
+            "unknown_nodes": [],
+            "header": {
+                "m_nodesBitCount": 4,
+                "m_statesBitCount": 4,
+                "m_remoteSyncNodesBitCount": 4,
+                "m_syncVarsBitCount": 4
+            },
+            "nodes": [
+                {
+                    "pos": 0, "uid": 0, "rid": 0, "remote": -1, "state": null,
+                    "client_only": false, "server_only": false,
+                    "class": "STUStatescriptEntryGameMessage",
+                    "fields": {
+                        "m_gameMessage": topic_var,
+                        "m_B60ABDA4": dyn_var(81),
+                        "m_outPlug": {"$": "STUStatescriptOutputPlug", "links": links}
+                    }
+                },
+                {
+                    "pos": 1, "uid": 1, "rid": 1, "remote": -1, "state": null,
+                    "client_only": false, "server_only": false,
+                    "class": "STU_0F647E55",
+                    "fields": {
+                        "m_ADEB6E05": true,
+                        "m_targets": {"$": "STU_B5A0CAF0"},
+                        "m_67465E75": assigned_team,
+                        "m_outPlug": {"$": "STUStatescriptOutputPlug", "links": []}
+                    }
+                },
+                {
+                    "pos": 2, "uid": 2, "rid": 2, "remote": -1, "state": 0,
+                    "client_only": false, "server_only": false,
+                    "class": "STUStatescriptStateWait",
+                    "fields": {
+                        "m_2BBEEAB8": true,
+                        "m_timeout": {"$": "STUConfigVarFloat", "m_value": 60.0}
+                    }
+                }
+            ]
+        });
+        let adjacent_graph = json!({
+            "index": 102,
+            "items": 1,
+            "entries": [0],
+            "states": [],
+            "remote": [],
+            "sync_vars": [],
+            "containers": {},
+            "fields": {},
+            "unknown_nodes": [],
+            "header": {
+                "m_nodesBitCount": 4,
+                "m_statesBitCount": 4,
+                "m_remoteSyncNodesBitCount": 4,
+                "m_syncVarsBitCount": 4
+            },
+            "nodes": [
+                {
+                    "pos": 0, "uid": 0, "rid": 0, "remote": -1, "state": null,
+                    "client_only": false, "server_only": false,
+                    "class": "STUStatescriptEntryGameMessage",
+                    "fields": {
+                        "m_gameMessage": topic_var,
+                        "m_B60ABDA4": dyn_var(81)
+                    }
+                }
+            ]
+        });
+        let bundle = json!({
+            "version": 1,
+            "missing": [],
+            "bodies": {},
+            "graphs": [faulting_graph, adjacent_graph],
+            "modes": {
+                format!("0x{mode_guid:016X}"): {
+                    "graph": 102,
+                    "teams": {}
+                }
+            }
+        });
+        let graphs = Arc::new(
+            GraphStore::from_json(&serde_json::to_vec(&bundle).unwrap()).expect("graph store"),
+        );
+        let ground = Arc::new(crate::game_combat::tests::fixture_ground());
+        let mut room = RoomSimulation::new(crate::game_combat::tests::fixture_bots()).unwrap();
+        room.enable_spatial_queries(false, ground, super::super::RoomSpatialNeeds::EntityFacts);
+        room.config_mut().script_graphs = Some((Arc::clone(&graphs), mode_guid));
+        room.world
+            .insert_resource(RoomPlacementTeams(std::collections::BTreeMap::from([(
+                faulting_wire,
+                prior_team,
+            )])));
+        room.mount_placed_messages(vec![
+            Binding {
+                wire: faulting_wire,
+                position: [0.0, 0.0, 0.0],
+                roots: vec![Root::new(1, 101)],
+                topics: BTreeSet::from([topic]),
+            },
+            Binding {
+                wire: adjacent_wire,
+                position: [1.0, 0.0, 0.0],
+                roots: vec![Root::new(1, 102)],
+                topics: BTreeSet::from([topic]),
+            },
+        ])
+        .expect("mount passive receivers");
+        (room, topic, faulting_wire, adjacent_wire)
+    }
+
+    #[test]
+    fn independent_passive_fault_retires_once_and_delivers_to_adjacent_receivers() {
+        let fixture = retirement_fixture();
+        let (mut room, topic, faulting_wire, adjacent_wire) =
+            build_passive_fault_room(&fixture, false);
+        let sender_entity = room.world.spawn_empty().id();
+        let site = Site {
+            entity: GAME_MODE_ENTITY,
+            instance: 1,
+            graph: 102,
+            node: Some(0),
+        };
+        assert!(broadcast(
+            &mut room.world,
+            sender_entity,
+            site,
+            topic,
+            &Variables::new()
+        ));
+
+        // Independent fault must NOT kill the room.
+        room.prepare_spatial_frame(1).expect("room stays live");
+        assert!(room.is_placed_receiver_retired(faulting_wire));
+        assert!(!room.is_placed_receiver_retired(adjacent_wire));
+        let retirements = room.take_placed_receiver_retirements();
+        assert_eq!(
+            retirements.len(),
+            fixture["expected"]["independent_retirement_count"]
+                .as_u64()
+                .unwrap() as usize
+        );
+        assert_eq!(retirements[0].wire, faulting_wire);
+        assert!(matches!(
+            retirements[0].reason,
+            PlacedReceiverRetirementReason::IndependentFault(_)
+        ));
+        // Duplicate explicit retire on an already-retired wire emits nothing extra.
+        assert!(!room.retire_placed_receiver(faulting_wire));
+        assert!(room.take_placed_receiver_retirements().is_empty());
+
+        // Adjacent receiver stays live and received the broadcast once.
+        let receivers = room.world.resource::<Receivers>();
+        assert!(receivers.pending.is_empty());
+        assert_eq!(receivers.listeners.len(), 1);
+        let snap = receivers.listeners[0].vm.snapshot().unwrap();
+        assert_eq!(snap.entity, adjacent_wire);
+        assert_eq!(
+            snap.instances[&1].variables.get(&81),
+            Some(&Value::Entity(GAME_MODE_ENTITY))
+        );
+        // Only the adjacent subject remains mounted.
+        let remaining_wires: Vec<u32> = room
+            .world
+            .query::<&RoomPublicationSubject>()
+            .iter(&room.world)
+            .map(|s| s.wire)
+            .collect();
+        assert_eq!(remaining_wires, vec![adjacent_wire]);
+
+        // Subsequent idle frame delivers nothing extra.
+        room.prepare_spatial_frame(2).expect("idle frame");
+        assert!(room.world.resource::<Receivers>().pending.is_empty());
+    }
+
+    #[test]
+    fn shared_write_passive_fault_exits_entire_room() {
+        let fixture = retirement_fixture();
+        let (mut room, topic, faulting_wire, adjacent_wire) =
+            build_passive_fault_room(&fixture, true);
+        let sender_entity = room.world.spawn_empty().id();
+        let site = Site {
+            entity: GAME_MODE_ENTITY,
+            instance: 1,
+            graph: 102,
+            node: Some(0),
+        };
+        assert!(broadcast(
+            &mut room.world,
+            sender_entity,
+            site,
+            topic,
+            &Variables::new()
+        ));
+
+        let err = room
+            .prepare_spatial_frame(1)
+            .expect_err("shared write fault must exit the room");
+        assert!(
+            matches!(err, CombatError::PlacementScript(_)),
+            "unexpected error: {err}"
+        );
+        assert!(!room.is_placed_receiver_retired(faulting_wire));
+        assert!(!room.is_placed_receiver_retired(adjacent_wire));
+        assert!(room.take_placed_receiver_retirements().is_empty());
     }
 }

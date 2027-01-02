@@ -157,6 +157,7 @@ mod input_and_weapons;
 mod mine_notice;
 mod mine_terminal;
 pub(crate) mod notices;
+mod placed_revocation;
 mod presentation;
 
 impl WorldDelivery {
