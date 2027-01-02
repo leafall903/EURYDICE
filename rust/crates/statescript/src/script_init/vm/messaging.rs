@@ -129,13 +129,18 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         if !self.observed_server_path(id, node) {
             return Ok(());
         }
-        self.parameters = Some(parameters);
-        self.health_context = health_context;
-        self.settled_damage_receiver = settled_damage.then_some(id);
+        // Suspend the caller's context while the nested entry owns these fields.
+        // Restore it before propagating even a failed plug traversal.
+        let previous_parameters = self.parameters.replace(parameters);
+        let previous_health = std::mem::replace(&mut self.health_context, health_context);
+        let previous_receiver = std::mem::replace(
+            &mut self.settled_damage_receiver,
+            settled_damage.then_some(id),
+        );
         let result = self.deliver_entry(id, node, sender);
-        self.settled_damage_receiver = None;
-        self.health_context = HostHealthContext::default();
-        self.parameters = None;
+        self.settled_damage_receiver = previous_receiver;
+        self.health_context = previous_health;
+        self.parameters = previous_parameters;
         result
     }
 
@@ -1484,3 +1489,6 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         Ok(Some(parameters))
     }
 }
+
+#[cfg(test)]
+mod tests;

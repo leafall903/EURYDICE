@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "case_id": "message-generation.synthetic.v1",
+  "evidence": "Synthetic server VM inputs. Placements and room identity changes are injected. Authored delivery, parameter binding, subscription selection and exits run in the VM.",
+  "children": {
+    "sender": 4001,
+    "receiver": 4002,
+    "topic": "0x0240000000000301",
+    "queued_before_retirement": 91,
+    "fifo": [12, 34],
+    "vector": [1.25, -2.0, 3.5],
+    "expected": {
+      "admitted": 1,
+      "previous": 12,
+      "last": 34,
+      "received_frame": 2
+    }
+  },
+  "persistent": {
+    "sender": 4001,
+    "receiver": 4002,
+    "topic": "0x0240000000007E01",
+    "sender_generations": [41, 42],
+    "receiver_generations": [71, 72],
+    "sources": [5001, 5002],
+    "values": [7, 9],
+    "expected": {
+      "registrations": [
+        {"sender_generation": 41, "receiver_generation": 71, "source": 5001, "value": 7},
+        {"sender_generation": 42, "receiver_generation": 71, "source": 5002, "value": 9},
+        {"sender_generation": 42, "receiver_generation": 72, "source": 5002, "value": 9}
+      ],
+      "received_frames": [1, 4],
+      "unsubscribed_frames": [2, 5]
+    }
+  }
+}
