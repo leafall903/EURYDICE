@@ -145,6 +145,26 @@ pub struct Profile {
     /// Oldest first. Duplicate delivery does not refresh the retention window.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub career_reports: Vec<SavedCareerEvent>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom_share_codes: std::collections::BTreeMap<String, LocalCustomCodeRecord>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalCustomCodeKind {
+    CustomSettings,
+    Replay,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+pub struct LocalCustomCodeRecord {
+    pub code: String,
+    pub creator_account_lo: u32,
+    pub config_version: u32,
+    pub kind: LocalCustomCodeKind,
+    pub payload: String,
+    #[serde(default)]
+    pub revoked: bool,
 }
 
 impl Default for Profile {
@@ -196,6 +216,7 @@ impl Default for Profile {
             career: Map::new(),
             career_modes: Map::new(),
             career_reports: Vec::new(),
+            custom_share_codes: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -1390,5 +1411,6 @@ fn creation_seconds(metadata: &fs::Metadata) -> i64 {
     }
 }
 
+mod share_codes;
 #[cfg(test)]
 mod tests;

@@ -387,3 +387,98 @@ fn new_profile_clears_template_social_state_and_rejects_duplicate_battle_tags() 
     assert!(accounts.by_battle_tag("Alpha").unwrap().is_none());
     assert!(accounts.by_battle_tag("NoSuch#9999").unwrap().is_none());
 }
+
+#[test]
+fn local_custom_share_code_contract_persists_isolates_collisions_and_rejects_revoked_or_mismatch() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../fixtures/behavior/local-custom-code-v1.json"
+    ))
+    .expect("parse local-custom-code-v1.json");
+    let expected = &fixture["expected"];
+    let dir = tempfile::tempdir().unwrap();
+    let profiles = dir.path().join("profiles");
+    let template = dir.path().join("template.json");
+    fs::write(&template, serde_json::to_vec(&Profile::default()).unwrap()).unwrap();
+
+    let code_primary = fixture["code_primary"].as_str().unwrap().to_owned();
+    let code_fallback = fixture["code_fallback"].as_str().unwrap().to_owned();
+    let replay_code = fixture["replay_code"].as_str().unwrap().to_owned();
+    let config_version = fixture["config_version"].as_u64().unwrap() as u32;
+    let payload = fixture["payload"].as_str().unwrap().to_owned();
+
+    {
+        let accounts = Accounts::new(&profiles, &template).unwrap();
+        let a = accounts.get(fixture["creator_a"].as_str().unwrap()).unwrap();
+        let b = accounts.get(fixture["creator_b"].as_str().unwrap()).unwrap();
+
+        let rec_a = accounts
+            .issue_custom_share_code(
+                &a,
+                std::slice::from_ref(&code_primary),
+                config_version,
+                LocalCustomCodeKind::CustomSettings,
+                payload.clone(),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(rec_a.code, expected["creator_a_code"].as_str().unwrap());
+
+        // Collision retry for B skips code_primary without overwriting A's entry.
+        let rec_b = accounts
+            .issue_custom_share_code(
+                &b,
+                &[code_primary.clone(), code_fallback.clone()],
+                config_version,
+                LocalCustomCodeKind::CustomSettings,
+                String::from("{\"mode\":\"other\"}"),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            rec_b.code,
+            expected["creator_b_code_after_collision"].as_str().unwrap()
+        );
+
+        // Issue a replay-typed code to verify type mismatch rejection.
+        accounts
+            .issue_custom_share_code(
+                &a,
+                std::slice::from_ref(&replay_code),
+                config_version,
+                LocalCustomCodeKind::Replay,
+                String::from("{\"replay\":true}"),
+            )
+            .unwrap()
+            .unwrap();
+    }
+
+    // Restart: new Accounts instance reads persisted profiles from disk.
+    let restarted = Accounts::new(&profiles, &template).unwrap();
+    let resolved = restarted
+        .resolve_custom_share_code(&code_primary, LocalCustomCodeKind::CustomSettings)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        resolved.payload,
+        expected["persisted_payload_after_restart"]
+            .as_str()
+            .unwrap()
+    );
+
+    // Type mismatch is rejected without mutating profile.
+    let mismatch = restarted
+        .resolve_custom_share_code(&replay_code, LocalCustomCodeKind::CustomSettings)
+        .is_err();
+    assert_eq!(
+        mismatch,
+        expected["type_mismatch_rejected"].as_bool().unwrap()
+    );
+
+    // Revocation rejects subsequent resolution.
+    let a = restarted.get(fixture["creator_a"].as_str().unwrap()).unwrap();
+    assert!(restarted.revoke_custom_share_code(&a, &code_primary).unwrap());
+    let revoked = restarted
+        .resolve_custom_share_code(&code_primary, LocalCustomCodeKind::CustomSettings)
+        .is_err();
+    assert_eq!(revoked, expected["revoked_rejected"].as_bool().unwrap());
+}

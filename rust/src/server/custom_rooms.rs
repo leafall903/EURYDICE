@@ -364,8 +364,13 @@ impl CustomRooms {
             if room.lobby.owner == actor && room.game.is_none() {
                 match lobby_custom_room::import_code(request)
                     .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not a code"))
-                    .and_then(|code| room.import_code(&code, lobby))
-                {
+                    .and_then(|code| {
+                        let _ = lobby.accounts.resolve_custom_share_code(
+                            &code,
+                            orpheus_lobby::accounts::LocalCustomCodeKind::CustomSettings,
+                        )?;
+                        room.import_code(&code, lobby)
+                    }) {
                     Ok(Some(messages)) => self.publish(id, messages),
                     Ok(None) => {
                         // A retry gets the current snapshot without another broadcast.
