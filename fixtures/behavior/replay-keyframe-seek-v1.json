@@ -1,0 +1,97 @@
+{
+  "schema_version": 1,
+  "case_id": "replay-keyframe-seek-v1",
+  "target_build": 104319,
+  "source": {
+    "basis": "Synthetic full-match replay selection and keyframe seeking contract adapted from OpenWatch internal/replays/stream.go (firstPlayerKeyframe, BuildStream, cutChunks, jsonFloat; OpenWatch Snapshot License 1.0, commit 45b5c2ce) and EURYDICE game_replay."
+  },
+  "evidence": "rust-synthetic",
+  "format": {
+    "manifest_version": 1,
+    "channel": 1,
+    "frame_header_bytes": 20,
+    "snapshot_flag_bit": 31,
+    "default_chunk_seconds": 10.0,
+    "integrity": "sha256-over-raw-chunk-bytes",
+    "float_fields_require_decimal": true
+  },
+  "cases": [
+    {
+      "id": "first-player-keyframe-trim-and-renumber",
+      "input": {
+        "raw_frame_count": 10,
+        "initial_snapshot_records": 1,
+        "first_player_snapshot_index": 2,
+        "first_player_snapshot_records": 3,
+        "chunk_seconds": 5.0
+      },
+      "expected": {
+        "trimmed_start_index": 2,
+        "streamed_frame_count": 8,
+        "first_streamed_frame_number": 1,
+        "manifest_has_decimal_floats": true
+      }
+    },
+    {
+      "id": "head-tail-seek-matches-sequential-playback",
+      "input": {
+        "seek_targets": ["head", "tail", "exact_frame:6", "time_secs:4.0", "tick:7"]
+      },
+      "expected": {
+        "head_frame_number": 1,
+        "head_tick": 2,
+        "matches_sequential_stream": true
+      }
+    },
+    {
+      "id": "truncated-chunk-rejected",
+      "input": {
+        "chunk_index": 0,
+        "truncate_tail_bytes": 5
+      },
+      "expected": {
+        "error": "TruncatedChunk"
+      }
+    },
+    {
+      "id": "corrupted-chunk-checksum-rejected",
+      "input": {
+        "chunk_index": 0,
+        "flip_last_byte": true
+      },
+      "expected": {
+        "error": "ChecksumMismatch"
+      }
+    },
+    {
+      "id": "out-of-bounds-seeks-rejected",
+      "input": {
+        "targets": ["time_secs:-0.1", "time_secs:999.0", "tick:999", "frame_number:0", "frame_number:999"]
+      },
+      "expected": {
+        "error": "OutOfBounds"
+      }
+    },
+    {
+      "id": "missing-or-non-snapshot-keyframe-rejected",
+      "input": {
+        "variants": ["empty_keyframes", "nonzero_first_offset", "missing_initial_snapshot", "non_snapshot_keyframe_offset"]
+      },
+      "expected": {
+        "error": "MissingKeyframe"
+      }
+    },
+    {
+      "id": "revocation-blocks-stream-without-affecting-old-clips",
+      "input": {
+        "revoke_mid_stream": true,
+        "active_killcam_clip": true
+      },
+      "expected": {
+        "stream_next_frame_error": "AccessRevoked",
+        "stream_seek_error": "AccessRevoked",
+        "old_killcam_clip_completes": true
+      }
+    }
+  ]
+}

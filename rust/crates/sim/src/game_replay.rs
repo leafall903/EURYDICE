@@ -2,6 +2,7 @@
 //! in-game team/match/group voice chat packet routing.
 
 pub mod event_envelope;
+pub mod keyframe_seek;
 pub mod view_recorder;
 pub mod wire_reel;
 
