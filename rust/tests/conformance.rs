@@ -26,6 +26,8 @@ mod roster;
 #[allow(dead_code)]
 #[path = "conformance/s2_s3.rs"]
 mod s2_s3;
+#[path = "conformance/scenario_receipts.rs"]
+mod scenario_receipts;
 #[path = "conformance/script_reader.rs"]
 mod script_reader;
 #[path = "conformance/stage_c_runner.rs"]
