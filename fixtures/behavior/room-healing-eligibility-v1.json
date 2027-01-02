@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "normal_skirmish_map_a",
+      "kind": "positive",
+      "map_guid": "0x0800000000000C48",
+      "workshop_program": false,
+      "disable_practice_spawn_heal": false,
+      "alive": true,
+      "anti_heal": false,
+      "expected_room_healing_allowed": true,
+      "expected_player_healing_allowed": true
+    },
+    {
+      "id": "normal_skirmish_map_b",
+      "kind": "positive",
+      "map_guid": "0x08000000000004B7",
+      "workshop_program": false,
+      "disable_practice_spawn_heal": false,
+      "alive": true,
+      "anti_heal": false,
+      "expected_room_healing_allowed": true,
+      "expected_player_healing_allowed": true
+    },
+    {
+      "id": "workshop_program_map_a",
+      "kind": "negative",
+      "map_guid": "0x0800000000000C48",
+      "workshop_program": true,
+      "disable_practice_spawn_heal": false,
+      "alive": true,
+      "anti_heal": false,
+      "expected_room_healing_allowed": false,
+      "expected_player_healing_allowed": false
+    },
+    {
+      "id": "workshop_program_map_b",
+      "kind": "negative",
+      "map_guid": "0x08000000000004B7",
+      "workshop_program": true,
+      "disable_practice_spawn_heal": false,
+      "alive": true,
+      "anti_heal": false,
+      "expected_room_healing_allowed": false,
+      "expected_player_healing_allowed": false
+    },
+    {
+      "id": "setting_disabled_same_map",
+      "kind": "boundary",
+      "map_guid": "0x08000000000004B7",
+      "workshop_program": false,
+      "disable_practice_spawn_heal": true,
+      "alive": true,
+      "anti_heal": false,
+      "expected_room_healing_allowed": false,
+      "expected_player_healing_allowed": false
+    },
+    {
+      "id": "dead_player_in_room",
+      "kind": "negative",
+      "map_guid": "0x0800000000000C48",
+      "workshop_program": false,
+      "disable_practice_spawn_heal": false,
+      "alive": false,
+      "anti_heal": false,
+      "expected_room_healing_allowed": true,
+      "expected_player_healing_allowed": false
+    },
+    {
+      "id": "anti_healed_player_in_room",
+      "kind": "adjacent",
+      "map_guid": "0x0800000000000C48",
+      "workshop_program": false,
+      "disable_practice_spawn_heal": false,
+      "alive": true,
+      "anti_heal": true,
+      "expected_room_healing_allowed": true,
+      "expected_player_healing_allowed": false
+    }
+  ]
+}
