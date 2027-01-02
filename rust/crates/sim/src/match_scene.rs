@@ -358,6 +358,58 @@ pub fn hidden_bot_controller_create(
     Ok(create(controller, definition))
 }
 
+/// Create an authored PvE/NPC AI controller carrying Comp 26 (team filter),
+/// Comp 75 (hero portrait / `GetEntityHero`), and Comp 92 (`STUAIBot` hero
+/// record so `GetEntityName` names plates `054:004`, killfeed, and corpses).
+///
+/// Omits Comp 29 (player identity), Comp 74 (TAB roster participant), and
+/// Comp 44 (possessor link), which must follow as a separate update after both
+/// the body's first StateScript frame and this controller create so the client
+/// preserves any `OverrideAIName` subscription on the plate graph.
+///
+/// Provenance: mirrors `aiControllerCreate` in OpenWatch
+/// `internal/game/match/entities.go` (LicenseRef-OpenWatch-Snapshot-1.0).
+pub fn npc_controller_create(
+    controller: u32,
+    controller_definition: u64,
+    team: u8,
+    hero: u64,
+) -> io::Result<EntityUpdate> {
+    use ComponentValue::*;
+    if controller == 0 || controller_definition == 0 || hero == 0 {
+        return Err(invalid(
+            "NPC controller create requires non-zero controller, definition, and hero",
+        ));
+    }
+    let mut definition = Create::new(
+        controller_definition,
+        vec![
+            fields(26, vec![Some(Id(PLAYER_FILTER | team_bit(team)?))]),
+            fields(75, vec![Some(Id(hero)), None, None, Some(Id(hero))]),
+            fields(92, vec![Some(Id(hero))]),
+        ],
+    );
+    definition.flags = WITH_TRANSFORM | WITH_SCALE;
+    Ok(create(controller, definition))
+}
+
+/// Bind an authored NPC AI controller to its body entity via a deferred
+/// Comp 44 possessor update sent after the body's first StateScript frame.
+///
+/// Provenance: mirrors `aiPossessorUpdate` ordering contract in OpenWatch
+/// `internal/game/match/unit_possession_order_test.go`
+/// (LicenseRef-OpenWatch-Snapshot-1.0).
+pub fn npc_controller_possession(controller: u32, body: u32) -> EntityUpdate {
+    EntityUpdate {
+        entity: controller,
+        operation: Some(Operation::Update(vec![fields(
+            44,
+            vec![Some(ComponentValue::Entity(body)); 3],
+        )])),
+        ..EntityUpdate::default()
+    }
+}
+
 /// Bind a seated bot's controller to its current body entity and hero definition.
 pub fn bot_controller_possession(controller: u32, body: u32, hero: u64) -> EntityUpdate {
     EntityUpdate {

@@ -4,6 +4,7 @@
 pub mod archives_host;
 pub mod director;
 pub mod host;
+pub mod identity;
 pub mod messages;
 pub mod navigation;
 pub mod pve_spawning;
