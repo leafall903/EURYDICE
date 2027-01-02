@@ -70,6 +70,7 @@ fn prepared_paris_placed_voice_uses_room_motion_and_reliable_delivery() {
             patrol: PatrolScript::load().unwrap(),
             patrol_generation: 0,
         }),
+        custom_host: Default::default(),
         debug_control: room::RoomDebugControl::new(FIRST_TICK, Duration::ZERO),
         injection: None,
     };

@@ -126,6 +126,7 @@ fn configured_cassidy_immunity_routes_real_room_damage_and_death_notices() {
                 patrol: PatrolScript::load().unwrap(),
                 patrol_generation: 0,
             }),
+            custom_host: Default::default(),
             debug_control: room::RoomDebugControl::new(FIRST_TICK, Duration::ZERO),
             injection: None,
         };

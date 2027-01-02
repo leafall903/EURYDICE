@@ -84,6 +84,7 @@ fn mine_poison_routes_only_to_the_second_peer_once_per_tick() {
             patrol: PatrolScript::load().unwrap(),
             patrol_generation: 0,
         }),
+        custom_host: Default::default(),
         debug_control: room::RoomDebugControl::new(FIRST_TICK, Duration::ZERO),
         injection: None,
     };
@@ -601,6 +602,7 @@ fn exercise_room_death_wait(expire_notice: bool) {
             patrol: PatrolScript::load().unwrap(),
             patrol_generation: 0,
         }),
+        custom_host: Default::default(),
         debug_control: room::RoomDebugControl::new(FIRST_TICK, Duration::ZERO),
         injection: None,
     };

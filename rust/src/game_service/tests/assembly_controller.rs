@@ -67,6 +67,7 @@ fn room_without_assembly_broadcast_retains_possession_across_late_loading() {
             patrol: PatrolScript::load().unwrap(),
             patrol_generation: 0,
         }),
+        custom_host: Default::default(),
         debug_control: room::RoomDebugControl::new(FIRST_TICK, Duration::ZERO),
         injection: None,
     };
@@ -188,6 +189,7 @@ fn prepared_first_assembly_clears_the_team_controller_choice_once() {
                 patrol: PatrolScript::load().unwrap(),
                 patrol_generation: 0,
             }),
+            custom_host: Default::default(),
             debug_control: room::RoomDebugControl::new(FIRST_TICK, Duration::ZERO),
             injection: None,
         };
@@ -413,6 +415,7 @@ fn prepared_assembly_seat_change_and_reconnect_clear_stale_selection() {
             patrol: PatrolScript::load().unwrap(),
             patrol_generation: 0,
         }),
+        custom_host: Default::default(),
         debug_control: room::RoomDebugControl::new(FIRST_TICK, Duration::ZERO),
         injection: None,
     };

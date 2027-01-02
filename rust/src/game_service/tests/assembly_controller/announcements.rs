@@ -94,6 +94,7 @@ fn prepared_assembly_announcements_follow_admission_across_ack_loss_and_team_cha
             patrol: PatrolScript::load().unwrap(),
             patrol_generation: 0,
         }),
+        custom_host: Default::default(),
         debug_control: room::RoomDebugControl::new(FIRST_TICK, Duration::ZERO),
         injection: None,
     };

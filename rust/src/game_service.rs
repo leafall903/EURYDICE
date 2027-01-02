@@ -55,6 +55,7 @@ use crate::{
     game_timing::WorkerTiming,
 };
 
+mod custom_host;
 mod host_control;
 mod notices;
 mod peer;
@@ -65,6 +66,11 @@ mod router;
 mod state;
 mod worker;
 
+pub use custom_host::{
+    CustomAiDifficulty, CustomAiSpec, CustomHostError, CustomHostOptions, CustomRestartTarget,
+    EndMatchReport, MAX_MINIMUM_LATENCY_NS, RestartMatchReport, SetAiReport,
+    validate_minimum_latency_ns,
+};
 pub use host_control::{
     HostControlOutcome, SeatLifecycleEvent, SeatLifecycleKind, SeatLifecycleSink,
 };
@@ -176,6 +182,30 @@ enum Request {
         slot: Option<u8>,
         spectator_capacity: u8,
         reply: mpsc::SyncSender<Option<u8>>,
+    },
+    ConfigureCustomHost {
+        id: MatchId,
+        options: CustomHostOptions,
+        reply: mpsc::SyncSender<Result<(), CustomHostError>>,
+    },
+    SetCustomAi {
+        id: MatchId,
+        ai: Vec<CustomAiSpec>,
+        reply: mpsc::SyncSender<Result<SetAiReport, CustomHostError>>,
+    },
+    EndCustomMatch {
+        id: MatchId,
+        reply: mpsc::SyncSender<Result<EndMatchReport, CustomHostError>>,
+    },
+    RestartCustomMatch {
+        id: MatchId,
+        target: CustomRestartTarget,
+        keep_connections: Vec<u32>,
+        reply: mpsc::SyncSender<Result<RestartMatchReport, CustomHostError>>,
+    },
+    ResumeCustomMatch {
+        id: MatchId,
+        reply: mpsc::SyncSender<Result<bool, CustomHostError>>,
     },
     Skin {
         connection: u32,
@@ -542,6 +572,47 @@ impl GameService {
             spectator_capacity,
             reply,
         })
+    }
+
+    pub fn configure_custom_host(
+        &self,
+        id: [u64; 2],
+        options: CustomHostOptions,
+    ) -> io::Result<Result<(), CustomHostError>> {
+        self.request(|reply| Request::ConfigureCustomHost { id, options, reply })
+    }
+
+    pub fn set_custom_ai(
+        &self,
+        id: [u64; 2],
+        ai: Vec<CustomAiSpec>,
+    ) -> io::Result<Result<SetAiReport, CustomHostError>> {
+        self.request(|reply| Request::SetCustomAi { id, ai, reply })
+    }
+
+    pub fn end_custom_match(
+        &self,
+        id: [u64; 2],
+    ) -> io::Result<Result<EndMatchReport, CustomHostError>> {
+        self.request(|reply| Request::EndCustomMatch { id, reply })
+    }
+
+    pub fn restart_custom_match(
+        &self,
+        id: [u64; 2],
+        target: CustomRestartTarget,
+        keep_connections: Vec<u32>,
+    ) -> io::Result<Result<RestartMatchReport, CustomHostError>> {
+        self.request(|reply| Request::RestartCustomMatch {
+            id,
+            target,
+            keep_connections,
+            reply,
+        })
+    }
+
+    pub fn resume_custom_match(&self, id: [u64; 2]) -> io::Result<Result<bool, CustomHostError>> {
+        self.request(|reply| Request::ResumeCustomMatch { id, reply })
     }
 
     pub(crate) fn update_skin(

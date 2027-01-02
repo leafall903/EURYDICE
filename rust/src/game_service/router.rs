@@ -279,6 +279,7 @@ impl UdpRouter {
                 .collect(),
             members: IndexMap::new(),
             world: None,
+            custom_host: super::custom_host::CustomHostState::default(),
             #[cfg(any(test, feature = "inspector"))]
             debug_control: super::room::RoomDebugControl::new(FIRST_TICK, now),
             #[cfg(test)]
@@ -637,6 +638,101 @@ impl UdpRouter {
                     }
                 }
                 if reply.send(moved).is_err() { /* receiver disconnected */ }
+            }
+            Request::ConfigureCustomHost { id, options, reply } => {
+                let result = if let Some(resident) = self.residents.get(&id) {
+                    let (tx, rx) = mpsc::sync_channel(1);
+                    if resident
+                        .tx
+                        .send(RoomCommand::ConfigureCustomHost { options, reply: tx })
+                        .is_ok()
+                    {
+                        rx.recv().unwrap_or(Err(super::CustomHostError::MatchEnded))
+                    } else {
+                        Err(super::CustomHostError::MatchEnded)
+                    }
+                } else {
+                    Err(super::CustomHostError::MatchEnded)
+                };
+                if reply.send(result).is_err() { /* receiver disconnected */ }
+            }
+            Request::SetCustomAi { id, ai, reply } => {
+                let result = if let Some(resident) = self.residents.get(&id) {
+                    let (tx, rx) = mpsc::sync_channel(1);
+                    if resident
+                        .tx
+                        .send(RoomCommand::SetCustomAi { ai, reply: tx })
+                        .is_ok()
+                    {
+                        rx.recv().unwrap_or(Err(super::CustomHostError::MatchEnded))
+                    } else {
+                        Err(super::CustomHostError::MatchEnded)
+                    }
+                } else {
+                    Err(super::CustomHostError::MatchEnded)
+                };
+                if reply.send(result).is_err() { /* receiver disconnected */ }
+            }
+            Request::EndCustomMatch { id, reply } => {
+                let result = if let Some(resident) = self.residents.get(&id) {
+                    let (tx, rx) = mpsc::sync_channel(1);
+                    if resident
+                        .tx
+                        .send(RoomCommand::EndCustomMatch { now, reply: tx })
+                        .is_ok()
+                    {
+                        rx.recv().map_err(|_| super::CustomHostError::MatchEnded)
+                    } else {
+                        Err(super::CustomHostError::MatchEnded)
+                    }
+                } else {
+                    Err(super::CustomHostError::MatchEnded)
+                };
+                if reply.send(result).is_err() { /* receiver disconnected */ }
+            }
+            Request::RestartCustomMatch {
+                id,
+                target,
+                keep_connections,
+                reply,
+            } => {
+                let result = if let Some(resident) = self.residents.get(&id) {
+                    let (tx, rx) = mpsc::sync_channel(1);
+                    if resident
+                        .tx
+                        .send(RoomCommand::RestartCustomMatch {
+                            target,
+                            keep_connections,
+                            now,
+                            reply: tx,
+                        })
+                        .is_ok()
+                    {
+                        rx.recv().unwrap_or(Err(super::CustomHostError::MatchEnded))
+                    } else {
+                        Err(super::CustomHostError::MatchEnded)
+                    }
+                } else {
+                    Err(super::CustomHostError::MatchEnded)
+                };
+                if reply.send(result).is_err() { /* receiver disconnected */ }
+            }
+            Request::ResumeCustomMatch { id, reply } => {
+                let result = if let Some(resident) = self.residents.get(&id) {
+                    let (tx, rx) = mpsc::sync_channel(1);
+                    if resident
+                        .tx
+                        .send(RoomCommand::ResumeCustomMatch { now, reply: tx })
+                        .is_ok()
+                    {
+                        rx.recv().map_err(|_| super::CustomHostError::MatchEnded)
+                    } else {
+                        Err(super::CustomHostError::MatchEnded)
+                    }
+                } else {
+                    Err(super::CustomHostError::MatchEnded)
+                };
+                if reply.send(result).is_err() { /* receiver disconnected */ }
             }
             Request::Skin {
                 connection,

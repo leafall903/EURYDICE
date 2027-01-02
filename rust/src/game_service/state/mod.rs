@@ -132,6 +132,7 @@ impl State {
                 .collect(),
             members: IndexMap::new(),
             world: None,
+            custom_host: Default::default(),
             #[cfg(any(test, feature = "inspector"))]
             debug_control: room::RoomDebugControl::new(self.clock.frame(), now),
             #[cfg(test)]

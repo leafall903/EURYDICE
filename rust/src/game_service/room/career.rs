@@ -168,6 +168,7 @@ mod tests {
                 patrol: PatrolScript::load().unwrap(),
                 patrol_generation: 0,
             }),
+            custom_host: Default::default(),
             debug_control: RoomDebugControl::new(0, Duration::ZERO),
             injection: None,
         }

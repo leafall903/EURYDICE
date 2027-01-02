@@ -55,6 +55,7 @@ pub(super) struct Room {
     pub(super) players: Vec<Player>,
     pub(super) members: IndexMap<u32, RoomMember>,
     pub(super) world: Option<RoomWorld>,
+    pub(super) custom_host: custom_host::CustomHostState,
     #[cfg(any(test, feature = "inspector"))]
     pub(super) debug_control: RoomDebugControl,
     #[cfg(test)]
@@ -213,6 +214,11 @@ impl RoomDebugControl {
         }
     }
 
+    pub(super) fn hold_while_paused(&mut self, global_tick: u32, global_now: Duration) {
+        self.last_global_tick = global_tick;
+        self.last_global_now = global_now;
+    }
+
     pub(super) fn reset_on_drain(&mut self) {
         self.paused = false;
         self.pending_steps = 0;
@@ -259,13 +265,10 @@ impl Room {
 
     pub(super) fn is_paused(&self) -> bool {
         #[cfg(any(test, feature = "inspector"))]
-        {
-            self.debug_control.paused()
+        if self.debug_control.paused() {
+            return true;
         }
-        #[cfg(not(any(test, feature = "inspector")))]
-        {
-            false
-        }
+        self.custom_host.is_paused()
     }
 
     pub(super) fn sim_tick(&self, global_tick: u32) -> u32 {
@@ -276,7 +279,7 @@ impl Room {
         }
         #[cfg(not(any(test, feature = "inspector")))]
         {
-            global_tick
+            self.custom_host.effective_tick(global_tick)
         }
     }
 
@@ -288,7 +291,7 @@ impl Room {
         }
         #[cfg(not(any(test, feature = "inspector")))]
         {
-            global_now
+            self.custom_host.effective_now(global_now)
         }
     }
 }

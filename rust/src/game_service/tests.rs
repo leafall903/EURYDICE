@@ -425,6 +425,7 @@ fn busy_peers_resume_in_round_robin_order_after_the_global_input_budget() {
             map: scene.map().clone(),
             members: IndexMap::new(),
             players,
+            custom_host: Default::default(),
             debug_control: room::RoomDebugControl::new(FIRST_TICK, Duration::ZERO),
             injection: None,
             world: Some(RoomWorld {
