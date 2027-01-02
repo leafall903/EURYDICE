@@ -1435,6 +1435,12 @@ fn creation_seconds(metadata: &fs::Metadata) -> i64 {
 mod achievement_settlement;
 pub use achievement_settlement::AchievementGrantRequest;
 pub mod avoid;
+mod lifecycle;
+pub use lifecycle::{
+    BalanceSnapshot, BalanceUpdate, ItemGrantResult, MAX_ANNOUNCED_ITEMS, MAX_BALANCE,
+    MAX_BOXES_PER_ACT, MAX_LEVEL, MIN_LEVEL, delete_archive_suffix, give_catalog_items,
+    parse_balance_change, parse_item_guid_list, take_catalog_items, valid_name, valid_new_name,
+};
 pub mod sanctions;
 mod share_codes;
 #[cfg(test)]
