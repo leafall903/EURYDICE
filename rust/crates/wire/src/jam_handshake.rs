@@ -31,12 +31,20 @@ fn mac(key: &[u8], first: &[u8], second: &[u8]) -> HmacSha256 {
     mac
 }
 
-fn client_value(stream: &mut impl Read) -> io::Result<[u8; 32]> {
+fn client_hello(stream: &mut impl Read) -> io::Result<(u64, [u8; 32])> {
     let mut message = [0; 40];
     stream.read_exact(&mut message)?;
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&message[8..40]);
-    Ok(out)
+    let cid = u64::from_le_bytes([
+        message[0], message[1], message[2], message[3], message[4], message[5], message[6],
+        message[7],
+    ]);
+    let mut nonce = [0u8; 32];
+    nonce.copy_from_slice(&message[8..40]);
+    Ok((cid, nonce))
+}
+
+fn client_value(stream: &mut impl Read) -> io::Result<[u8; 32]> {
+    Ok(client_hello(stream)?.1)
 }
 
 const STATE_BLOB_VERSION: u8 = 2;
@@ -91,6 +99,27 @@ pub fn handshake_io(
     conn_id: u32,
     signing_key: &[u8; 64],
 ) -> io::Result<Channel> {
+    handshake_io_with_keys(stream, address, conn_id, signing_key, |_| None)
+}
+
+/// Complete the lobby handshake using the 4×64 referral keys issued by
+/// Battle.net for the client's connection ID (`k0..k3`).
+///
+/// Key schedule matches OpenWatch `internal/jamhandshake/jamhandshake.go`:
+/// - `ClientProof = HMAC(k0, client_nonce || server_nonce)`
+/// - `ServerProof = HMAC(k1, server_nonce || client_nonce)`
+/// - `ServerToClient (tx) = HMAC(k2, client_nonce || server_nonce)`
+/// - `ClientToServer (rx) = HMAC(k3, server_nonce || client_nonce)`
+///
+/// When `key_lookup(cid)` returns `None` (direct dev/test clients without a
+/// Battle.net ticket), falls back to `[ZERO_KEY; 4]`.
+pub fn handshake_io_with_keys(
+    stream: &mut (impl Read + Write),
+    address: SocketAddrV4,
+    conn_id: u32,
+    signing_key: &[u8; 64],
+    key_lookup: impl FnOnce(u64) -> Option<[[u8; 64]; 4]>,
+) -> io::Result<Channel> {
     let mut hello = [0; HELLO_CLIENT.len()];
     stream.read_exact(&mut hello)?;
     if &hello != HELLO_CLIENT {
@@ -101,7 +130,8 @@ pub fn handshake_io(
     }
     stream.write_all(HELLO_SERVER)?;
 
-    let client_nonce = client_value(stream)?;
+    let (cid, client_nonce) = client_hello(stream)?;
+    let keys = key_lookup(cid);
     let mut challenge = [0; 65];
     getrandom::fill(&mut challenge).map_err(|error| io::Error::other(error.to_string()))?;
     challenge[32] = DIFFICULTY;
@@ -109,10 +139,22 @@ pub fn handshake_io(
     let server_nonce = &challenge[33..];
 
     let client_proof = client_value(stream)?;
-    mac(&ZERO_KEY, &client_nonce, server_nonce)
+    let (k0, k1, k2, k3): (&[u8], &[u8], &[u8], &[u8]) = match keys.as_ref() {
+        Some([k0, k1, k2, k3]) => (k0, k1, k2, k3),
+        None => (&ZERO_KEY, &ZERO_KEY, &ZERO_KEY, &ZERO_KEY),
+    };
+    mac(k0, &client_nonce, server_nonce)
         .verify_slice(&client_proof)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "lobby proof does not match"))?;
-    let server_proof: [u8; 32] = mac(&ZERO_KEY, server_nonce, &client_nonce)
+    let server_proof: [u8; 32] = mac(k1, server_nonce, &client_nonce)
+        .finalize()
+        .into_bytes()
+        .into();
+    let tx_key: [u8; 32] = mac(k2, &client_nonce, server_nonce)
+        .finalize()
+        .into_bytes()
+        .into();
+    let rx_key: [u8; 32] = mac(k3, server_nonce, &client_nonce)
         .finalize()
         .into_bytes()
         .into();
@@ -121,7 +163,7 @@ pub fn handshake_io(
         .duration_since(UNIX_EPOCH)
         .map_err(io::Error::other)?;
     let seq = now.as_millis() as u32 ^ (conn_id << 16);
-    let mut tx = Jam::new(&client_proof);
+    let mut tx = Jam::new(&tx_key);
     let mut blob = build_state_blob(seq, *address.ip(), address.port(), signing_key);
     tx.crypt_in_place(&mut blob);
     let mut response = [0; 324];
@@ -130,7 +172,7 @@ pub fn handshake_io(
     stream.write_all(&response)?;
     Ok(Channel {
         tx,
-        rx: Jam::new(&server_proof),
+        rx: Jam::new(&rx_key),
         seq,
     })
 }
@@ -221,5 +263,60 @@ mod tests {
             response[32..],
             build_state_blob(seq, Ipv4Addr::LOCALHOST, address.port(), &key)
         );
+    }
+
+    #[test]
+    fn handshake_uses_four_distinct_referral_keys_by_cid() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let SocketAddr::V4(addr_v4) = addr else {
+            panic!("expected IPv4");
+        };
+        let keys: [[u8; 64]; 4] = [[0x11; 64], [0x22; 64], [0x33; 64], [0x44; 64]];
+        let expected_cid: u64 = 0x0123_4567_89AB_CDEF;
+        let server_keys = keys;
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            handshake_io_with_keys(&mut stream, addr_v4, 7, &[0x55; 64], |cid| {
+                (cid == expected_cid).then_some(server_keys)
+            })
+            .unwrap()
+        });
+
+        let mut client = TcpStream::connect(addr).unwrap();
+        client.write_all(HELLO_CLIENT).unwrap();
+        let mut srv_hello = [0u8; HELLO_SERVER.len()];
+        client.read_exact(&mut srv_hello).unwrap();
+        assert_eq!(&srv_hello, HELLO_SERVER);
+
+        let cn = [0xA1u8; 32];
+        let mut msg1 = [0u8; 40];
+        msg1[..8].copy_from_slice(&expected_cid.to_le_bytes());
+        msg1[8..].copy_from_slice(&cn);
+        client.write_all(&msg1).unwrap();
+
+        let mut challenge = [0u8; 65];
+        client.read_exact(&mut challenge).unwrap();
+        let sn = &challenge[33..];
+
+        let cp: [u8; 32] = mac(&keys[0], &cn, sn).finalize().into_bytes().into();
+        let mut msg2 = [0u8; 40];
+        msg2[8..].copy_from_slice(&cp);
+        client.write_all(&msg2).unwrap();
+
+        let mut resp = [0u8; 324];
+        client.read_exact(&mut resp).unwrap();
+        let sp: [u8; 32] = mac(&keys[1], sn, &cn).finalize().into_bytes().into();
+        assert_eq!(&resp[..32], &sp);
+        let tx_key: [u8; 32] = mac(&keys[2], &cn, sn).finalize().into_bytes().into();
+        let mut client_rx = Jam::new(&tx_key);
+        client_rx.crypt_in_place(&mut resp[32..]);
+        let expected_blob = build_state_blob(
+            server.join().unwrap().seq,
+            *addr_v4.ip(),
+            addr_v4.port(),
+            &[0x55; 64],
+        );
+        assert_eq!(&resp[32..], &expected_blob);
     }
 }

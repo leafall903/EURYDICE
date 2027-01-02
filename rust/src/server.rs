@@ -331,12 +331,14 @@ impl Server {
             Arc::clone(&protocol),
             account_player(Arc::clone(&local)),
         )?;
+        let ticket_store = bnet.ticket_store();
         let second_bnet = second_account
             .map(|account| {
-                BnetService::start_rpc(
+                BnetService::start_rpc_with_store(
                     addr(config.host, config.second_rpc_port),
                     lobby_addr,
                     protocol,
+                    Arc::clone(&ticket_store),
                     account_player(account),
                 )
             })
@@ -486,6 +488,7 @@ impl Server {
         println!("router size: {}", router.len());
         let shared = Arc::new(Lobby {
             signing_key,
+            ticket_store,
             schemas,
             templates,
             collection,
@@ -733,6 +736,7 @@ inventory::collect!(RouteEntry);
 
 struct Lobby {
     signing_key: [u8; 64],
+    ticket_store: Arc<orpheus_bnet::ticket_store::TicketStore>,
     schemas: Schemas,
     templates: RetailTemplates,
     collection: Collection,
@@ -1146,12 +1150,14 @@ impl Lobby {
     }
 
     fn serve_peer(&self, stream: PeerStream, id: u32) -> io::Result<()> {
-        let Some(mut session) = LobbySession::accept_peer(
+        let store = &self.ticket_store;
+        let Some(mut session) = LobbySession::accept_peer_with_keys(
             stream,
             id,
             &self.signing_key,
             &self.accounts,
             &self.schemas,
+            |cid| store.keys(cid).ok(),
         )?
         else {
             return Ok(());
@@ -1469,26 +1475,7 @@ pub fn validate_game_host(value: &str) -> io::Result<String> {
     Ok(trimmed.to_owned())
 }
 
-fn check_server_bind_host(host: Ipv4Addr, allow_wildcard: bool) -> io::Result<()> {
-    if allow_wildcard && host.is_unspecified() {
-        return Ok(());
-    }
-    check_bind_host(host)
-}
-
-fn check_bind_host(host: Ipv4Addr) -> io::Result<()> {
-    if !host.is_private() && !host.is_loopback() {
-        return Err(invalid_bind_host(&host.to_string()));
-    }
-    Ok(())
-}
-
-fn invalid_bind_host(value: &str) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidInput,
-        format!("--host must name a concrete private or loopback IPv4 address, got {value:?}"),
-    )
-}
+use launcher::{check_bind_host, check_server_bind_host, invalid_bind_host};
 
 fn invalid(error: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, error.to_string())

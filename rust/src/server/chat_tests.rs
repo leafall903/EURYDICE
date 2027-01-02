@@ -141,6 +141,7 @@ fn lobby(state: &Path) -> Lobby {
     }
     Lobby {
         signing_key: [0; 64],
+        ticket_store: Arc::new(orpheus_bnet::ticket_store::TicketStore::new()),
         schemas: Schemas::load(data.join("schemas_174.json")).unwrap(),
         lootbox: LootBoxEngine::new(&collection),
         collection,

@@ -18,7 +18,7 @@ use crate::{
     battle_tag_query,
     collection::{Collection, HERO_CATALOG, PROGRESSION},
     jam_codec::{CodecError, DecodeBudget, Fields, Schemas, Value},
-    jam_handshake::handshake_io,
+    jam_handshake::handshake_io_with_keys,
     lobby_arcade::Arcade,
     lobby_celebrations::Celebrations,
     lobby_clock::server_time,
@@ -120,11 +120,29 @@ impl<'a> LobbySession<'a> {
     }
 
     pub fn accept_peer(
+        stream: PeerStream,
+        connection_id: u32,
+        signing_key: &[u8; 64],
+        accounts: &Accounts,
+        schemas: &'a Schemas,
+    ) -> io::Result<Option<Self>> {
+        Self::accept_peer_with_keys(
+            stream,
+            connection_id,
+            signing_key,
+            accounts,
+            schemas,
+            |_| None,
+        )
+    }
+
+    pub fn accept_peer_with_keys(
         mut stream: PeerStream,
         connection_id: u32,
         signing_key: &[u8; 64],
         accounts: &Accounts,
         schemas: &'a Schemas,
+        key_lookup: impl FnOnce(u64) -> Option<[[u8; 64]; 4]>,
     ) -> io::Result<Option<Self>> {
         let peer_addr = stream.peer_addr()?;
         let local = peer_addr.ip().is_loopback();
@@ -145,7 +163,8 @@ impl<'a> LobbySession<'a> {
         if battle_tag_query::answer_peer(&mut stream, |name| resolve_battle_tag(accounts, name))? {
             return Ok(None);
         }
-        let channel = handshake_io(&mut stream, address, connection_id, signing_key)?;
+        let channel =
+            handshake_io_with_keys(&mut stream, address, connection_id, signing_key, key_lookup)?;
         stream.set_deadline(Some(Instant::now() + HELLO_TIMEOUT));
         let transport = LobbyTransport::from_peer(stream, channel);
         Ok(Some(Self {

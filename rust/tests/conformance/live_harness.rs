@@ -585,7 +585,7 @@ impl HybridLiveRig {
         ];
         let child = launch_and_inject_client_with_extra_args(&launch_opts, &extra_args)
             .map_err(|e| format!("launch hidden Overwatch.exe: {e}"))?;
-        let client_guard = RigClientGuard(Some(child));
+        let mut client_guard = RigClientGuard(Some(child));
 
         let mod_deadline = Instant::now() + Duration::from_secs(15);
         let client_pid = loop {
@@ -599,10 +599,18 @@ impl HybridLiveRig {
             }
         };
 
-        let auto_join_deadline = Instant::now() + Duration::from_secs(45);
+        let auto_join_deadline = Instant::now() + Duration::from_secs(90);
         let mut auto_joined = false;
         while Instant::now() < auto_join_deadline {
             let _hide = hide_process_window(client_pid);
+            if let Some(child) = client_guard.0.as_mut() {
+                if let Ok(Some(status)) = child.try_wait() {
+                    let tail = server.recent_logs().join("\n");
+                    return Err(format!(
+                        "Overwatch.exe exited early with {status} before auto-joining:\n{tail}"
+                    ));
+                }
+            }
             let logs = server.recent_logs();
             let slice = logs.get(pre_launch_logs..).unwrap_or(&logs);
             if slice.iter().any(|l| {

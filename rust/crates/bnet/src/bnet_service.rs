@@ -16,6 +16,7 @@ use tungstenite::{Error, Message, WebSocket, accept_hdr_with_config};
 
 use crate::bnet_protocol::Protocol;
 use crate::bnet_rpc::{Clock, Player, RpcSession};
+use crate::ticket_store::TicketStore;
 use orpheus_core::service_tcp::{PeerStream, PeerWorkers, accept, retryable};
 
 pub const STALL_PORT: u16 = 1119;
@@ -31,6 +32,7 @@ const PING_INTERVAL: Duration = Duration::from_secs(20);
 pub struct BnetService {
     stall: Option<SocketAddr>,
     rpc: SocketAddr,
+    ticket_store: Arc<TicketStore>,
     stop: mpsc::Sender<()>,
     worker: Option<JoinHandle<io::Result<()>>>,
 }
@@ -45,9 +47,34 @@ impl BnetService {
         protocol: Arc<Protocol>,
         player: impl Fn(SocketAddr) -> Player + Send + Sync + 'static,
     ) -> io::Result<Self> {
+        Self::start_with_store(
+            stall,
+            rpc,
+            lobby,
+            protocol,
+            Arc::new(TicketStore::new()),
+            player,
+        )
+    }
+
+    pub fn start_with_store(
+        stall: SocketAddrV4,
+        rpc: SocketAddrV4,
+        lobby: SocketAddrV4,
+        protocol: Arc<Protocol>,
+        ticket_store: Arc<TicketStore>,
+        player: impl Fn(SocketAddr) -> Player + Send + Sync + 'static,
+    ) -> io::Result<Self> {
         let stall_listener = TcpListener::bind(stall)?;
         stall_listener.set_nonblocking(true)?;
-        Self::start_listeners(Some(stall_listener), rpc, lobby, protocol, player)
+        Self::start_listeners(
+            Some(stall_listener),
+            rpc,
+            lobby,
+            protocol,
+            ticket_store,
+            player,
+        )
     }
 
     pub fn start_rpc(
@@ -56,7 +83,21 @@ impl BnetService {
         protocol: Arc<Protocol>,
         player: impl Fn(SocketAddr) -> Player + Send + Sync + 'static,
     ) -> io::Result<Self> {
-        Self::start_listeners(None, rpc, lobby, protocol, player)
+        Self::start_rpc_with_store(rpc, lobby, protocol, Arc::new(TicketStore::new()), player)
+    }
+
+    pub fn start_rpc_with_store(
+        rpc: SocketAddrV4,
+        lobby: SocketAddrV4,
+        protocol: Arc<Protocol>,
+        ticket_store: Arc<TicketStore>,
+        player: impl Fn(SocketAddr) -> Player + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        Self::start_listeners(None, rpc, lobby, protocol, ticket_store, player)
+    }
+
+    pub fn ticket_store(&self) -> Arc<TicketStore> {
+        Arc::clone(&self.ticket_store)
     }
 
     fn start_listeners(
@@ -64,6 +105,7 @@ impl BnetService {
         rpc: SocketAddrV4,
         lobby: SocketAddrV4,
         protocol: Arc<Protocol>,
+        ticket_store: Arc<TicketStore>,
         player: impl Fn(SocketAddr) -> Player + Send + Sync + 'static,
     ) -> io::Result<Self> {
         let rpc_listener = TcpListener::bind(rpc)?;
@@ -76,6 +118,7 @@ impl BnetService {
         let endpoint = Arc::new(RpcEndpoint {
             protocol,
             lobby,
+            ticket_store: Arc::clone(&ticket_store),
             player: Box::new(player),
             started: Instant::now(),
             epoch: (wall_millis() / 1000) as u32,
@@ -87,6 +130,7 @@ impl BnetService {
         Ok(Self {
             stall,
             rpc,
+            ticket_store,
             stop,
             worker: Some(worker),
         })
@@ -124,6 +168,7 @@ impl Drop for BnetService {
 struct RpcEndpoint {
     protocol: Arc<Protocol>,
     lobby: SocketAddrV4,
+    ticket_store: Arc<TicketStore>,
     player: Box<dyn Fn(SocketAddr) -> Player + Send + Sync>,
     started: Instant,
     epoch: u32,
@@ -266,7 +311,7 @@ fn run_rpc(
     endpoint: &RpcEndpoint,
 ) -> Result<(), Error> {
     let lobby = resolve_lobby_for_peer(endpoint.lobby, websocket.get_ref().local_addr().ok());
-    let mut session = RpcSession::new();
+    let mut session = RpcSession::with_store(Arc::clone(&endpoint.ticket_store));
     let mut next_ping = Instant::now() + PING_INTERVAL;
     let mut ping_number = 0u32;
     let mut pending_ping = None;

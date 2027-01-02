@@ -6,6 +6,27 @@
 
 use std::{io, net::Ipv4Addr};
 
+pub(super) fn check_server_bind_host(host: Ipv4Addr, allow_wildcard: bool) -> io::Result<()> {
+    if allow_wildcard && host.is_unspecified() {
+        return Ok(());
+    }
+    check_bind_host(host)
+}
+
+pub(super) fn check_bind_host(host: Ipv4Addr) -> io::Result<()> {
+    if !host.is_private() && !host.is_loopback() {
+        return Err(invalid_bind_host(&host.to_string()));
+    }
+    Ok(())
+}
+
+pub(super) fn invalid_bind_host(value: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!("--host must name a concrete private or loopback IPv4 address, got {value:?}"),
+    )
+}
+
 use super::{Lobby, match_id};
 use crate::{
     jam_codec::Fields,
