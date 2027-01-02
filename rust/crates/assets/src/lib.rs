@@ -44,6 +44,7 @@ pub mod state;
 pub mod status_scripts;
 pub mod voice;
 pub mod workshop_canned_strings;
+pub mod workshop_extensions;
 pub mod workshop_names;
 
 use std::{
@@ -208,6 +209,11 @@ pub const DERIVATIONS: &[Derivation] = &[
         name: "workshop_canned_strings",
         deps: &[],
         derive: workshop_canned_strings::derive,
+    },
+    Derivation {
+        name: "workshop_extensions",
+        deps: &[],
+        derive: workshop_extensions::derive,
     },
     Derivation {
         name: "voice",

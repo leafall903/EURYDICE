@@ -407,3 +407,91 @@ fn nested_settings_tree_fixture_preserves_paths_empties_quotes_and_limits() {
     // Unbalanced brace rejected.
     assert!(parse_workshop("settings { main { x: 1 }").is_err());
 }
+
+#[test]
+fn top_level_extensions_block_parses_resolves_and_keeps_valid_rules() {
+    use std::collections::BTreeMap;
+
+    let source = r#"
+extensions
+{
+    Beam Effects // inline comment
+    beam effects
+    No Such Extension
+    Custom Extension Alpha
+}
+
+rule("Valid Rule")
+{
+    event
+    {
+        Ongoing - Global;
+    }
+
+    actions
+    {
+        Set Global Variable(A, 42);
+    }
+}
+"#;
+    let mut program = parse_workshop(source).expect("parse script with extensions");
+    assert_eq!(
+        program.extensions,
+        vec![
+            "Beam Effects".to_owned(),
+            "No Such Extension".to_owned(),
+            "Custom Extension Alpha".to_owned(),
+        ]
+    );
+    assert_eq!(program.rules.len(), 1);
+    assert!(!program.rules[0].disabled);
+    assert!(program.unknown_names.is_empty());
+
+    let catalog = BTreeMap::from([
+        ("Beam Effects".to_owned(), 0x8543_u32),
+        ("Custom Extension Alpha".to_owned(), 0x8510_u32),
+    ]);
+    let ids = program.resolve_extensions(&catalog);
+    assert_eq!(ids, vec![0x8543_u32, 0x8510_u32]);
+    assert_eq!(
+        program.unknown_extensions,
+        vec!["No Such Extension".to_owned()]
+    );
+    assert_eq!(
+        program.extension_diagnostics(),
+        Some("unknown workshop extension(s): No Such Extension".to_owned())
+    );
+    // Unknown extension must not disable valid rules.
+    assert!(!program.rules[0].disabled);
+    assert!(program.unknown_names.is_empty());
+}
+
+#[test]
+fn nested_extensions_inside_settings_and_over_32_entries_have_no_cap() {
+    use std::collections::BTreeMap;
+
+    let mut lines = String::new();
+    let mut catalog = BTreeMap::new();
+    for idx in 1..=40u32 {
+        let name = format!("Synthetic Ext {idx}");
+        lines.push_str(&format!("        {name}\n"));
+        catalog.insert(name, idx);
+    }
+    let source = format!("settings\n{{\n    extensions\n    {{\n{lines}    }}\n}}\n");
+    let mut program = parse_workshop(&source).expect("parse 40 extensions");
+    assert_eq!(program.extensions.len(), 40);
+    let ids = program.resolve_extensions(&catalog);
+    assert_eq!(ids, (1..=40u32).collect::<Vec<_>>());
+    assert!(program.unknown_extensions.is_empty());
+    assert_eq!(program.extension_diagnostics(), None);
+}
+
+#[test]
+fn empty_extensions_block_produces_no_diagnostics() {
+    use std::collections::BTreeMap;
+
+    let mut program = parse_workshop("extensions {}\n").expect("parse empty extensions");
+    assert!(program.extensions.is_empty());
+    assert!(program.resolve_extensions(&BTreeMap::new()).is_empty());
+    assert_eq!(program.extension_diagnostics(), None);
+}

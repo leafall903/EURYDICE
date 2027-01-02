@@ -43,6 +43,15 @@ pub struct WorkshopProgram {
     pub settings_tree: Option<WorkshopSettingsBlock>,
     #[serde(default)]
     pub duplicate_settings: Vec<(Vec<String>, String)>,
+    /// Extension names declared in `extensions { ... }` blocks, in declaration order
+    /// with case-insensitive duplicates omitted.
+    #[serde(default)]
+    pub extensions: Vec<String>,
+    /// Extension names from `extensions { ... }` that were not found in the supplied
+    /// catalogue during [`WorkshopProgram::resolve_extensions`]. Unknown extensions emit
+    /// diagnostics without disabling valid rules.
+    #[serde(default)]
+    pub unknown_extensions: Vec<String>,
     pub global_vars: Vec<(u16, String)>,
     pub player_vars: Vec<(u16, String)>,
     pub rules: Vec<WorkshopRule>,
@@ -80,6 +89,56 @@ impl WorkshopProgram {
         Some(format!(
             "disabled {disabled_rules} rule(s) with unknown workshop names: {}",
             items.join(", ")
+        ))
+    }
+
+    /// Resolve declared `extensions` names against a catalogue (`name -> wire u32 ID`)
+    /// matching case-insensitively.
+    ///
+    /// Returns deduplicated wire IDs in declaration order with no artificial cap.
+    /// Unrecognized extension names are recorded in [`Self::unknown_extensions`]
+    /// without disabling or aborting any rules.
+    pub fn resolve_extensions(&mut self, catalog: &BTreeMap<String, u32>) -> Vec<u32> {
+        let lookup: BTreeMap<String, u32> = catalog
+            .iter()
+            .map(|(name, id)| (name.trim().to_ascii_lowercase(), *id))
+            .collect();
+        self.unknown_extensions.clear();
+        let mut ids = Vec::new();
+        for name in &self.extensions {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let key = trimmed.to_ascii_lowercase();
+            match lookup.get(&key) {
+                Some(&id) => {
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                }
+                None => {
+                    if !self
+                        .unknown_extensions
+                        .iter()
+                        .any(|existing| existing.eq_ignore_ascii_case(trimmed))
+                    {
+                        self.unknown_extensions.push(trimmed.to_owned());
+                    }
+                }
+            }
+        }
+        ids
+    }
+
+    /// Format one deterministic diagnostic line listing every unknown extension name.
+    pub fn extension_diagnostics(&self) -> Option<String> {
+        if self.unknown_extensions.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "unknown workshop extension(s): {}",
+            self.unknown_extensions.join(", ")
         ))
     }
 }

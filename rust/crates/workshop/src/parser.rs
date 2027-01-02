@@ -346,6 +346,11 @@ impl<'a> Parser<'a> {
                     &mut settings_budget,
                     &mut program,
                 )?;
+                if kind == "extensions" {
+                    collect_extension_lines(&block, &mut program.extensions);
+                } else if let Some(ext_block) = block.block("extensions") {
+                    collect_extension_lines(ext_block, &mut program.extensions);
+                }
                 if kind == "settings" && program.settings_tree.is_none() {
                     program.settings_tree = Some(block);
                 } else {
@@ -1227,6 +1232,45 @@ fn parse_actions_block(
 struct SettingsBudget {
     blocks: usize,
     lines: usize,
+}
+
+fn collect_extension_lines(block: &WorkshopSettingsBlock, out: &mut Vec<String>) {
+    for raw in &block.lines {
+        let name = strip_line_comment(raw).trim();
+        if name.is_empty() {
+            continue;
+        }
+        if !out
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(name))
+        {
+            out.push(name.to_owned());
+        }
+    }
+}
+
+fn strip_line_comment(line: &str) -> &str {
+    let mut in_str = false;
+    let mut escape = false;
+    let bytes = line.as_bytes();
+    for (idx, ch) in line.char_indices() {
+        if in_str {
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        if ch == '"' {
+            in_str = true;
+        } else if ch == '/' && bytes.get(idx + 1) == Some(&b'/') {
+            return &line[..idx];
+        }
+    }
+    line
 }
 
 fn split_settings_option(line: &str) -> Option<(String, String)> {

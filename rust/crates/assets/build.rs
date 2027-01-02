@@ -50,6 +50,7 @@ const DERIVATION_SOURCES: &[(&str, &[&str])] = &[
         "workshop_canned_strings",
         &["src/workshop_canned_strings.rs"],
     ),
+    ("workshop_extensions", &["src/workshop_extensions.rs"]),
     ("voice", &["src/voice.rs"]),
     (
         "lobby_templates",
