@@ -270,6 +270,9 @@ impl WorldDelivery {
 }
 
 #[cfg(test)]
+mod viewer_alias_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

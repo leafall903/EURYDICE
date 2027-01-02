@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "case_id": "projectile-viewer-alias-v1",
+  "target_build": 104319,
+  "source": "Synthetic contract for predicted projectile per-shot tokens, viewer-local aliases, pending-vs-confirmed ownership, and simultaneous movement_parent/component-72 remapping.",
+  "provenance": {
+    "openwatch_ref": "internal/game/projectiles/projectiles.go:530-605 (ShotSeen, Release, HoldsOwnerCreate)",
+    "eurydice_impl": [
+      "rust/crates/sim/src/game_projectiles/mod.rs",
+      "rust/crates/sim/src/game_replication/scripted_projectiles.rs"
+    ]
+  },
+  "evidence": "synthetic-rust",
+  "client_acceptance": "Manual: confirm local predictor does not double-render, same-frame multi-shot volleys stay distinct, and retired actors never resurrect in build 104319.",
+  "input": {
+    "shot_frame": 1000,
+    "report_frame": 1004,
+    "terminate_tick": 1006,
+    "cancel_frame": 1020,
+    "server_actor_primary": 3222274114,
+    "server_actor_secondary": 3222274115,
+    "predicted_alias_primary": 2684355845,
+    "predicted_alias_secondary": 2684355846,
+    "component_owner_index": 72
+  },
+  "expected": {
+    "pending_confirmed": false,
+    "stale_ack_resurrects": false,
+    "retired_resolution": 0,
+    "distinct_same_frame_tokens": true,
+    "parent_and_owner_share_generation": true
+  },
+  "controls": [
+    "Same-frame volleys across distinct definitions keep isolated tokens and lease IDs",
+    "Queued-for-send Confirmation::Pending is never treated as peer-owned or scene-ready",
+    "Terminated or cancelled shots drop late create_arrived without resurrecting",
+    "movement_parent and component 72 resolve from the same ProjectileReferences snapshot generation"
+  ]
+}
