@@ -1,12 +1,12 @@
 //! Extended ORPHEUS CLI subcommands (`host`, `join`, `script-query`, `test-affected`).
 
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     env,
     ffi::OsString,
-    io,
+    fs, io,
     net::Ipv4Addr,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::Command,
 };
 
@@ -597,7 +597,7 @@ pub(crate) fn cmd_test_affected(mut args: impl Iterator<Item = OsString>) -> io:
         Some(list) => list,
         None => collect_git_changed_files(base_ref.as_deref())?,
     };
-    let affected = affected_crates_for_paths(&files);
+    let affected = affected_crates_for_paths(&files)?;
     if affected.is_empty() {
         println!(
             "No workspace Rust crates affected by {} changed file(s).",
@@ -612,14 +612,18 @@ pub(crate) fn cmd_test_affected(mut args: impl Iterator<Item = OsString>) -> io:
         "--profile".to_owned(),
         "playtest".to_owned(),
     ];
-    for &crate_name in &affected {
+    for crate_name in &affected {
         cargo_args.push("-p".to_owned());
-        cargo_args.push(crate_name.to_owned());
+        cargo_args.push(crate_name.clone());
     }
     println!(
         "Affected crates ({}): {}",
         affected.len(),
-        affected.iter().copied().collect::<Vec<_>>().join(", ")
+        affected
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ")
     );
     println!("Command: cargo {}", cargo_args.join(" "));
 
@@ -669,121 +673,422 @@ fn collect_git_changed_files(base_ref: Option<&str>) -> io::Result<Vec<String>> 
     Ok(files.into_iter().collect())
 }
 
-/// Map changed repository paths through the ORPHEUS Cargo workspace DAG to the
-/// transitive closure of affected workspace crate names.
-pub(crate) fn affected_crates_for_paths(paths: &[String]) -> BTreeSet<&'static str> {
-    const REVERSE_EDGES: &[(&str, &[&str])] = &[
-        (
-            "orpheus-casc",
-            &["orpheus-assets", "orpheus-launcher", "orpheus"],
-        ),
-        ("orpheus-stu", &["orpheus-assets"]),
-        (
-            "orpheus-core",
-            &[
-                "orpheus-bnet",
-                "orpheus-inspector",
-                "orpheus-lobby",
-                "orpheus",
-            ],
-        ),
-        (
-            "orpheus-wire",
-            &["orpheus-statescript", "orpheus-sim", "orpheus"],
-        ),
-        (
-            "orpheus-runtime",
-            &[
-                "orpheus-assets",
-                "orpheus-collision",
-                "orpheus-content",
-                "orpheus-physics",
-                "orpheus-statescript",
-                "orpheus-sim",
-                "orpheus",
-            ],
-        ),
-        ("orpheus-collision", &["orpheus-physics", "orpheus"]),
-        ("orpheus-content", &["orpheus-lobby", "orpheus"]),
-        ("orpheus-physics", &["orpheus-sim", "orpheus"]),
-        ("orpheus-statescript", &["orpheus-sim", "orpheus"]),
-        ("orpheus-sim", &["orpheus"]),
-        ("orpheus-lobby", &["orpheus"]),
-        ("orpheus-bnet", &["orpheus"]),
-        ("orpheus-workshop", &["orpheus"]),
-        ("orpheus-lua-mod", &["orpheus"]),
-        ("orpheus-assets", &["orpheus-launcher", "orpheus"]),
-        ("orpheus-inspector", &["orpheus"]),
-        ("orpheus-launcher", &["orpheus"]),
-        ("orpheus-relay", &[]),
-        ("orpheus-golden-trace", &[]),
-        ("orpheus", &[]),
-    ];
+/// Reverse dependency graph derived directly from workspace `Cargo.toml` manifests.
+#[derive(Debug, Clone)]
+pub(crate) struct WorkspaceDepGraph {
+    pub(crate) packages: BTreeSet<String>,
+    pub(crate) dir_to_pkg: BTreeMap<String, String>,
+    pub(crate) reverse_edges: BTreeMap<String, BTreeSet<String>>,
+    pub(crate) root_pkg: Option<String>,
+}
 
-    let mut seeds = BTreeSet::new();
-    for raw in paths {
-        let norm = raw.replace('\\', "/");
-        if norm == "Cargo.toml" || norm == "Cargo.lock" {
-            for &(crate_name, _) in REVERSE_EDGES {
-                seeds.insert(crate_name);
+impl WorkspaceDepGraph {
+    /// Load workspace members and local path dependencies (normal, optional, dev, and build)
+    /// directly from `<root>/Cargo.toml` and each member's `Cargo.toml`.
+    pub(crate) fn from_workspace_root(root: &Path) -> io::Result<Self> {
+        let root_manifest_path = root.join("Cargo.toml");
+        let root_text = fs::read_to_string(&root_manifest_path).map_err(|err| {
+            io::Error::new(
+                err.kind(),
+                format!("failed to read {}: {err}", root_manifest_path.display()),
+            )
+        })?;
+        let root_meta = parse_manifest_metadata(&root_text);
+
+        let mut packages = BTreeSet::new();
+        let mut dir_to_pkg = BTreeMap::new();
+        let mut local_deps: Vec<(String, String)> = Vec::new();
+        let root_pkg = root_meta.name.clone();
+
+        if let Some(name) = root_meta.name {
+            packages.insert(name.clone());
+            dir_to_pkg.insert(String::new(), name.clone());
+            for dep_rel in root_meta.local_dep_paths {
+                local_deps.push((name.clone(), normalize_joined_rel("", &dep_rel)));
+            }
+        }
+
+        for member in root_meta.members {
+            let member_norm = normalize_rel_dir(&member);
+            let manifest_path = root.join(&member_norm).join("Cargo.toml");
+            let text = fs::read_to_string(&manifest_path).map_err(|err| {
+                io::Error::new(
+                    err.kind(),
+                    format!("failed to read {}: {err}", manifest_path.display()),
+                )
+            })?;
+            let meta = parse_manifest_metadata(&text);
+            let Some(name) = meta.name else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("missing [package].name in {}", manifest_path.display()),
+                ));
+            };
+            packages.insert(name.clone());
+            dir_to_pkg.insert(member_norm.clone(), name.clone());
+            for dep_rel in meta.local_dep_paths {
+                local_deps.push((name.clone(), normalize_joined_rel(&member_norm, &dep_rel)));
+            }
+        }
+
+        let mut reverse_edges: BTreeMap<String, BTreeSet<String>> = packages
+            .iter()
+            .map(|pkg| (pkg.clone(), BTreeSet::new()))
+            .collect();
+        for (pkg, target_dir) in local_deps {
+            if let Some(dep_pkg) = dir_to_pkg.get(&target_dir) {
+                if dep_pkg != &pkg {
+                    reverse_edges
+                        .entry(dep_pkg.clone())
+                        .or_default()
+                        .insert(pkg.clone());
+                }
+            }
+        }
+
+        Ok(Self {
+            packages,
+            dir_to_pkg,
+            reverse_edges,
+            root_pkg,
+        })
+    }
+
+    pub(crate) fn reverse_closure(&self, seeds: BTreeSet<String>) -> BTreeSet<String> {
+        let mut visited = BTreeSet::new();
+        let mut queue: VecDeque<String> = seeds.into_iter().collect();
+        while let Some(current) = queue.pop_front() {
+            if !visited.insert(current.clone()) {
+                continue;
+            }
+            if let Some(dependents) = self.reverse_edges.get(&current) {
+                for dep in dependents {
+                    if !visited.contains(dep) {
+                        queue.push_back(dep.clone());
+                    }
+                }
+            }
+        }
+        visited
+    }
+
+    fn package_for_member_path(&self, norm_path: &str) -> Option<&str> {
+        self.dir_to_pkg
+            .iter()
+            .filter(|(dir, _)| !dir.is_empty())
+            .filter(|(dir, _)| {
+                norm_path == dir.as_str()
+                    || norm_path
+                        .strip_prefix(dir.as_str())
+                        .is_some_and(|rest| rest.starts_with('/'))
+            })
+            .max_by_key(|(dir, _)| dir.len())
+            .map(|(_, pkg)| pkg.as_str())
+    }
+}
+
+#[derive(Default)]
+struct ManifestMetadata {
+    name: Option<String>,
+    members: Vec<String>,
+    local_dep_paths: Vec<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TomlSection {
+    Workspace,
+    Package,
+    Deps,
+    Other,
+}
+
+fn parse_manifest_metadata(text: &str) -> ManifestMetadata {
+    let mut meta = ManifestMetadata::default();
+    let mut section = TomlSection::Other;
+    let mut in_members_array = false;
+
+    for raw_line in text.lines() {
+        let line = strip_toml_comment(raw_line).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if in_members_array {
+            collect_quoted_strings(line, &mut meta.members);
+            if line.contains(']') {
+                in_members_array = false;
             }
             continue;
         }
-        if let Some(rest) = norm.strip_prefix("rust/crates/") {
-            let dir = rest.split('/').next().unwrap_or("");
-            let mapped = match dir {
-                "assets" => Some("orpheus-assets"),
-                "bnet" => Some("orpheus-bnet"),
-                "casc" => Some("orpheus-casc"),
-                "collision" => Some("orpheus-collision"),
-                "content" => Some("orpheus-content"),
-                "core" => Some("orpheus-core"),
-                "golden-trace" => Some("orpheus-golden-trace"),
-                "inspector" => Some("orpheus-inspector"),
-                "launcher" => Some("orpheus-launcher"),
-                "lobby" => Some("orpheus-lobby"),
-                "lua-mod" => Some("orpheus-lua-mod"),
-                "physics" => Some("orpheus-physics"),
-                "relay" => Some("orpheus-relay"),
-                "runtime" => Some("orpheus-runtime"),
-                "sim" => Some("orpheus-sim"),
-                "statescript" => Some("orpheus-statescript"),
-                "stu" => Some("orpheus-stu"),
-                "wire" => Some("orpheus-wire"),
-                "workshop" => Some("orpheus-workshop"),
-                _ => None,
+        if line.starts_with('[') && line.ends_with(']') {
+            if line.starts_with("[[") {
+                section = TomlSection::Other;
+                continue;
+            }
+            let header = line[1..line.len() - 1].trim();
+            section = if header == "workspace" {
+                TomlSection::Workspace
+            } else if header == "package" {
+                TomlSection::Package
+            } else if is_dependency_section(header) {
+                TomlSection::Deps
+            } else {
+                TomlSection::Other
             };
-            if let Some(name) = mapped {
-                seeds.insert(name);
+            continue;
+        }
+
+        match section {
+            TomlSection::Package => {
+                if meta.name.is_none() {
+                    if let Some((key, val)) = line.split_once('=') {
+                        if key.trim() == "name" {
+                            meta.name = parse_quoted_string(val.trim());
+                        }
+                    }
+                }
             }
-        } else if norm.starts_with("rust/") || norm.starts_with("fixtures/behavior/gallery-preview")
-        {
-            if norm.contains("gallery-preview-policy") {
-                seeds.insert("orpheus-relay");
+            TomlSection::Workspace => {
+                if let Some((key, val)) = line.split_once('=') {
+                    if key.trim() == "members" {
+                        let rhs = val.trim();
+                        if rhs.starts_with('[') {
+                            collect_quoted_strings(rhs, &mut meta.members);
+                            if !rhs.contains(']') {
+                                in_members_array = true;
+                            }
+                        }
+                    }
+                }
             }
-            if norm.starts_with("rust/") {
-                seeds.insert("orpheus");
+            TomlSection::Deps => {
+                if let Some(dep_path) = extract_local_dep_path(line) {
+                    meta.local_dep_paths.push(dep_path);
+                }
             }
-        } else if Path::new(&norm).extension().is_some_and(|e| e == "rs") {
-            seeds.insert("orpheus");
+            TomlSection::Other => {}
         }
     }
 
-    let mut visited = BTreeSet::new();
-    let mut queue: VecDeque<&'static str> = seeds.into_iter().collect();
-    while let Some(current) = queue.pop_front() {
-        if !visited.insert(current) {
-            continue;
+    meta
+}
+
+fn is_dependency_section(header: &str) -> bool {
+    if header.starts_with("workspace.") {
+        return false;
+    }
+    matches!(
+        header,
+        "dependencies" | "dev-dependencies" | "build-dependencies"
+    ) || header.ends_with(".dependencies")
+        || header.ends_with(".dev-dependencies")
+        || header.ends_with(".build-dependencies")
+}
+
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+        } else if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+        } else if ch == '"' {
+            in_double = true;
+        } else if ch == '\'' {
+            in_single = true;
+        } else if ch == '#' {
+            return &line[..idx];
         }
-        if let Some(&(_, dependents)) = REVERSE_EDGES.iter().find(|&&(k, _)| k == current) {
-            for &dep in dependents {
-                if !visited.contains(dep) {
-                    queue.push_back(dep);
+    }
+    line
+}
+
+fn parse_quoted_string(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let quote = trimmed.chars().next()?;
+    if quote != '"' && quote != '\'' {
+        return None;
+    }
+    let rest = &trimmed[quote.len_utf8()..];
+    let mut out = String::new();
+    let mut escaped = false;
+    for ch in rest.chars() {
+        if quote == '"' && escaped {
+            out.push(ch);
+            escaped = false;
+        } else if quote == '"' && ch == '\\' {
+            escaped = true;
+        } else if ch == quote {
+            return Some(out);
+        } else {
+            out.push(ch);
+        }
+    }
+    None
+}
+
+fn collect_quoted_strings(fragment: &str, out: &mut Vec<String>) {
+    let mut chars = fragment.char_indices().peekable();
+    while let Some((idx, ch)) = chars.next() {
+        if ch == '"' || ch == '\'' {
+            if let Some(val) = parse_quoted_string(&fragment[idx..]) {
+                out.push(val);
+            }
+            let quote = ch;
+            let mut escaped = false;
+            for (_, inner) in chars.by_ref() {
+                if quote == '"' && escaped {
+                    escaped = false;
+                } else if quote == '"' && inner == '\\' {
+                    escaped = true;
+                } else if inner == quote {
+                    break;
                 }
             }
         }
     }
-    visited
+}
+
+fn extract_local_dep_path(line: &str) -> Option<String> {
+    let (key, val) = line.split_once('=')?;
+    let key = key.trim();
+    let val = val.trim();
+    if key.ends_with(".path") {
+        return parse_quoted_string(val);
+    }
+    if val.starts_with('{') && val.ends_with('}') {
+        let inner = &val[1..val.len() - 1];
+        for entry in split_inline_table(inner) {
+            if let Some((field, fval)) = entry.split_once('=') {
+                if field.trim() == "path" {
+                    return parse_quoted_string(fval.trim());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn split_inline_table(inner: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    let mut bracket_depth: usize = 0;
+    for (idx, ch) in inner.char_indices() {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+        } else if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+        } else {
+            match ch {
+                '"' => in_double = true,
+                '\'' => in_single = true,
+                '[' | '{' => bracket_depth += 1,
+                ']' | '}' => bracket_depth = bracket_depth.saturating_sub(1),
+                ',' if bracket_depth == 0 => {
+                    parts.push(&inner[start..idx]);
+                    start = idx + 1;
+                }
+                _ => {}
+            }
+        }
+    }
+    parts.push(&inner[start..]);
+    parts
+}
+
+fn normalize_rel_dir(raw: &str) -> String {
+    let norm = raw.replace('\\', "/");
+    let mut segments: Vec<&str> = Vec::new();
+    for comp in Path::new(&norm).components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                segments.pop();
+            }
+            Component::Normal(s) => {
+                if let Some(text) = s.to_str() {
+                    segments.push(text);
+                }
+            }
+            Component::Prefix(_) | Component::RootDir => {}
+        }
+    }
+    segments.join("/")
+}
+
+fn normalize_joined_rel(base_dir: &str, rel: &str) -> String {
+    if base_dir.is_empty() {
+        normalize_rel_dir(rel)
+    } else {
+        normalize_rel_dir(&format!("{base_dir}/{rel}"))
+    }
+}
+
+/// Map changed repository paths through the ORPHEUS Cargo workspace DAG to the
+/// transitive closure of affected workspace crate names.
+pub(crate) fn affected_crates_for_paths(paths: &[String]) -> io::Result<BTreeSet<String>> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    affected_crates_for_paths_in(root, paths)
+}
+
+/// Map changed repository paths through the workspace DAG rooted at `root`.
+pub(crate) fn affected_crates_for_paths_in(
+    root: &Path,
+    paths: &[String],
+) -> io::Result<BTreeSet<String>> {
+    let graph = WorkspaceDepGraph::from_workspace_root(root)?;
+    let mut seeds = BTreeSet::new();
+    for raw in paths {
+        let mut norm = raw.replace('\\', "/");
+        while let Some(stripped) = norm.strip_prefix("./") {
+            norm = stripped.to_owned();
+        }
+        if norm == "Cargo.toml" || norm == "Cargo.lock" {
+            seeds.extend(graph.packages.iter().cloned());
+            continue;
+        }
+        if let Some(pkg) = graph.package_for_member_path(&norm) {
+            seeds.insert(pkg.to_owned());
+        } else if norm.starts_with("rust/crates/") {
+            // Conservative fallback when a directory under rust/crates/ is unknown.
+            seeds.extend(graph.packages.iter().cloned());
+        } else if norm.starts_with("rust/") || norm.starts_with("fixtures/behavior/gallery-preview")
+        {
+            if norm.contains("gallery-preview-policy") {
+                seeds.insert("orpheus-relay".to_owned());
+            }
+            if norm.starts_with("rust/") {
+                if let Some(root_pkg) = &graph.root_pkg {
+                    seeds.insert(root_pkg.clone());
+                }
+            }
+        } else if Path::new(&norm).extension().is_some_and(|e| e == "rs") {
+            if let Some(root_pkg) = &graph.root_pkg {
+                seeds.insert(root_pkg.clone());
+            }
+        }
+    }
+    Ok(graph.reverse_closure(seeds))
 }
 
 pub(crate) fn cmd_dump_repro(args: impl IntoIterator<Item = std::ffi::OsString>) -> io::Result<()> {
@@ -859,4 +1164,208 @@ pub(crate) fn cmd_dump_repro(args: impl IntoIterator<Item = std::ffi::OsString>)
         println!("{json_body}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn affected_set(paths: &[&str]) -> BTreeSet<String> {
+        let owned: Vec<String> = paths.iter().map(|s| (*s).to_owned()).collect();
+        affected_crates_for_paths(&owned).unwrap()
+    }
+
+    #[test]
+    fn workshop_selects_sim_and_root() {
+        let set = affected_set(&["rust/crates/workshop/src/vm.rs"]);
+        assert!(set.contains("orpheus-workshop"), "got {set:?}");
+        assert!(set.contains("orpheus-sim"), "got {set:?}");
+        assert!(set.contains("orpheus"), "got {set:?}");
+        assert!(!set.contains("orpheus-relay"), "got {set:?}");
+        assert!(!set.contains("orpheus-golden-trace"), "got {set:?}");
+    }
+
+    #[test]
+    fn stu_propagates_to_runtime_statescript_and_consumers() {
+        let set = affected_set(&["rust/crates/stu/src/lib.rs"]);
+        for expected in [
+            "orpheus-stu",
+            "orpheus-runtime",
+            "orpheus-statescript",
+            "orpheus-assets",
+            "orpheus-core",
+            "orpheus-content",
+            "orpheus-physics",
+            "orpheus-sim",
+            "orpheus-lobby",
+            "orpheus-bnet",
+            "orpheus-inspector",
+            "orpheus-launcher",
+            "xtask",
+            "orpheus",
+        ] {
+            assert!(set.contains(expected), "missing {expected} in {set:?}");
+        }
+        for excluded in [
+            "orpheus-casc",
+            "orpheus-collision",
+            "orpheus-golden-trace",
+            "orpheus-lua-mod",
+            "orpheus-macro",
+            "orpheus-relay",
+            "orpheus-wire",
+            "orpheus-workshop",
+        ] {
+            assert!(!set.contains(excluded), "unexpected {excluded} in {set:?}");
+        }
+    }
+
+    #[test]
+    fn macro_xtask_optional_edges_fixtures_and_cargo_lock() {
+        let macro_set = affected_set(&["rust/crates/macro/src/lib.rs"]);
+        assert!(macro_set.contains("orpheus-macro"), "got {macro_set:?}");
+        assert!(macro_set.contains("orpheus-wire"), "got {macro_set:?}");
+        assert!(macro_set.contains("orpheus"), "got {macro_set:?}");
+
+        let xtask_set = affected_set(&["rust/xtask/src/main.rs"]);
+        assert_eq!(xtask_set, BTreeSet::from(["xtask".to_owned()]));
+
+        let lua_set = affected_set(&["rust/crates/lua-mod/src/lib.rs"]);
+        assert!(lua_set.contains("orpheus-lua-mod"), "got {lua_set:?}");
+        assert!(lua_set.contains("orpheus-sim"), "got {lua_set:?}");
+        assert!(lua_set.contains("orpheus"), "got {lua_set:?}");
+
+        let inspector_set = affected_set(&["rust/crates/inspector/src/lib.rs"]);
+        assert!(
+            inspector_set.contains("orpheus-inspector"),
+            "got {inspector_set:?}"
+        );
+        assert!(inspector_set.contains("orpheus"), "got {inspector_set:?}");
+
+        let fixture_set = affected_set(&["fixtures/behavior/gallery-preview-policy-v1.json"]);
+        assert_eq!(fixture_set, BTreeSet::from(["orpheus-relay".to_owned()]));
+
+        let lock_set = affected_set(&["Cargo.lock"]);
+        let graph =
+            WorkspaceDepGraph::from_workspace_root(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+        assert_eq!(lock_set, graph.packages);
+        assert!(lock_set.contains("orpheus-macro"));
+        assert!(lock_set.contains("xtask"));
+        assert!(lock_set.contains("orpheus"));
+    }
+
+    #[test]
+    fn per_package_equality_with_manifest_closure() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let graph = WorkspaceDepGraph::from_workspace_root(root).unwrap();
+        for (dir, pkg) in &graph.dir_to_pkg {
+            if dir.is_empty() {
+                continue;
+            }
+            let sample_path = format!("{dir}/src/lib.rs");
+            let actual = affected_crates_for_paths_in(root, &[sample_path]).unwrap();
+            let expected = graph.reverse_closure(BTreeSet::from([pkg.clone()]));
+            assert_eq!(
+                actual, expected,
+                "closure mismatch for package {pkg} ({dir})"
+            );
+        }
+    }
+
+    #[test]
+    fn negative_mutation_changing_temp_manifest_updates_closure() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir_all(root.join("crates/a/src")).unwrap();
+        fs::create_dir_all(root.join("crates/b/src")).unwrap();
+        fs::create_dir_all(root.join("crates/c/src")).unwrap();
+
+        fs::write(
+            root.join("Cargo.toml"),
+            r#"[workspace]
+members = ["crates/a", "crates/b", "crates/c"]
+
+[package]
+name = "root-app"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+pkg-c = { path = "crates/c", optional = true }
+"#,
+        )
+        .unwrap();
+        fs::write(
+            root.join("crates/a/Cargo.toml"),
+            r#"[package]
+name = "pkg-a"
+version = "0.1.0"
+edition = "2024"
+"#,
+        )
+        .unwrap();
+        fs::write(
+            root.join("crates/b/Cargo.toml"),
+            r#"[package]
+name = "pkg-b"
+version = "0.1.0"
+edition = "2024"
+
+[dev-dependencies]
+pkg-a = { path = "../a" }
+"#,
+        )
+        .unwrap();
+        fs::write(
+            root.join("crates/c/Cargo.toml"),
+            r#"[package]
+name = "pkg-c"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+pkg-b = { path = "../b" }
+"#,
+        )
+        .unwrap();
+
+        let before =
+            affected_crates_for_paths_in(root, &["crates/a/src/lib.rs".to_owned()]).unwrap();
+        assert_eq!(
+            before,
+            BTreeSet::from([
+                "pkg-a".to_owned(),
+                "pkg-b".to_owned(),
+                "pkg-c".to_owned(),
+                "root-app".to_owned(),
+            ])
+        );
+
+        // Mutation: remove pkg-c's dependency on pkg-b; pkg-c and root-app must drop out.
+        fs::write(
+            root.join("crates/c/Cargo.toml"),
+            r#"[package]
+name = "pkg-c"
+version = "0.1.0"
+edition = "2024"
+"#,
+        )
+        .unwrap();
+        let after =
+            affected_crates_for_paths_in(root, &["crates/a/src/lib.rs".to_owned()]).unwrap();
+        assert_eq!(
+            after,
+            BTreeSet::from(["pkg-a".to_owned(), "pkg-b".to_owned()])
+        );
+    }
+
+    #[test]
+    fn unknown_docs_returns_empty_and_unknown_crate_dir_is_conservative() {
+        assert!(affected_set(&["docs/README.md"]).is_empty());
+
+        let unknown_crate = affected_set(&["rust/crates/future-crate/src/lib.rs"]);
+        let graph =
+            WorkspaceDepGraph::from_workspace_root(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+        assert_eq!(unknown_crate, graph.packages);
+    }
 }

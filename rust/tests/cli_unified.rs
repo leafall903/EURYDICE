@@ -254,8 +254,103 @@ fn test_affected_maps_changed_paths_through_workspace_dag() {
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("orpheus-workshop"), "stdout: {stdout}");
+    assert!(stdout.contains("orpheus-sim"), "stdout: {stdout}");
     assert!(stdout.contains("orpheus-relay"), "stdout: {stdout}");
     assert!(stdout.contains("-p orpheus"), "stdout: {stdout}");
+    assert!(stdout.contains("--locked"), "stdout: {stdout}");
+}
+
+#[test]
+fn test_affected_propagates_stu_macro_xtask_optional_fixture_and_lock() {
+    let stu_out = orpheus_bin()
+        .args(["test-affected", "--files", "rust/crates/stu/src/lib.rs"])
+        .output()
+        .unwrap();
+    assert!(stu_out.status.success());
+    let stu_stdout = String::from_utf8_lossy(&stu_out.stdout);
+    for pkg in [
+        "orpheus-stu",
+        "orpheus-runtime",
+        "orpheus-statescript",
+        "orpheus-sim",
+        "orpheus",
+    ] {
+        assert!(stu_stdout.contains(pkg), "missing {pkg} in: {stu_stdout}");
+    }
+
+    let macro_out = orpheus_bin()
+        .args(["test-affected", "--files", "rust/crates/macro/src/lib.rs"])
+        .output()
+        .unwrap();
+    assert!(macro_out.status.success());
+    let macro_stdout = String::from_utf8_lossy(&macro_out.stdout);
+    assert!(
+        macro_stdout.contains("orpheus-macro"),
+        "stdout: {macro_stdout}"
+    );
+    assert!(
+        macro_stdout.contains("orpheus-wire"),
+        "stdout: {macro_stdout}"
+    );
+    assert!(
+        macro_stdout.contains("-p orpheus"),
+        "stdout: {macro_stdout}"
+    );
+
+    let xtask_out = orpheus_bin()
+        .args(["test-affected", "--files", "rust/xtask/src/main.rs"])
+        .output()
+        .unwrap();
+    assert!(xtask_out.status.success());
+    let xtask_stdout = String::from_utf8_lossy(&xtask_out.stdout);
+    assert!(
+        xtask_stdout.contains("Affected crates (1): xtask"),
+        "stdout: {xtask_stdout}"
+    );
+
+    let lua_out = orpheus_bin()
+        .args(["test-affected", "--files", "rust/crates/lua-mod/src/lib.rs"])
+        .output()
+        .unwrap();
+    assert!(lua_out.status.success());
+    let lua_stdout = String::from_utf8_lossy(&lua_out.stdout);
+    assert!(
+        lua_stdout.contains("orpheus-lua-mod"),
+        "stdout: {lua_stdout}"
+    );
+    assert!(lua_stdout.contains("orpheus-sim"), "stdout: {lua_stdout}");
+    assert!(lua_stdout.contains("-p orpheus"), "stdout: {lua_stdout}");
+
+    let fixture_out = orpheus_bin()
+        .args([
+            "test-affected",
+            "--files",
+            "fixtures/behavior/gallery-preview-policy-v1.json",
+        ])
+        .output()
+        .unwrap();
+    assert!(fixture_out.status.success());
+    let fixture_stdout = String::from_utf8_lossy(&fixture_out.stdout);
+    assert!(
+        fixture_stdout.contains("Affected crates (1): orpheus-relay"),
+        "stdout: {fixture_stdout}"
+    );
+
+    let lock_out = orpheus_bin()
+        .args(["test-affected", "--files", "Cargo.lock"])
+        .output()
+        .unwrap();
+    assert!(lock_out.status.success());
+    let lock_stdout = String::from_utf8_lossy(&lock_out.stdout);
+    assert!(
+        lock_stdout.contains("orpheus-macro"),
+        "stdout: {lock_stdout}"
+    );
+    assert!(lock_stdout.contains("xtask"), "stdout: {lock_stdout}");
+    assert!(
+        lock_stdout.contains("orpheus-workshop"),
+        "stdout: {lock_stdout}"
+    );
 }
 
 #[test]
