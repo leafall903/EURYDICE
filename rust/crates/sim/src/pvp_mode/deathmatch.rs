@@ -95,6 +95,9 @@ pub struct DeathmatchRound {
     pub player_order: Vec<u32>,
     pending: Vec<PendingDeath>,
     pub winner: Option<u8>,
+    /// Winning controller wire (or bot wire) in Free-For-All mode.
+    /// Provenance: OpenWatch `modeEnd.ffaWinner` (`internal/game/match/modeend.go`).
+    pub ffa_winner: Option<u32>,
     pub barriers: DynamicBarrierRegistry,
 }
 
@@ -113,6 +116,7 @@ impl DeathmatchRound {
             player_order: Vec::new(),
             pending: Vec::new(),
             winner: None,
+            ffa_winner: None,
             barriers,
         }
     }
@@ -131,6 +135,7 @@ impl DeathmatchRound {
             player_order: Vec::new(),
             pending: Vec::new(),
             winner: None,
+            ffa_winner: None,
             barriers,
         }
     }
@@ -190,6 +195,7 @@ impl DeathmatchRound {
                 *score += 1;
                 if *score >= self.score_to_win {
                     self.phase = MatchPhase::Complete;
+                    self.ffa_winner = Some(killer);
                     self.winner = Some(0);
                 }
             }
@@ -249,7 +255,10 @@ impl DeathmatchRound {
                             std::cmp::Ordering::Less => Some(1),
                             std::cmp::Ordering::Equal => None,
                         };
-                    } else if !self.player_scores.is_empty() {
+                    } else if let Some((winner_wire, _)) =
+                        self.ffa_top_placements(1).first().copied()
+                    {
+                        self.ffa_winner = Some(winner_wire);
                         self.winner = Some(0);
                     }
                 }

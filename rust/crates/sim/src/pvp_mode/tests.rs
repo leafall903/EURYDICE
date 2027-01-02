@@ -1418,3 +1418,178 @@ fn ctf_pickup_movement_drop_return_and_capture() {
     assert_eq!(ctf.phase, MatchPhase::Complete);
     assert_eq!(ctf.winner, Some(1));
 }
+
+#[test]
+fn ffa_winner_records_actual_winning_entity_on_score_limit_and_timeout() {
+    let mut ffa = DeathmatchRound::new_ffa(DynamicBarrierRegistry::default(), false);
+    ffa.score_to_win = 2;
+    ffa.start_active(0.0);
+    assert_eq!(ffa.ffa_winner, None);
+    ffa.record_kill(Some(42), None, 99, 4);
+    assert_eq!(ffa.ffa_winner, None);
+    ffa.record_kill(Some(42), None, 98, 4);
+    assert_eq!(ffa.phase, MatchPhase::Complete);
+    assert_eq!(ffa.ffa_winner, Some(42));
+    assert_eq!(ffa.winner, Some(0));
+    let runtime = PvpObjectiveRuntime::Deathmatch(ffa);
+    assert_eq!(runtime.ffa_winner(), Some(42));
+
+    let mut timeout_ffa = DeathmatchRound::new_ffa(DynamicBarrierRegistry::default(), false);
+    timeout_ffa.score_to_win = 10;
+    timeout_ffa.start_active(0.0);
+    timeout_ffa.record_kill(Some(3), None, 99, 4);
+    timeout_ffa.record_kill(Some(7), None, 99, 4);
+    timeout_ffa.record_kill(Some(7), None, 98, 4);
+    timeout_ffa.advance(timeout_ffa.deadline, &[]);
+    assert_eq!(timeout_ffa.phase, MatchPhase::Complete);
+    assert_eq!(timeout_ffa.ffa_winner, Some(7));
+    assert_eq!(timeout_ffa.winner, Some(0));
+
+    let mut empty_ffa = DeathmatchRound::new_ffa(DynamicBarrierRegistry::default(), false);
+    empty_ffa.start_active(0.0);
+    empty_ffa.advance(empty_ffa.deadline, &[]);
+    assert_eq!(empty_ffa.phase, MatchPhase::Complete);
+    assert_eq!(empty_ffa.ffa_winner, None);
+    assert_eq!(empty_ffa.winner, None);
+}
+
+#[test]
+fn elimination_draw_rounds_on_simultaneous_wipe_and_tiebreaker_timeout() {
+    let mut elim = EliminationRound::new(DynamicBarrierRegistry::default());
+    elim.rounds_to_win = 2;
+    elim.start_setup(0.0);
+    let hero = 0x02E0_0000_0000_0002;
+    elim.record_hero_pick(0, hero);
+    elim.record_hero_pick(1, hero);
+    elim.advance(10.0, &[]);
+    assert_eq!(elim.phase, MatchPhase::Active);
+
+    let both_dead = [
+        ActorSample {
+            entity: 1,
+            team: 0,
+            position: [0.0; 3],
+            alive: false,
+        },
+        ActorSample {
+            entity: 2,
+            team: 1,
+            position: [0.0; 3],
+            alive: false,
+        },
+    ];
+    // Simultaneous wipe during Active -> draw round, no score, no lockout.
+    elim.advance(15.0, &both_dead);
+    assert_eq!(elim.scores, [0, 0]);
+    assert_eq!(elim.draws, 1);
+    assert_eq!(elim.round_index, 1);
+    assert_eq!(elim.phase, MatchPhase::Setup);
+    assert_eq!(elim.winner, None);
+    assert!(!elim.is_hero_locked(0, hero));
+    assert!(!elim.is_hero_locked(1, hero));
+
+    // Simultaneous wipe during Unlock (tiebreaker) -> draw round.
+    elim.advance(25.0, &[]);
+    let both_alive = [
+        ActorSample {
+            entity: 1,
+            team: 0,
+            position: [0.0; 3],
+            alive: true,
+        },
+        ActorSample {
+            entity: 2,
+            team: 1,
+            position: [0.0; 3],
+            alive: true,
+        },
+    ];
+    elim.advance(elim.deadline, &both_alive);
+    assert_eq!(elim.phase, MatchPhase::Unlock);
+    elim.advance(elim.deadline - 1.0, &both_dead);
+    assert_eq!(elim.scores, [0, 0]);
+    assert_eq!(elim.draws, 2);
+    assert_eq!(elim.round_index, 2);
+    assert_eq!(elim.phase, MatchPhase::Setup);
+
+    // Tiebreaker timeout with equal living counts -> draw round.
+    elim.advance(elim.deadline, &[]);
+    elim.advance(elim.deadline, &both_alive);
+    assert_eq!(elim.phase, MatchPhase::Unlock);
+    elim.advance(elim.deadline, &both_alive);
+    assert_eq!(elim.scores, [0, 0]);
+    assert_eq!(elim.draws, 3);
+    assert_eq!(elim.round_index, 3);
+    assert_eq!(elim.phase, MatchPhase::Setup);
+    assert_eq!(elim.winner, None);
+}
+
+#[test]
+fn ctf_own_flag_at_base_gate_and_carrier_death_drop_and_disconnect() {
+    let mut ctf = CtfRound::new(
+        [[0.0, 0.0, 0.0], [20.0, 0.0, 0.0]],
+        DynamicBarrierRegistry::default(),
+    );
+    ctf.captures_to_win = 1;
+    ctf.start_active(0.0);
+
+    // Both teams pick up each other's flags.
+    let t1_carrier = ActorSample {
+        entity: 10,
+        team: 1,
+        position: [0.0, 0.0, 0.0],
+        alive: true,
+    };
+    let t0_carrier = ActorSample {
+        entity: 20,
+        team: 0,
+        position: [20.0, 0.0, 0.0],
+        alive: true,
+    };
+    ctf.advance(1.0, &[t1_carrier, t0_carrier]);
+    assert_eq!(ctf.flags[0], FlagState::Carried { carrier: 10 });
+    assert_eq!(ctf.flags[1], FlagState::Carried { carrier: 20 });
+
+    // Team 1 stands at own base while own flag is carried -> MUST NOT score.
+    let t1_at_home = ActorSample {
+        entity: 10,
+        team: 1,
+        position: [20.0, 0.0, 0.0],
+        alive: true,
+    };
+    ctf.advance(2.0, &[t1_at_home, t0_carrier]);
+    assert_eq!(ctf.scores, [0, 0]);
+    assert_eq!(ctf.phase, MatchPhase::Active);
+
+    // Team 0 carrier dies at [10, 0, 0] -> drops Team 1's flag on the spot.
+    let t0_dead = ActorSample {
+        entity: 20,
+        team: 0,
+        position: [10.0, 0.0, 0.0],
+        alive: false,
+    };
+    ctf.advance(3.0, &[t1_at_home, t0_dead]);
+    assert!(matches!(
+        ctf.flags[1],
+        FlagState::Dropped { pos, .. } if pos == [10.0, 0.0, 0.0]
+    ));
+    // Own flag still Dropped (not AtBase) -> MUST NOT score.
+    assert_eq!(ctf.scores, [0, 0]);
+
+    // After CTF_RETURN_SECONDS, Team 1's flag returns to base and Team 1 scores.
+    ctf.advance(3.0 + crate::pvp_rules::CTF_RETURN_SECONDS, &[t1_at_home]);
+    assert_eq!(ctf.scores, [0, 1]);
+    assert_eq!(ctf.phase, MatchPhase::Complete);
+    assert_eq!(ctf.winner, Some(1));
+
+    // Carrier disconnecting (absent from actor list) resets carried flag to AtBase.
+    let mut dc_ctf = CtfRound::new(
+        [[0.0, 0.0, 0.0], [20.0, 0.0, 0.0]],
+        DynamicBarrierRegistry::default(),
+    );
+    dc_ctf.start_active(0.0);
+    dc_ctf.advance(1.0, &[t1_carrier]);
+    assert_eq!(dc_ctf.flags[0], FlagState::Carried { carrier: 10 });
+    dc_ctf.advance(2.0, &[]);
+    assert_eq!(dc_ctf.flags[0], FlagState::AtBase);
+}

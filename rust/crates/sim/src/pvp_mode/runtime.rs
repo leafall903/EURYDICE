@@ -591,6 +591,13 @@ impl PvpObjectiveRuntime {
         }
     }
 
+    pub fn ffa_winner(&self) -> Option<u32> {
+        match self {
+            Self::Deathmatch(round) => round.ffa_winner,
+            _ => None,
+        }
+    }
+
     pub fn movement_scale(&self) -> f64 {
         match self {
             Self::Control(round) => round.movement_scale(),

@@ -16,6 +16,7 @@ pub struct EliminationRound {
     pub tiebreaker_seconds: f64,
     pub rounds_to_win: u8,
     pub scores: [u8; 2],
+    pub draws: u8,
     pub round_index: u8,
     pub lockout_heroes: [BTreeSet<u64>; 2],
     pub round_heroes: [BTreeSet<u64>; 2],
@@ -33,6 +34,7 @@ impl EliminationRound {
             tiebreaker_seconds: ELIMINATION_TIEBREAKER_SECONDS,
             rounds_to_win: ELIMINATION_ROUNDS_TO_WIN,
             scores: [0, 0],
+            draws: 0,
             round_index: 0,
             lockout_heroes: [BTreeSet::new(), BTreeSet::new()],
             round_heroes: [BTreeSet::new(), BTreeSet::new()],
@@ -79,6 +81,14 @@ impl EliminationRound {
         }
     }
 
+    /// Advance to the next round without awarding a point or locking out heroes
+    /// when both teams are wiped simultaneously or the tiebreaker ends tied.
+    pub fn draw_round(&mut self, now: f64) {
+        self.round_index = self.round_index.saturating_add(1);
+        self.draws = self.draws.saturating_add(1);
+        self.start_setup(now);
+    }
+
     pub fn advance(&mut self, now: f64, actors: &[ActorSample]) {
         match self.phase {
             MatchPhase::Waiting | MatchPhase::Complete | MatchPhase::RoundEnd => {}
@@ -100,6 +110,10 @@ impl EliminationRound {
                 let alive0 = actors.iter().any(|a| a.team == 0 && a.alive);
                 let alive1 = actors.iter().any(|a| a.team == 1 && a.alive);
                 if !actors.is_empty() {
+                    if !alive0 && !alive1 {
+                        self.draw_round(now);
+                        return;
+                    }
                     if !alive0 && alive1 {
                         self.award_round(1, now);
                         return;
@@ -119,6 +133,10 @@ impl EliminationRound {
                 let alive0 = actors.iter().any(|a| a.team == 0 && a.alive);
                 let alive1 = actors.iter().any(|a| a.team == 1 && a.alive);
                 if !actors.is_empty() {
+                    if !alive0 && !alive1 {
+                        self.draw_round(now);
+                        return;
+                    }
                     if !alive0 && alive1 {
                         self.award_round(1, now);
                         return;
@@ -134,7 +152,7 @@ impl EliminationRound {
                     match count0.cmp(&count1) {
                         std::cmp::Ordering::Greater => self.award_round(0, now),
                         std::cmp::Ordering::Less => self.award_round(1, now),
-                        std::cmp::Ordering::Equal => self.start_setup(now),
+                        std::cmp::Ordering::Equal => self.draw_round(now),
                     }
                 }
             }
