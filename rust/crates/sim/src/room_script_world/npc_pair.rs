@@ -801,11 +801,11 @@ impl RoomScriptWorld<'_> {
         {
             return false;
         }
-        // Mirror OpenWatch's BodyWorld.SendMessage delegation: non-partner
+        // Mirror OpenWatch's script-driver SendMessage delegation: non-partner
         // cross-actor messages route through the room's bounded message queue,
         // which rejects unknown/non-receiving targets and queue overflow.
         // Provenance: OpenWatch internal/game/script/driver/world.go:1032
-        // (BodyWorld.SendMessage) adapted to EURYDICE's bounded
+        // (SendMessage) adapted to EURYDICE's bounded
         // RoomScriptRequests queue and loud failure contract.
         self.npc_queue_room_message(
             site,

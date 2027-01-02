@@ -1099,6 +1099,7 @@ dependencies = [
 name = "orpheus-bnet"
 version = "0.2.4"
 dependencies = [
+ "getrandom 0.3.4",
  "orpheus-core",
  "prost",
  "prost-reflect",

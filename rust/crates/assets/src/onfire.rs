@@ -231,30 +231,30 @@ mod tests {
 
         let asset = Asset { instances: vec![] };
         let items = Value::Array(vec![
-            Value::Object(Box::new(make_object(
+            Value::Object(make_object(
                 0x3375_2503,
                 vec![
                     (h_event, Value::Int(1)),
                     (h_weight, Value::Float(10.0)),
                     (h_flag, Value::UInt(0)),
                 ],
-            ))),
-            Value::Object(Box::new(make_object(
+            )),
+            Value::Object(make_object(
                 0x3375_2503,
                 vec![
                     (h_event, Value::Int(17)),
                     (h_weight, Value::Float(10.0)),
                     (h_flag, Value::UInt(1)),
                 ],
-            ))),
-            Value::Object(Box::new(make_object(
+            )),
+            Value::Object(make_object(
                 0x3375_2503,
                 vec![
                     (h_event, Value::Int(7)),
                     (h_weight, Value::Float(f64::NAN)),
                     (h_flag, Value::UInt(1)),
                 ],
-            ))),
+            )),
         ]);
 
         let mut flagged = BTreeSet::new();
@@ -283,7 +283,7 @@ mod tests {
 
         let asset = Asset { instances: vec![] };
         let items = Value::Array(vec![
-            Value::Object(Box::new(make_object(
+            Value::Object(make_object(
                 0xE2C3_6BB8,
                 vec![
                     (h_text, Value::Guid(0x0DE0_0000_0000_1C5B)),
@@ -293,11 +293,8 @@ mod tests {
                     (h_seconds, Value::Float(3.5)),
                     (h_min, Value::Float(5.0)),
                 ],
-            ))),
-            Value::Object(Box::new(make_object(
-                0xE2C3_6BB8,
-                vec![(h_text, Value::Guid(0))],
-            ))),
+            )),
+            Value::Object(make_object(0xE2C3_6BB8, vec![(h_text, Value::Guid(0))])),
         ]);
 
         let toasts = extract_toasts(&asset, Some(&items));

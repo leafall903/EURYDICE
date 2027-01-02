@@ -68,7 +68,7 @@ impl RootMotionCurve {
     ///
     /// Returns `None` if the track has fewer than 2 finite samples, non-finite/negative timing,
     /// non-monotonic timestamps, or no meaningful root displacement.
-    pub fn from_animation_track(track: &AnimationPositionTrack) -> Option<Self> {
+    pub(crate) fn from_animation_track(track: &AnimationPositionTrack) -> Option<Self> {
         if !track.duration.is_finite()
             || track.duration < 0.0
             || !track.fps.is_finite()

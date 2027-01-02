@@ -567,7 +567,6 @@ fn serve_conn(mut stream: TcpStream, state: &ServerState, token: &str, stop: &At
 
 enum ParseError {
     TooLong,
-    Invalid,
     Empty,
 }
 
@@ -586,7 +585,6 @@ fn respond(
     let raw = match read_request_bounded(stream, MAX_REQUEST_BYTES) {
         Ok(bytes) => bytes,
         Err(ParseError::TooLong) => return Some(Reply::err("the request is too long")),
-        Err(ParseError::Invalid) => return Some(Reply::err("the request is not valid")),
         Err(ParseError::Empty) => return None,
     };
     let req = match parse_request(&raw) {

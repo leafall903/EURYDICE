@@ -934,7 +934,7 @@ pub fn repair_with_clock(
         .prefix(&format!("{file_name}{TEMP_MARK}"))
         .tempfile_in(dir)?;
     file.seek(SeekFrom::Start(0))?;
-    let mut prefix_reader = file.by_ref().take(st.size);
+    let mut prefix_reader = std::io::Read::by_ref(&mut file).take(st.size);
     io::copy(&mut prefix_reader, tmp.as_file_mut())?;
     let mut fields = BTreeMap::new();
     fields.insert("bytes_cut".to_owned(), st.partial.to_string());

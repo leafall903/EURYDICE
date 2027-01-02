@@ -792,7 +792,7 @@ struct ObjectiveView {
 }
 
 mod body;
-mod delivery;
+pub(crate) mod delivery;
 mod observed_projectiles;
 mod scripted_projectiles;
 

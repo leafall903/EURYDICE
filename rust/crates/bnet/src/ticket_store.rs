@@ -725,7 +725,7 @@ mod tests {
         ));
 
         // Duplicate attribute.
-        let mut dup = attrs;
+        let mut dup = attrs.clone();
         dup[6] = ("cid", ReferralAttrValue::Uint(0x1234));
         assert!(matches!(
             validate_referral_attrs(&dup),
