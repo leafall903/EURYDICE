@@ -40,6 +40,9 @@ pub(super) const MAX_RECENT_FAULTS: usize = 64;
 mod load;
 #[cfg(test)]
 mod load_tests;
+mod stage_metrics;
+#[cfg(test)]
+mod stage_metrics_tests;
 #[cfg(test)]
 mod tests;
 
@@ -281,6 +284,8 @@ struct ResidentRoom {
     next_input_peer: Option<u32>,
     alive: bool,
     timing: Option<Box<RoomTiming>>,
+    stage_metrics: Option<stage_metrics::RoomStageMetrics>,
+    stage_clock: Arc<dyn stage_metrics::StageClock>,
     last_pressure_report: Option<Duration>,
     #[cfg(test)]
     simulation_gate: Option<Box<dyn FnOnce() + Send>>,
@@ -296,6 +301,8 @@ impl ResidentRoom {
         Self {
             instance,
             timing: tables.timing.as_ref().map(|_| Box::default()),
+            stage_metrics: tables.timing.as_ref().map(|_| Default::default()),
+            stage_clock: Arc::new(stage_metrics::SystemStageClock),
             last_pressure_report: None,
             #[cfg(test)]
             simulation_gate: None,
@@ -386,7 +393,10 @@ impl ResidentRoom {
                 continue;
             }
             let wait = due.saturating_sub(self.tables.start.elapsed());
-            match rx.recv_timeout(wait) {
+            let idle_start = self.stage_metrics.as_ref().map(|_| self.stage_clock.now());
+            let msg = rx.recv_timeout(wait);
+            if let (Some(m), Some(t)) = (&mut self.stage_metrics, idle_start) { m.record_idle(self.stage_clock.now().saturating_duration_since(t)); }
+            match msg {
                 Ok(cmd) => self.handle_command(cmd),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -800,7 +810,7 @@ impl ResidentRoom {
                 }
             }
             if simulate {
-                let began = self.timing.as_ref().map(|_| Instant::now());
+                let began = self.timing.as_ref().map(|_| self.stage_clock.now());
                 #[cfg(test)]
                 if let Some(wait) = self.simulation_gate.take() {
                     wait();
@@ -895,7 +905,9 @@ impl ResidentRoom {
                     room.finish_simulation(room_tick, room_now)
                 });
                 if let (Some(timing), Some(start)) = (&mut self.timing, began) {
-                    timing.simulation_us.record(start.elapsed());
+                    let elapsed = self.stage_clock.now().saturating_duration_since(start);
+                    timing.simulation_us.record(elapsed);
+                    if let Some(m) = &mut self.stage_metrics { m.record_simulation(elapsed); }
                 }
                 if !self.alive {
                     return;
@@ -1021,7 +1033,7 @@ impl ResidentRoom {
             let links = Arc::clone(&self.tables.links);
             let tx_socket = Arc::clone(&self.tables.tx_socket);
             let schemas = Arc::clone(&self.tables.schemas);
-            let began = self.timing.as_ref().map(|_| Instant::now());
+            let began = self.timing.as_ref().map(|_| self.stage_clock.now());
             let sent = self.run_stage(RoomStage::Send, Some(connection), |room| {
                 room.with_peer(connection, |room, peer, _| {
                     if !peer.open {
@@ -1113,8 +1125,10 @@ impl ResidentRoom {
                     }
                 })
             });
-            if let (Some(timing), Some(start), Some(true)) = (&mut self.timing, began, sent) {
-                timing.peer_frame_us.record(start.elapsed());
+            if let (Some(timing), Some(start), Some(ok)) = (&mut self.timing, began, sent) {
+                let elapsed = self.stage_clock.now().saturating_duration_since(start);
+                if ok { timing.peer_frame_us.record(elapsed); }
+                if let Some(m) = &mut self.stage_metrics { m.record_delivery(ok, elapsed); }
             }
             if !self.alive {
                 return;
@@ -1126,32 +1140,21 @@ impl ResidentRoom {
 
     fn handle_command(&mut self, command: RoomCommand) {
         match command {
-            RoomCommand::Receive {
-                received,
-                now,
-                queued_at,
-            } => {
+            RoomCommand::Receive { received, now, queued_at } => {
+                if let (Some(m), Some(q)) = (&mut self.stage_metrics, queued_at) { m.record_queue_wait(self.stage_clock.now().saturating_duration_since(q)); }
                 self.dispatch_receive(received, now, queued_at);
             }
             RoomCommand::Expire { connection, reason } => {
-                orpheus_core::log_warn!(
-                    "game_service",
-                    "game peer {connection:08X} expired: {reason:?}"
-                );
+                orpheus_core::log_warn!("game_service", "game peer {connection:08X} expired: {reason:?}");
                 self.retire_member(connection);
             }
             RoomCommand::RetireMember { connection, reply } => {
                 self.retire_member(connection);
-                if reply.send(()).is_err() { /* receiver disconnected */ }
+                if reply.send(()).is_err() { /* disconnected */ }
             }
-            RoomCommand::SendHome {
-                connection,
-                now,
-                reason,
-                reply,
-            } => {
+            RoomCommand::SendHome { connection, now, reason, reply } => {
                 self.send_home(connection, now, reason);
-                if reply.send(()).is_err() { /* receiver disconnected */ }
+                if reply.send(()).is_err() { /* disconnected */ }
             }
             RoomCommand::CheckLoaded { connection, reply } => {
                 if reply.send(self.room.member_loaded(connection)).is_err() { /* receiver disconnected */
