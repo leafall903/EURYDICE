@@ -234,3 +234,230 @@ fn ordered_velocity_impulse_admits_both_operands_atomically() {
         );
     }
 }
+
+struct VelocityOpsHost {
+    accepts: bool,
+    recorded: Vec<(Site, u32, Vec<VelocityOp>)>,
+}
+
+impl World for VelocityOpsHost {
+    fn position(&mut self, _: u32) -> Option<[f64; 3]> {
+        None
+    }
+    fn entity_variable(&mut self, _: u32, _: u32) -> Option<Value> {
+        None
+    }
+    fn movement(&self) -> Option<&dyn WorldMovement> {
+        Some(self)
+    }
+    fn movement_mut(&mut self) -> Option<&mut dyn WorldMovement> {
+        Some(self)
+    }
+}
+
+impl WorldMovement for VelocityOpsHost {
+    fn apply_velocity_impulse(&mut self, _: Site, _: u32, _: f64, _: [f64; 3]) -> bool {
+        false
+    }
+    fn apply_velocity_ops(&mut self, site: Site, frame: u32, ops: &[VelocityOp]) -> bool {
+        self.recorded.push((site, frame, ops.to_vec()));
+        self.accepts
+    }
+    fn queue_blink(&mut self, _: Site, _: u32, _: f64, _: f64) -> bool {
+        false
+    }
+    fn record_recall_sample(&mut self, _: Site, _: f64) -> bool {
+        false
+    }
+    fn execute_recall(&mut self, _: Site, _: u32, _: f64, _: f64) -> Option<[f64; 3]> {
+        None
+    }
+    fn apply_rigid_teleport(&mut self, _: Site, _: Relocation) -> bool {
+        false
+    }
+    fn apply_physics_explosion(&mut self, _: Site, _: PhysicsExplosion) -> bool {
+        false
+    }
+    fn known_position(&self, _: u32) -> Option<[f64; 3]> {
+        None
+    }
+    fn queue_scripted_motion(&mut self, _: Site, _: u32, _: ScriptedMotion) -> Option<bool> {
+        None
+    }
+    fn set_surface_target_mode(&mut self, _: Site, _: Option<SurfaceTargetMode>) -> bool {
+        false
+    }
+    fn creation_position(&mut self, _: u32) -> Option<[f64; 3]> {
+        None
+    }
+    fn forward(&self, _: u32) -> Option<[f64; 3]> {
+        None
+    }
+    fn authored_position(&mut self, _: u32) -> Option<[f64; 3]> {
+        None
+    }
+    fn authored_forward(&mut self, _: u32) -> Option<[f64; 3]> {
+        None
+    }
+    fn set_wall_contact_state(&mut self, _: Site, _: bool) -> Option<WallContactState> {
+        None
+    }
+    fn reset_movement_state(&mut self, _: Site, _: u32, _: u8) -> bool {
+        false
+    }
+    fn set_rail_speed(&mut self, _: Site, _: u64, _: Option<f64>) -> bool {
+        false
+    }
+    fn edit_velocity(&mut self, _: Site, _: u32, _: Value, _: bool) -> bool {
+        false
+    }
+    fn cap_horizontal_velocity(&mut self, _: Site, _: u32, _: f64) -> bool {
+        false
+    }
+    fn set_cinematic_aim_lock(&mut self, _: Site, _: bool) -> bool {
+        false
+    }
+    fn set_captured_aim_lock(&mut self, _: Site, _: Option<[f64; 2]>) -> bool {
+        false
+    }
+    fn set_pitch_lock(&mut self, _: Site, _: Option<f64>) -> bool {
+        false
+    }
+}
+
+fn run_velocity_ops_case(rows: Json, accepts: bool) -> (Snapshot, VelocityOpsHost, Site) {
+    let index = 0x165A;
+    let pos = 4;
+    let frame = 9;
+    let nodes = vec![
+        node(
+            0,
+            "STUStatescriptEntry",
+            None,
+            json!({"m_outPlug": plug(&[(pos, "m_inPlug")], &[])}),
+        ),
+        node(
+            pos,
+            crate::schema::classes::MODIFY_VELOCITY_ACTION,
+            None,
+            json!({
+                "m_BC5E91CF": rows,
+                "m_outPlug": plug(&[(pos + 1, "m_inPlug")], &[])
+            }),
+        ),
+        node(
+            pos + 1,
+            "STUStatescriptActionSetVar",
+            None,
+            json!({"m_out_Var": var(MARKER, true), "m_value": true}),
+        ),
+    ];
+    let mut g = graph(index, nodes, json!([]), json!([0]));
+    g["nodes"][1]["fields"]["m_ADEB6E05"] = json!(true);
+    g["items"] = json!(pos + 2);
+    let mut host = VelocityOpsHost {
+        accepts,
+        recorded: Vec::new(),
+    };
+    let component = Component::start(
+        Arc::new(store(vec![g])),
+        OWNER,
+        Variables::new(),
+        vec![Root::new(1, index)],
+        frame,
+        &mut host,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    let site = Site {
+        entity: OWNER,
+        instance: 1,
+        graph: index,
+        node: Some(pos),
+    };
+    (component.snapshot().unwrap(), host, site)
+}
+
+#[test]
+fn dual_axis_set_speed_zero_applies_in_order_and_continues() {
+    let rows = json!([
+        {
+            "$": "STU_9AF0FA80",
+            "m_9B7A63EA": { "$": "STUConfigVarInt", "m_EE729DCB": 0, "m_value": 0 },
+            "m_A9561CA0": 2,
+            "m_priority": null
+        },
+        {
+            "$": "STU_9AF0FA80",
+            "m_9B7A63EA": { "$": "STUConfigVarInt", "m_EE729DCB": 0, "m_value": 0 },
+            "m_A9561CA0": 1,
+            "m_priority": null
+        }
+    ]);
+    let (snapshot, host, site) = run_velocity_ops_case(rows, true);
+    assert!(
+        snapshot.diagnostics.is_empty(),
+        "{:?}",
+        snapshot.diagnostics
+    );
+    assert_eq!(
+        host.recorded,
+        vec![(
+            site,
+            9,
+            vec![
+                VelocityOp::SetSpeed {
+                    axis: VelocityAxis::Vertical,
+                    value: 0.0,
+                },
+                VelocityOp::SetSpeed {
+                    axis: VelocityAxis::Horizontal,
+                    value: 0.0,
+                },
+            ],
+        )]
+    );
+    assert_eq!(snapshot.variables.get(&MARKER), Some(&Value::Bool(true)));
+}
+
+#[test]
+fn dual_axis_set_speed_rejects_malformed_row_without_partial_commit() {
+    let rows = json!([
+        {
+            "$": "STU_9AF0FA80",
+            "m_9B7A63EA": { "$": "STUConfigVarInt", "m_EE729DCB": 0, "m_value": 0 },
+            "m_A9561CA0": 2,
+            "m_priority": null
+        },
+        {
+            "$": "STU_9AF0FA80",
+            "m_9B7A63EA": { "$": "STUConfigVarBool", "m_value": true },
+            "m_A9561CA0": 1,
+            "m_priority": null
+        }
+    ]);
+    let (snapshot, host, site) = run_velocity_ops_case(rows, true);
+    assert!(host.recorded.is_empty());
+    assert_eq!(snapshot.variables.get(&MARKER), None);
+    assert!(snapshot.diagnostics.iter().any(|d| {
+        d.site == site && matches!(&d.issue, Issue::UnsupportedAction(c) if c == ACTION)
+    }));
+}
+
+#[test]
+fn unknown_velocity_row_class_reports_unsupported_action() {
+    let rows = json!([
+        {
+            "$": "STU_UNKNOWN_ROW",
+            "m_9B7A63EA": { "$": "STUConfigVarInt", "m_value": 0 },
+            "m_A9561CA0": 2,
+            "m_priority": null
+        }
+    ]);
+    let (snapshot, host, site) = run_velocity_ops_case(rows, true);
+    assert!(host.recorded.is_empty());
+    assert_eq!(snapshot.variables.get(&MARKER), None);
+    assert!(snapshot.diagnostics.iter().any(|d| {
+        d.site == site && matches!(&d.issue, Issue::UnsupportedAction(c) if c == ACTION)
+    }));
+}

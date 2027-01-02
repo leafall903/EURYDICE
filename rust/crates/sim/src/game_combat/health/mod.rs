@@ -1131,7 +1131,7 @@ impl RoomSimulation {
         let has_unsupported_modifier = graph
             .nodes
             .iter()
-            .any(|n| n.class == crate::schema::classes::SPECIAL_HEALTH_MODIFIER_STATE);
+            .any(|n| n.class == crate::schema::classes::MODIFY_VELOCITY_ACTION);
         if !has_unsupported_modifier {
             self.run_status_script(
                 target_wire,

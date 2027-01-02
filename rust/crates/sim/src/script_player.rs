@@ -209,7 +209,7 @@ fn authored_unpossess_messages(
 /// variants of these classes keep the owner eligible.
 fn mount_movement_blockers(graphs: &GraphStore, roots: &[Root]) -> BTreeSet<(u32, u16)> {
     const BLOCKER_CLASSES: [&str; 9] = [
-        crate::schema::classes::SPECIAL_HEALTH_MODIFIER_STATE,
+        crate::schema::classes::MODIFY_VELOCITY_ACTION,
         "STUStatescriptStateMoveTo",
         crate::schema::classes::PLAYER_MODIFIER_STATE_D,
         crate::schema::classes::PLAYER_MODIFIER_STATE_A,

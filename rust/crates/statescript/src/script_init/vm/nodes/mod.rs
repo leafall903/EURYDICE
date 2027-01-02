@@ -1044,7 +1044,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 // This class uses the base Action continuation.
                 self.follow(id, node, "m_outPlug", caller, depth)
             }
-            crate::schema::classes::SPECIAL_HEALTH_MODIFIER_STATE if registration.shape(is_horizontal_velocity_clamp(node)) => {
+            crate::schema::classes::MODIFY_VELOCITY_ACTION if registration.shape(is_horizontal_velocity_clamp(node)) => {
                 let row = &array_field(&node.fields, crate::schema::fields::DEPLOYABLE_STEP_PARAM_B)[0];
                 let Some(low) = self
                     .evaluate(id, node, field(row, crate::schema::fields::SHAPE_FIELD_8AD739CE), None)
@@ -1075,7 +1075,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 }
                 self.follow(id, node, "m_outPlug", caller, depth)
             }
-            crate::schema::classes::SPECIAL_HEALTH_MODIFIER_STATE if registration.shape(is_vertical_velocity_impulse(node)) => {
+            crate::schema::classes::MODIFY_VELOCITY_ACTION if registration.shape(is_vertical_velocity_impulse(node)) => {
                 let rows = array_field(&node.fields, crate::schema::fields::DEPLOYABLE_STEP_PARAM_B);
                 let Some(reset) = self.evaluate(id, node, field(&rows[0], crate::schema::fields::SHAPE_FIELD_9B7A63EA), caller)
                 else {
@@ -1111,7 +1111,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 }
                 self.follow(id, node, "m_outPlug", caller, depth)
             }
-            crate::schema::classes::SPECIAL_HEALTH_MODIFIER_STATE
+            crate::schema::classes::MODIFY_VELOCITY_ACTION
                 if registration.shape({
                     let rows = array_field(&node.fields, crate::schema::fields::DEPLOYABLE_STEP_PARAM_B);
                     matches!(rows, [row] if matches!(
@@ -1167,7 +1167,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 }
                 self.follow(id, node, "m_outPlug", caller, depth)
             }
-            crate::schema::classes::SPECIAL_HEALTH_MODIFIER_STATE => {
+            crate::schema::classes::MODIFY_VELOCITY_ACTION => {
                 if !self.apply_generic_velocity_ops(id, node, caller) {
                     self.report(
                         self.site(id, node),

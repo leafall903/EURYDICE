@@ -255,8 +255,8 @@ pub const PLAYER_MODIFIER_STATE_F: &str = "STU_EF4C12FB";
 pub const DEPLOYABLE_SPAWN_MARKER: &str = "STU_FBBC6291";
 /// Player ability modifier / status graph class (`STU_FBFF5DE7`).
 pub const PLAYER_MODIFIER_STATE_G: &str = "STU_FBFF5DE7";
-/// Unsupported / special health modifier marker (`STU_FF3471E9`).
-pub const SPECIAL_HEALTH_MODIFIER_STATE: &str = "STU_FF3471E9";
+/// Velocity modification action node (`STU_FF3471E9`).
+pub const MODIFY_VELOCITY_ACTION: &str = "STU_FF3471E9";
 
 // --- StateScript & runtime STU class hashes ---
 
@@ -410,6 +410,8 @@ pub const EFFECT_CLASS_43DB06B1: &str = "STU_43DB06B1";
 pub const STATE_CLASS_441B50E4: &str = "STU_441B50E4";
 /// STU class `STU_4460419A` (first used in `script_expr/evaluator/config_vars.rs`).
 pub const EXPR_CLASS_4460419A: &str = "STU_4460419A";
+/// State node `STU_44EA779A` (104319 `0x0083` n4: float `m_63FFE8DF`/`m_F5C94645`, int `m_6A79BD98`/`m_A5A9F85D`/`m_C32281A0`, no outgoing plugs).
+pub const STATE_CLASS_44EA779A: &str = "STU_44EA779A";
 /// STU class `STU_4531992F` (first used in `script_init/shapes/predicates.rs`).
 pub const SHAPE_CLASS_4531992F: &str = "STU_4531992F";
 /// STU class `STU_45B0D2B2` (first used in `script_expr/evaluator/config_vars.rs`).
@@ -636,6 +638,8 @@ pub const EXPR_CLASS_92CA44CC: &str = "STU_92CA44CC";
 pub const STATE_CLASS_92ED01D0: &str = "STU_92ED01D0";
 /// STU class `STU_93088159` (first used in `script_init/shapes/predicates.rs`).
 pub const SHAPE_CLASS_93088159: &str = "STU_93088159";
+/// ConfigVar `STU_93286795` (104319 `0x0D5D` n37 / `0x1A2A` n22,n66: `m_entity`; consumed by `Negate`/`Normalize` in `STU_EF4C12FB.m_ED973902`).
+pub const EXPR_CLASS_93286795: &str = "STU_93286795";
 /// STU class `STU_93B8758C` (first used in `script_init/shapes/mod.rs`).
 pub const SHAPE_CLASS_93B8758C: &str = "STU_93B8758C";
 /// STU class `STU_93DCDDFD` (first used in `script_expr/evaluator/config_vars.rs`).
@@ -658,6 +662,8 @@ pub const STATE_CLASS_96333BBE: &str = "STU_96333BBE";
 pub const STATE_CLASS_96F1DBCF: &str = "STU_96F1DBCF";
 /// STU class `STU_97B1B3EC` (first used in `script_init/vm/nodes/begin_state.rs`).
 pub const STATE_CLASS_97B1B3EC: &str = "STU_97B1B3EC";
+/// Server-only state node `STU_98C7D67E` (104319 `0x0BD9` n2: `m_key`, `m_26E3B366`, `m_0B1AA8CA`).
+pub const STATE_CLASS_98C7D67E: &str = "STU_98C7D67E";
 /// STU class `STU_98DD1872` (first used in `script_expr/evaluator/mod.rs`).
 pub const EXPR_CLASS_98DD1872: &str = "STU_98DD1872";
 /// STU class `STU_98E9109B` (first used in `script_expr/evaluator/config_vars.rs`).
@@ -868,6 +874,8 @@ pub const STATE_CLASS_DC80F7E6: &str = "STU_DC80F7E6";
 pub const EXPR_CLASS_DDA8672F: &str = "STU_DDA8672F";
 /// STU class `STU_DF7C7C63` (first used in `script_expr/evaluator/config_vars.rs`).
 pub const EXPR_CLASS_DF7C7C63: &str = "STU_DF7C7C63";
+/// ConfigVar `STU_DFAB9029` (104319 `0x0B95` n32 / `0x0B99` n18 / `0x0C72` n18: `STU_85124386.m_source` with `m_6B74147E`, `m_E865541B`).
+pub const EXPR_CLASS_DFAB9029: &str = "STU_DFAB9029";
 /// STU class `STU_E0687628` (first used in `script_init/vm/nodes/actions.rs`).
 pub const NODE_CLASS_E0687628: &str = "STU_E0687628";
 /// STU class `STU_E0D2F3AA` (first used in `script_init/shapes/predicates.rs`).
