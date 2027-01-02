@@ -1221,11 +1221,6 @@ fn array_insert_skips_absent_invalid_and_zero_targets_but_keeps_storage_limits_e
             "array insertion native limit diagnostic",
             Some(201),
         ),
-        (
-            json!({"m_key":{"$":"STUConfigVarIdentifier","m_identifier":"0x0D80000000000011"}}),
-            "array insertion keyed row storage",
-            None,
-        ),
     ] {
         let component = array_insert_fixture(
             Value::Integer(99),
@@ -2421,4 +2416,203 @@ fn play_script_preserves_scalar_parameter_types_and_flattens_arrays() {
     assert_eq!(variables.get(&103), Some(&Value::Entity(instigator)));
     assert_eq!(variables.get(&104), Some(&flattened));
     assert_eq!(variables.get(&28), Some(&Value::Entity(caller_entity)));
+}
+
+#[test]
+fn keyed_array_insert_overwrites_first_matching_key_and_promotes_array() {
+    let key_a = Value::Asset(0x0D80_0000_0000_0011);
+    let key_b = Value::Asset(0x0D80_0000_0000_0022);
+    let key_a_cfg =
+        json!({"m_key":{"$":"STUConfigVarIdentifier","m_identifier":"0x0D80000000000011"}});
+
+    // Insert into existing map: overwrites first matching key in place, keeping order.
+    let existing = Value::Map(vec![
+        (key_b.clone(), Value::Integer(2)),
+        (key_a.clone(), Value::Integer(1)),
+        (key_a.clone(), Value::Integer(9)),
+    ]);
+    let component = array_insert_fixture(
+        existing,
+        Value::Integer(42),
+        None,
+        false,
+        false,
+        key_a_cfg.clone(),
+    )
+    .unwrap();
+    let snapshot = component.snapshot().unwrap();
+    assert!(
+        snapshot.initialization_complete(),
+        "{:?}",
+        snapshot.diagnostics
+    );
+    assert_eq!(
+        snapshot.variables[&100],
+        Value::Map(vec![
+            (key_b.clone(), Value::Integer(2)),
+            (key_a.clone(), Value::Integer(42)),
+            (key_a.clone(), Value::Integer(9)),
+        ])
+    );
+    assert_eq!(snapshot.variables[&101], Value::Bool(true));
+
+    // Insert into existing array: promotes elements to unkeyed (Null, item) rows then appends keyed row.
+    let component = array_insert_fixture(
+        Value::Array(vec![Value::Integer(5)]),
+        Value::Integer(77),
+        None,
+        false,
+        false,
+        key_a_cfg,
+    )
+    .unwrap();
+    let snapshot = component.snapshot().unwrap();
+    assert!(
+        snapshot.initialization_complete(),
+        "{:?}",
+        snapshot.diagnostics
+    );
+    assert_eq!(
+        snapshot.variables[&100],
+        Value::Map(vec![
+            (Value::Null, Value::Integer(5)),
+            (key_a, Value::Integer(77)),
+        ])
+    );
+    assert_eq!(snapshot.variables[&101], Value::Bool(true));
+}
+
+#[test]
+fn keyed_bulk_map_merge_is_deterministic_and_respects_unique_and_index() {
+    let key_a = Value::Asset(0x0D80_0000_0000_0011);
+    let key_b = Value::Asset(0x0D80_0000_0000_0022);
+    let key_c = Value::Asset(0x0D80_0000_0000_0033);
+
+    // Bulk merge into existing map: updates key_b in place, appends key_c, deduplicates unkeyed value 5.
+    let held = Value::Map(vec![
+        (key_a.clone(), Value::Integer(1)),
+        (key_b.clone(), Value::Integer(2)),
+        (Value::Null, Value::Integer(5)),
+    ]);
+    let incoming = Value::Map(vec![
+        (key_b.clone(), Value::Integer(20)),
+        (Value::Null, Value::Integer(5)),
+        (Value::Null, Value::Integer(6)),
+        (key_c.clone(), Value::Integer(30)),
+    ]);
+    let component = array_insert_fixture(
+        held,
+        incoming,
+        Some(Value::Integer(1)),
+        true,
+        false,
+        json!({}),
+    )
+    .unwrap();
+    let snapshot = component.snapshot().unwrap();
+    assert!(
+        snapshot.initialization_complete(),
+        "{:?}",
+        snapshot.diagnostics
+    );
+    assert_eq!(
+        snapshot.variables[&100],
+        Value::Map(vec![
+            (key_a, Value::Integer(1)),
+            (Value::Null, Value::Integer(6)),
+            (key_c, Value::Integer(30)),
+            (key_b, Value::Integer(20)),
+            (Value::Null, Value::Integer(5)),
+        ])
+    );
+    assert_eq!(snapshot.variables[&101], Value::Bool(true));
+}
+
+#[test]
+fn keyed_array_insert_enforces_linked_target_and_native_limit() {
+    let key_a = Value::Asset(0x0D80_0000_0000_0011);
+    let key_a_cfg =
+        json!({"m_key":{"$":"STUConfigVarIdentifier","m_identifier":"0x0D80000000000011"}});
+
+    // Native limit (>200 rows) reports diagnostic and stops m_outPlug.
+    let full = Value::Map((0..200).map(|i| (Value::Null, Value::Integer(i))).collect());
+    let component = array_insert_fixture(
+        full,
+        Value::Integer(7),
+        None,
+        false,
+        false,
+        key_a_cfg.clone(),
+    )
+    .unwrap();
+    let snapshot = component.snapshot().unwrap();
+    assert_eq!(snapshot.diagnostics.len(), 1, "{:?}", snapshot.diagnostics);
+    assert_eq!(
+        snapshot.diagnostics[0].issue,
+        Issue::UnsupportedField("array insertion native limit diagnostic")
+    );
+    assert!(!snapshot.variables.contains_key(&101));
+
+    // Linked target refuses keyed insertion without mutating storage.
+    let mut component = array_insert_fixture(
+        Value::Map(vec![(key_a.clone(), Value::Integer(1))]),
+        Value::Integer(9),
+        None,
+        false,
+        false,
+        json!({}),
+    )
+    .unwrap();
+    let target = VarKey::Entity(100);
+    component.machine.links.insert(
+        target,
+        vec![VariableLink {
+            state: StateKey {
+                instance: 1,
+                raw: 0,
+            },
+            priority: StackPriority {
+                level: 0,
+                above_equals: true,
+            },
+            output: LinkValue::Fixed(Value::Integer(4)),
+            stack: true,
+        }],
+    );
+    component
+        .run(&mut EmptyWorld, |vm| {
+            let node = vm.graph(1).node(1).unwrap();
+            assert!(!vm.insert_array_keyed(1, node, None, target, key_a.clone(), &json!(9), 0)?);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        component
+            .snapshot()
+            .unwrap()
+            .diagnostics
+            .last()
+            .unwrap()
+            .issue,
+        Issue::UnsupportedField("array insertion linked variable checkpoint")
+    );
+    assert_eq!(
+        component.snapshot().unwrap().variables[&100],
+        Value::Map(vec![(key_a, Value::Integer(1))])
+    );
+}
+
+#[test]
+fn component_collision_anim_helpers_default_empty_and_solid() {
+    let component = array_insert_fixture(
+        Value::Array(vec![]),
+        Value::Integer(1),
+        None,
+        false,
+        false,
+        json!({}),
+    )
+    .unwrap();
+    assert!(!component.collision_switched_off());
+    assert_eq!(component.collision_clip(100), None);
 }

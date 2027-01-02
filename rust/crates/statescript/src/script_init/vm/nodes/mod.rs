@@ -59,6 +59,7 @@ impl RegistrationChecks {
 }
 
 mod actions;
+mod array_insert_keyed;
 mod arrays_entities;
 mod begin_activate;
 mod begin_state;

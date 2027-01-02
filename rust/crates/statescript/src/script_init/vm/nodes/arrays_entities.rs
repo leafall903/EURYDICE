@@ -146,26 +146,12 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             let Some(key) = self.array_scalar(id, node, key_cfg, caller, Value::Integer(0)) else {
                 return Ok(false);
             };
-            if target.id == 0
-                || matches!(
-                    key,
-                    Value::Null
-                        | Value::Bool(_)
-                        | Value::Integer(_)
-                        | Value::Float(_)
-                        | Value::Array(_)
-                        | Value::Map(_)
-                        | Value::IdentifierMap(_)
-                )
-            {
+            if target.id == 0 || !array_insert_keyed::is_set_array_key(&key) {
                 self.follow(id, node, "m_outPlug", caller, depth)?;
                 return Ok(true);
             }
-            self.report(
-                self.site(id, node),
-                Issue::UnsupportedField("array insertion keyed row storage"),
-            );
-            return Ok(false);
+            let target = source_key(id, target);
+            return self.insert_array_keyed(id, node, caller, target, key, source, depth);
         }
         if target.id == 0 {
             self.follow(id, node, "m_outPlug", caller, depth)?;
@@ -185,18 +171,42 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             return Ok(false);
         }
         let before = self.machine.value(target, None);
-        let mut items = match stored(&self.machine.snapshot, target) {
-            Value::Array(items) => items,
-            _ => vec![],
-        };
-        let original_count = items.len();
         let index = usize::try_from(index).ok();
-        if let Some(index) = index {
-            while items.len() < index {
-                self.spend("array insertion zero gap")?;
-                items.push(Value::Integer(0));
+        let (items, original_count) = match stored(&self.machine.snapshot, target) {
+            Value::Map(rows) => {
+                let count = rows.len();
+                (
+                    crate::script_init::machine::InsertionItems::Keyed(rows),
+                    count,
+                )
             }
-        }
+            Value::Array(mut items) => {
+                let count = items.len();
+                if let Some(index) = index {
+                    while items.len() < index {
+                        self.spend("array insertion zero gap")?;
+                        items.push(Value::Integer(0));
+                    }
+                }
+                (
+                    crate::script_init::machine::InsertionItems::Unkeyed(items),
+                    count,
+                )
+            }
+            _ => {
+                let mut items = Vec::new();
+                if let Some(index) = index {
+                    while items.len() < index {
+                        self.spend("array insertion zero gap")?;
+                        items.push(Value::Integer(0));
+                    }
+                }
+                (
+                    crate::script_init::machine::InsertionItems::Unkeyed(items),
+                    0,
+                )
+            }
+        };
         let mut insertion = ArrayInsertion {
             target,
             items,
@@ -204,10 +214,10 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             unique: configured(node, crate::schema::fields::NODE_FIELD_8AD67B20),
         };
         // Providers see each mutation, while watchers see one final release.
-        for _ in &insertion.items {
+        for _ in 0..insertion.items.len() {
             self.spend("array insertion publication")?;
         }
-        self.set_base(target, Value::Array(insertion.items.clone()));
+        self.set_base(target, insertion.items.to_value());
         let diagnostics = self.machine.snapshot.diagnostics.len();
         if node.class == crate::schema::classes::SNAPSHOT_PROJECTION_HELPER {
             if let Some(value) = self.evaluate_at_with_initial(
@@ -224,8 +234,17 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         if self.machine.snapshot.diagnostics.len() != diagnostics {
             return Ok(false);
         }
+        if matches!(
+            insertion.items,
+            crate::script_init::machine::InsertionItems::Keyed(_)
+        ) {
+            let final_value = insertion.items.to_value();
+            if !self.validate_keyed_storage(self.site(id, node), &final_value)? {
+                return Ok(false);
+            }
+        }
         self.notify_value(target, &before, None)?;
-        if insertion.items.len() > 200 {
+        if insertion.items.len() > array_insert_keyed::ARRAY_INSERT_NATIVE_LIMIT {
             self.report(
                 self.site(id, node),
                 Issue::UnsupportedField("array insertion native limit diagnostic"),
@@ -286,34 +305,74 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             return Err(InitFault::PlugDepth);
         }
         if flatten {
-            if let Value::Array(items) = value {
-                for value in items {
-                    self.insert_array_value(insertion, value, true, depth + 1)?;
-                }
-                return Ok(());
-            }
-        }
-        if insertion.unique {
-            for item in &insertion.items {
-                self.spend("array insertion equality")?;
-                if equal(item, &value) {
+            match value {
+                Value::Array(items) => {
+                    for value in items {
+                        self.insert_array_value(insertion, value, true, depth + 1)?;
+                    }
                     return Ok(());
                 }
+                Value::Map(entries) => {
+                    let unique = insertion.unique;
+                    let mut rows = std::mem::take(insertion.items.as_keyed_mut());
+                    for (key, value) in entries {
+                        self.spend("array insertion source row")?;
+                        self.merge_keyed_row(
+                            &mut rows,
+                            key,
+                            value,
+                            unique,
+                            insertion.index.as_mut(),
+                        )?;
+                    }
+                    let len = rows.len();
+                    insertion.items = crate::script_init::machine::InsertionItems::Keyed(rows);
+                    for _ in 0..len {
+                        self.spend("array insertion publication")?;
+                    }
+                    self.set_base(insertion.target, insertion.items.to_value());
+                    return Ok(());
+                }
+                _ => {}
             }
         }
-        if let Some(index) = &mut insertion.index {
-            for _ in *index..insertion.items.len() {
-                self.spend("array insertion ordered shift")?;
+        match &mut insertion.items {
+            crate::script_init::machine::InsertionItems::Unkeyed(items) => {
+                if insertion.unique {
+                    for item in items.iter() {
+                        self.spend("array insertion equality")?;
+                        if equal(item, &value) {
+                            return Ok(());
+                        }
+                    }
+                }
+                if let Some(index) = &mut insertion.index {
+                    for _ in *index..items.len() {
+                        self.spend("array insertion ordered shift")?;
+                    }
+                    items.insert(*index, value);
+                    *index += 1;
+                } else {
+                    items.push(value);
+                }
             }
-            insertion.items.insert(*index, value);
-            *index += 1;
-        } else {
-            insertion.items.push(value);
+            crate::script_init::machine::InsertionItems::Keyed(_) => {
+                let unique = insertion.unique;
+                let mut rows = std::mem::take(insertion.items.as_keyed_mut());
+                self.merge_keyed_row(
+                    &mut rows,
+                    Value::Null,
+                    value,
+                    unique,
+                    insertion.index.as_mut(),
+                )?;
+                insertion.items = crate::script_init::machine::InsertionItems::Keyed(rows);
+            }
         }
-        for _ in &insertion.items {
+        for _ in 0..insertion.items.len() {
             self.spend("array insertion publication")?;
         }
-        self.set_base(insertion.target, Value::Array(insertion.items.clone()));
+        self.set_base(insertion.target, insertion.items.to_value());
         Ok(())
     }
 

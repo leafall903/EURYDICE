@@ -1435,4 +1435,14 @@ impl Component {
     ) -> Result<(), InitFault> {
         self.run(world, |vm| vm.end(StateKey { instance, raw }, false, 0))
     }
+
+    /// Whether `Hidden` or an active server `Invisible` state switches off collision solidity.
+    pub fn collision_switched_off(&self) -> bool {
+        self.machine.collision_anim.is_switched_off()
+    }
+
+    /// Active collision-animation clip gated by `Hidden` and `Invisible` states.
+    pub fn collision_clip(&self, now_ms: u64) -> Option<CollisionClip> {
+        self.machine.collision_anim.active_clip(now_ms)
+    }
 }

@@ -322,9 +322,12 @@ pub fn player_entity_variables_with_overrides(
     (vars, diagnostics)
 }
 
+mod collision_anim;
 mod component_events;
 mod component_host;
 mod component_ops;
+
+pub use collision_anim::{CollisionAnimationState, CollisionClip, CollisionPush};
 #[cfg(feature = "node-observations")]
 mod execution_window;
 #[cfg(feature = "node-observations")]

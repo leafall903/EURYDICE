@@ -622,6 +622,9 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         self.machine
             .voice_poll
             .retain(|registered| *registered != key);
+        self.machine
+            .collision_anim
+            .pop_state(key.instance, key.raw, self.machine.now_ms);
         // A final shot can be due in the same tick that its authored
         // subgraph (including the client presentation inputs) is torn down.
         if matches!(kind, StateKind::WeaponVolley { .. }) {
@@ -1064,6 +1067,9 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
 
     pub(in crate::script_init) fn exit_instance(&mut self, id: u16) -> Result<(), InitFault> {
         let parent = self.machine.snapshot.instances[&id].parent;
+        self.machine
+            .collision_anim
+            .clear_instance(id, self.machine.now_ms);
         self.destroy(id)?;
         let Some((instance, raw)) = parent else {
             return Ok(());

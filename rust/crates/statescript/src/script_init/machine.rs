@@ -133,9 +133,48 @@ pub(super) struct VariableLink {
     pub(super) stack: bool,
 }
 
+pub(super) enum InsertionItems {
+    Unkeyed(Vec<Value>),
+    Keyed(Vec<(Value, Value)>),
+}
+
+impl InsertionItems {
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Unkeyed(items) => items.len(),
+            Self::Keyed(rows) => rows.len(),
+        }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub(super) fn to_value(&self) -> Value {
+        match self {
+            Self::Unkeyed(items) => Value::Array(items.clone()),
+            Self::Keyed(rows) => Value::Map(rows.clone()),
+        }
+    }
+
+    pub(super) fn as_keyed_mut(&mut self) -> &mut Vec<(Value, Value)> {
+        if let Self::Unkeyed(items) = self {
+            let promoted = std::mem::take(items)
+                .into_iter()
+                .map(|item| (Value::Null, item))
+                .collect();
+            *self = Self::Keyed(promoted);
+        }
+        match self {
+            Self::Keyed(rows) => rows,
+            Self::Unkeyed(_) => unreachable!("promoted to keyed"),
+        }
+    }
+}
+
 pub(super) struct ArrayInsertion {
     pub(super) target: VarKey,
-    pub(super) items: Vec<Value>,
+    pub(super) items: InsertionItems,
     pub(super) index: Option<usize>,
     pub(super) unique: bool,
 }
@@ -419,6 +458,7 @@ pub(super) struct Machine {
     pub(super) disabled_start_entries: HashSet<(u16, u16)>,
     pub(super) cooldown_scale: f64,
     pub(super) wall_climb: WallClimbBudget,
+    pub(super) collision_anim: super::collision_anim::CollisionAnimationState,
 }
 
 impl Clone for Machine {
@@ -475,6 +515,7 @@ impl Clone for Machine {
             disabled_start_entries: self.disabled_start_entries.clone(),
             cooldown_scale: self.cooldown_scale,
             wall_climb: self.wall_climb,
+            collision_anim: self.collision_anim.clone(),
         }
     }
 }
@@ -578,6 +619,7 @@ impl Machine {
             disabled_start_entries: HashSet::new(),
             cooldown_scale: 1.0,
             wall_climb: WallClimbBudget::default(),
+            collision_anim: super::collision_anim::CollisionAnimationState::default(),
             public_schemas: false,
             strict: true,
         })
