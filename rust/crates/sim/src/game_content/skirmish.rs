@@ -166,6 +166,16 @@ impl MapCatalog {
                 .filter_map(RawBarrier::entry)
                 .collect();
         }
+        for barrier in &map.practice_barriers {
+            if matches!(
+                barrier.kind,
+                BarrierKind::Door | BarrierKind::CheckpointGate | BarrierKind::GateDebris
+            ) && entry.mirrored.contains(&barrier.placeable)
+                && !map.placeables.contains(&barrier.placeable)
+            {
+                map.placeables.push(barrier.placeable);
+            }
+        }
         if map.hero_target_console.is_none() {
             map.hero_target_console = entry.hero_target_console;
         }
