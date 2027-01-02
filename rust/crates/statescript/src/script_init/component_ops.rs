@@ -1258,6 +1258,28 @@ impl Component {
         self.machine.command_buttons
     }
 
+    pub fn held_buttons(&self) -> &[u8] {
+        &self.machine.held_buttons
+    }
+
+    /// Clear held button/direction latches, buffered presses, and queued shots
+    /// so a body entering play via swap, respawn, or rejoin starts unlatched.
+    pub fn reset_input_latches(&mut self) {
+        self.machine.command_buttons = 0;
+        self.machine.command_directions = 0;
+        self.machine.held_buttons.clear();
+        self.machine.button_press_ms.clear();
+        self.machine.consumed_button_press.clear();
+        self.machine.ability_presses.clear();
+        self.machine.shots.clear();
+        self.machine.logical_buttons_need_resync = false;
+        for data in self.machine.snapshot.instances.values_mut() {
+            for state in data.states.values_mut() {
+                state.buffered_press = None;
+            }
+        }
+    }
+
     pub fn set_cooldown_scale(&mut self, scale: f64) {
         if scale.is_finite() && scale > 0.0 {
             self.machine.cooldown_scale = scale;

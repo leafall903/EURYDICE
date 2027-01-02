@@ -835,4 +835,5 @@ mod projectile_combat;
 mod repro_and_environment;
 mod status_and_cc;
 
+mod hero_actor_lifecycle;
 mod hero_rooms;

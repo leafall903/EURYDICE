@@ -716,6 +716,7 @@ impl RoomSimulation {
             .insert(id.entity, id.generation);
         state.mover.set_authored_facing(None);
         if let Some(runtime) = state.runtime.as_mut() {
+            runtime.reset_input_latches();
             if let Some(frame) = self.owner_startup_spatial_frame(owner) {
                 runtime.set_spatial_frame(frame);
             }

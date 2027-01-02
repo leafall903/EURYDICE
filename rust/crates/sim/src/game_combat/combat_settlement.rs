@@ -1337,13 +1337,13 @@ impl RoomSimulation {
                     tick,
                     stock_bot::BodyEntry::Respawn,
                 );
-                if let (Some(healer), Some(script)) =
-                    (resurrected_by, next_state.stock_script.as_mut())
-                {
+                if let Some(script) = next_state.stock_script.as_mut() {
                     if let Some((_, frame)) = &self.spatial().spatial_frame {
                         script.set_spatial_frame(Arc::clone(frame));
                     }
-                    script.on_resurrected(healer);
+                    if let Some(healer) = resurrected_by {
+                        script.on_resurrected(healer);
+                    }
                 }
             }
             let waits_for_presentation = next_state

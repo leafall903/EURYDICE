@@ -299,7 +299,7 @@ impl StockBotScript {
         catalog: &StockBotCatalog,
         bot: &Bot,
         tick: u32,
-        _entry: BodyEntry,
+        entry: BodyEntry,
     ) -> Option<Self> {
         let entity_body = if bot.spawn.hero_body {
             catalog.graphs.bodies().get(&bot.spawn.body)
@@ -496,6 +496,9 @@ impl StockBotScript {
             }
         });
         script.check_projection(result);
+        if bot.spawn.hero_body && matches!(entry, BodyEntry::Respawn) {
+            script.component.reset_input_latches();
+        }
         Some(script)
     }
 
@@ -633,7 +636,8 @@ impl StockBotScript {
         }
         self.subject_comp_mut().dead = true;
         self.component.set_owner_dead(true);
-        let next_frame = source.frame.max(self.frame + 1);
+        self.component.reset_input_latches();
+        let next_frame = source.frame.max(self.frame.saturating_add(1));
         {
             let mut host = RoomScriptWorld::new(&mut self.ecs, self.subject);
             if let Err(error) = self.component.advance_frame(next_frame, &mut host) {

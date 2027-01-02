@@ -151,6 +151,13 @@ impl PlayerBodyRuntime {
         pose.blink_sweep = None;
     }
 
+    /// Reset held button/input latches and queued weapon shots on body entry
+    /// (swap, respawn, or rejoin) so prior-body inputs cannot carry over.
+    pub fn reset_input_latches(&mut self) {
+        self.component.reset_input_latches();
+        self.pose_mut().throttles = [0; 2];
+    }
+
     pub(super) fn vitals_comp(
         &self,
     ) -> &crate::room_script_world::components::ScriptVitalsComponent {

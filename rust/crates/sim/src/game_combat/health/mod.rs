@@ -550,8 +550,13 @@ impl RoomSimulation {
                     }
                     let reverted = if outcome.killed {
                         if boundary {
-                            self.remove_active_duplicate(owner);
-                            self.remove_pending_duplicate_revert(owner);
+                            self.clear_owner_duplicate_reverts(owner);
+                            if let Some(runtime) = self
+                                .player_body_mut(id)
+                                .and_then(|state| state.runtime.as_mut())
+                            {
+                                runtime.reset_input_latches();
+                            }
                             false
                         } else {
                             self.try_revert_dying_player_body(owner, id, source.frame)

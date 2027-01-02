@@ -161,3 +161,32 @@ fn body_phase_sampling_and_withdrawal_preserve_unrelated_subscriptions() {
         }
     }
 }
+
+#[test]
+fn reset_input_latches_clears_held_fire_and_throttles() {
+    let (factory, spawn) = fixture_body_factory();
+    let mut body = factory.start(spawn).unwrap();
+    let cmd = crate::commands::Command {
+        frame: spawn.frame.saturating_add(1),
+        buttons: crate::commands::FIRE,
+        forward: 127,
+        right: -64,
+        ..Default::default()
+    };
+    body.pose_mut().throttles = [cmd.right, cmd.forward];
+    {
+        let mut host = RoomScriptWorld::new(&mut body.ecs, body.subject);
+        body.component.advance_command(cmd, &mut host).unwrap();
+    }
+    assert_eq!(
+        body.component.command_buttons() & crate::commands::FIRE,
+        crate::commands::FIRE
+    );
+    assert!(!body.component.held_buttons().is_empty());
+
+    body.reset_input_latches();
+
+    assert_eq!(body.component.command_buttons(), 0);
+    assert!(body.component.held_buttons().is_empty());
+    assert_eq!(body.pose().throttles, [0, 0]);
+}
