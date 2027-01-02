@@ -13,8 +13,12 @@
 //! - `cargo xtask gen-v2-catalog`
 //! - `cargo xtask gen-o5-table`
 //! - `cargo xtask fuzz-spatial [--maps ...] [--heroes ...] [--out DIR]`
+//! - `cargo xtask gap-census [--out DIR] [--hooks hooks.csv] [LOG|DIR ...]`
+//! - `cargo xtask gap-census --floors PINNED.json [--actual ACTUAL.json] [--check-ratchet CANDIDATE.json]`
 
 #![forbid(unsafe_code)]
+
+mod gap_census;
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -58,6 +62,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "gen-o5-table" => run_generator("o5-table"),
         "fuzz-spatial" => run_fuzz_spatial(&args[1..]),
         "cov" => cov::run(&args[1..]),
+        "gap-census" => gap_census::run(&args[1..]),
         other => Err(format!("unknown xtask command '{other}'; run with --help")),
     }
 }
@@ -79,7 +84,9 @@ fn print_help() {
          \tcargo xtask gen-v2-catalog\n\
          \tcargo xtask gen-o5-table\n\
          \tcargo xtask fuzz-spatial [--maps ...] [--heroes ...] [--out DIR] [--max-per-cat N] [--full]\n\
-         \tcargo xtask cov <covdump|fieldcov|statecov|wscov> [args...]"
+         \tcargo xtask cov <covdump|fieldcov|statecov|wscov> [args...]\n\
+         \tcargo xtask gap-census [--out DIR] [--hooks hooks.csv] [LOG|DIR ...]\n\
+         \tcargo xtask gap-census --floors PINNED.json [--actual ACTUAL.json] [--check-ratchet CANDIDATE.json]"
     );
 }
 
