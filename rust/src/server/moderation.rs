@@ -99,10 +99,7 @@ pub(super) fn send_silence_notice(
 /// Cancel any active non-range match the offender is participating in and notify the
 /// other participants with Ranked `36313` (carrying only the offender's account ID).
 /// Never sends admin ban reasons to any client.
-pub fn cancel_active_match_for_sanction(
-    lobby: &Lobby,
-    offender_lo: u32,
-) -> (bool, Vec<u32>) {
+pub fn cancel_active_match_for_sanction(lobby: &Lobby, offender_lo: u32) -> (bool, Vec<u32>) {
     let (match_info, other_participants) = {
         let mut hub = lobby.social.lock().unwrap_or_else(|e| e.into_inner());
         let Some((&conn, info)) = hub

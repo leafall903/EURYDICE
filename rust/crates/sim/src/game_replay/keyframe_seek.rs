@@ -1295,7 +1295,7 @@ mod tests {
                     entity: 1,
                     team: 0,
                     hero: 0x29,
-                    position: [i as f32, 0.0, 0.0],
+                    position: [i as f64, 0.0, 0.0],
                     yaw: 0,
                     pitch: 0,
                     health: 200.0,

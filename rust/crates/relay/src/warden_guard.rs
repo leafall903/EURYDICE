@@ -652,7 +652,7 @@ mod tests {
         }
     }
 
-    fn valid_descriptor(code_checks: &[CodeCheck<'_>]) -> WardenDescriptor<'_> {
+    fn valid_descriptor<'a>(code_checks: &'a [CodeCheck<'a>]) -> WardenDescriptor<'a> {
         WardenDescriptor {
             image_size: TEST_IMAGE_SIZE,
             register_slot: DEFAULT_REGISTER_SLOT,

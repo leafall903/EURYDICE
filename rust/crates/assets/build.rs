@@ -28,6 +28,7 @@ const SHARED_ASSETS_FILES: &[&str] = &[
 
 const EXCLUDED_ASSETS_FILES: &[&str] = &[
     "src/cache.rs",
+    "src/clean_policy.rs",
     "src/progress.rs",
     "src/parallel.rs",
     "src/pipeline.rs",
