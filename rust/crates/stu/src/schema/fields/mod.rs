@@ -77,6 +77,10 @@ pub const KNOCKBACK_RING_HORIZONTAL: &str = "m_579D7CFF";
 pub const KNOCKBACK_UPWARD_FLOOR: &str = "m_583C208B";
 /// Knockback ring secondary scaling factor.
 pub const KNOCKBACK_RING_SCALE: &str = "m_9102DA3F";
+/// Knockback flag: rotate override vector yaw onto deflector aim and re-center source on deflect.
+pub const KNOCKBACK_ADJUST_OVERRIDE_ON_DEFLECT: &str = "m_adjustOverrideVecYawAndSourceOnDeflect";
+/// Volley node output projectile entity variable.
+pub const VOLLEY_OUT_PROJECTILE_ID: &str = "m_out_ProjectileID";
 /// Terrain rebound wall flag.
 pub const REBOUND_WALL: &str = "m_D9EFD182";
 /// Terrain rebound floor flag.

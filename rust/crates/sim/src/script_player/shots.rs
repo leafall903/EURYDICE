@@ -298,7 +298,9 @@ impl PlayerBodyRuntime {
                     node,
                     &[crate::schema::fields::VOLLEY_DIRECT_HIT, "m_modifyHealth"],
                 )
-                .and_then(|mh| crate::script_init::Knockback::from_authored(mh, &mut evaluate));
+                .and_then(|mh| {
+                    crate::script_init::Knockback::from_authored_for_shot(node, mh, &mut evaluate)
+                });
                 // If the volley specifies a persistent projectile entity (`m_147777B3 = true`)
                 // without an explicit `m_49CBA3BC` impact spawn (e.g. Concussion Mine,
                 // Dynamite, Translocator, Sentry Turret, Pulse Bomb), promote its authored

@@ -404,6 +404,7 @@ pub struct ProjectileFlight {
     direct_effect: Option<u64>,
     blast_effect: Option<u64>,
     direct_knockback: Option<Knockback>,
+    deflected_knockback_origin: Option<Vec3>,
     piercing: bool,
     hit_actors: Vec<u32>,
     piercing_impacts: Vec<Impact>,
@@ -694,6 +695,7 @@ impl ProjectileFlight {
             direct_effect: None,
             blast_effect: None,
             direct_knockback: None,
+            deflected_knockback_origin: None,
             piercing: false,
             hit_actors: Vec::new(),
             piercing_impacts: Vec::new(),
@@ -974,7 +976,11 @@ impl ProjectileFlight {
                             damage: direct.damage_at(self.distance_travelled + distance, critical),
                             critical,
                             loadout: direct.loadout,
-                            impulse: self.direct_impulse(point, self.distance_travelled + distance),
+                            impulse: self.direct_impulse(
+                                point,
+                                point,
+                                self.distance_travelled + distance,
+                            ),
                             geometry: Some(ImpactGeometry::Direct {
                                 origin: self.position,
                                 point: contact.point_on_body(point),
@@ -1141,7 +1147,7 @@ impl ProjectileFlight {
                 damage: direct.damage_at(self.distance_travelled + distance, critical),
                 critical,
                 loadout: direct.loadout,
-                impulse: self.direct_impulse(point, self.distance_travelled + distance),
+                impulse: self.direct_impulse(point, point, self.distance_travelled + distance),
                 geometry: Some(ImpactGeometry::Direct {
                     origin: self.position,
                     point: contact.point_on_body(point),
