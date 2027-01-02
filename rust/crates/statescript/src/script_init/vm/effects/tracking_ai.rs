@@ -25,8 +25,27 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             offset_field,
             Value::Vector([0.0; 3]),
         )? {
-            Some(Value::Vector(value)) => Some(value),
-            Some(Value::Entity(entity)) if origin == 0 => self.world.position(entity),
+            Some(Value::Vector(value)) if value.iter().all(|axis| axis.is_finite()) => Some(value),
+            // With an explicit origin entity, an absent/null offset is a zero displacement
+            // relative to that origin (matching the spatial query's `base + offset` model).
+            Some(Value::Null) if origin != 0 => Some([0.0; 3]),
+            Some(Value::Entity(entity)) if origin == 0 => self
+                .world
+                .position(entity)
+                .filter(|pos| pos.iter().all(|axis| axis.is_finite())),
+            Some(Value::Entity(entity)) if entity == origin => Some([0.0; 3]),
+            Some(Value::Entity(entity)) => self
+                .world
+                .position(entity)
+                .zip(self.world.position(origin))
+                .map(|(target, base)| {
+                    [
+                        target[0] - base[0],
+                        target[1] - base[1],
+                        target[2] - base[2],
+                    ]
+                })
+                .filter(|delta| delta.iter().all(|axis| axis.is_finite())),
             _ => None,
         };
         let Some(offset) = offset else {

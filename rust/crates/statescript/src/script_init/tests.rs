@@ -76,6 +76,7 @@ mod target_status;
 mod target_subscript;
 mod target_tag_action;
 mod timed_health;
+mod tracked_target_offset;
 mod vertical_velocity_impulse;
 mod view_targets;
 mod wall_climb_budget;
