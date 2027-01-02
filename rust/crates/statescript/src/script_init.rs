@@ -370,6 +370,7 @@ pub use world::{
     WorldSpatial, WorldSpawnsAi, named_pool_records,
 };
 pub use world_types::RailArrival;
+pub use world_types::{DeflectBox, DeflectFilter};
 
 use machine::{Event, Machine, Startup, VarKey};
 use shapes::source_key;

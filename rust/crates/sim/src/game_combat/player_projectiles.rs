@@ -207,7 +207,7 @@ impl RoomSimulation {
             };
             let (proj_from, incoming, proj_step_def, proj_hit_tags) =
                 self.world.get::<AdmittedFlight>(entity).map_or(
-                    ([0.0; 3], [0.0; 3], 0, crate::script_init::HitTags::EMPTY),
+                    ([0.0; 3], [0.0; 3], None, crate::script_init::HitTags::EMPTY),
                     |active| {
                         (
                             active.flight.position(),

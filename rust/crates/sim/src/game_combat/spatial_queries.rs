@@ -347,9 +347,13 @@ impl RoomSimulation {
     /// Collect projectile tags for deflect filter evaluation from both the
     /// settled hit tags and the projectile entity definition's authored
     /// `target_tags`.
-    pub(super) fn projectile_deflect_tags(&self, definition: u64, hit_tags: &[u64]) -> Vec<u64> {
+    pub(super) fn projectile_deflect_tags(
+        &self,
+        definition: Option<u64>,
+        hit_tags: &[u64],
+    ) -> Vec<u64> {
         let mut tags = hit_tags.to_vec();
-        if definition != 0 {
+        if let Some(definition) = definition.filter(|&d| d != 0) {
             if let Some(def_tags) = self
                 .script_graphs()
                 .and_then(|graphs| {
@@ -357,7 +361,7 @@ impl RoomSimulation {
                         .entity_body(definition)
                         .or_else(|| graphs.bodies().get(&definition))
                 })
-                .and_then(|body| body.target_tags.as_deref())
+                .and_then(|body| body.target_tags.as_ref())
             {
                 for &tag in def_tags {
                     if !tags.contains(&tag) {
@@ -1066,9 +1070,18 @@ impl RoomSimulation {
                 && !ffa
                 && self.actor_team(impact.entity) == Some(context.team));
         if !is_ally_heal && impact.entity != shot.source {
-            if let Some((reflect, _eye, aim)) =
-                self.check_player_deflect(impact.entity, shot.direction)
-            {
+            let hit_point = [
+                shot.origin[0] + shot.direction[0] * impact.distance,
+                shot.origin[1] + shot.direction[1] * impact.distance,
+                shot.origin[2] + shot.direction[2] * impact.distance,
+            ];
+            if let Some((reflect, _eye, aim)) = self.check_player_deflect(
+                impact.entity,
+                shot.direction,
+                Some((shot.origin, hit_point)),
+                &[],
+                Some(queries),
+            ) {
                 if !reflect || reflections_left == 0 {
                     if !reflect {
                         self.record_absorption(

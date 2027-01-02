@@ -47,6 +47,7 @@ mod tests {
     use crate::{
         game_clock::FIRST_TICK,
         game_combat::{PlacedReceiverRetirement, PlacedReceiverRetirementReason},
+        game_egress::PacketDelivery,
         room_primitives::MAP_ENTITY_BIT,
     };
 

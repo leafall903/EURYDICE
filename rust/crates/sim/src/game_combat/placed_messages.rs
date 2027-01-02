@@ -241,13 +241,19 @@ impl RoomSimulation {
             });
         }
         self.world.init_resource::<Receivers>();
+        let remounted_wires: Vec<u32> = listeners
+            .iter()
+            .filter_map(|listener| {
+                self.world
+                    .get::<RoomPublicationSubject>(listener.subject)
+                    .map(|subject| subject.wire)
+            })
+            .collect();
         let old_subjects: Vec<Entity> = {
             let mut receivers = self.world.resource_mut::<Receivers>();
             receivers.pending.clear();
-            for listener in &listeners {
-                if let Some(subject) = self.world.get::<RoomPublicationSubject>(listener.subject) {
-                    receivers.retired_wires.remove(&subject.wire);
-                }
+            for wire in remounted_wires {
+                receivers.retired_wires.remove(&wire);
             }
             std::mem::replace(&mut receivers.listeners, listeners)
                 .into_iter()

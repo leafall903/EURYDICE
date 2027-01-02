@@ -449,9 +449,13 @@ impl RoomSimulation {
                         let len = to_def[0].hypot(to_def[2]);
                         if len > 1e-4 {
                             let in_dir = [to_def[0] / len, 0.0, to_def[2] / len];
-                            if let Some((true, _, _)) =
-                                self.check_player_deflect(request.wire, in_dir)
-                            {
+                            if let Some((true, _, _)) = self.check_player_deflect(
+                                request.wire,
+                                in_dir,
+                                Some((att_pos, def_pos)),
+                                &[],
+                                None,
+                            ) {
                                 #[cfg(any(test, feature = "inspector", feature = "test-support"))]
                                 let defender_owner = self
                                     .resolve_player_owner(request.wire)

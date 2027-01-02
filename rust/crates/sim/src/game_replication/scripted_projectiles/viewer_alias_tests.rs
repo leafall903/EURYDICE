@@ -19,7 +19,7 @@ fn create_with_parent_and_owner(parent: u32, owner: u32, component_index: u32) -
     let mut create = crate::world::Create::new(
         0x0400_0000_0000_0100,
         vec![crate::world::Component {
-            index: component_index,
+            index: component_index as u8,
             fields: vec![Some(crate::world::ComponentValue::Entity(owner))],
         }],
     );
