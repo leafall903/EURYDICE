@@ -303,10 +303,24 @@ pub fn launch_and_inject_client_with_extra_args(
         orpheus_core::log_warn!("launcher", "failed to save game path: {err}");
     }
     win_inject::close_stale_same_install(&exe, std::time::Duration::from_secs(4));
+    let redirect_requested = settings_ini::settings_redirect_requested();
     if let Some(ini_path) = settings_ini::default_settings_ini_path() {
-        if let Err(err) = settings_ini::prepare_client_settings_ini(&ini_path, options.max_fps) {
+        if redirect_requested {
+            let _isolated = settings_ini::prepare_isolated_settings_ini_fail_closed(
+                &ini_path,
+                options.max_fps,
+                true,
+            )?;
+        } else if let Err(err) =
+            settings_ini::prepare_client_settings_ini(&ini_path, options.max_fps)
+        {
             orpheus_core::log_warn!("launcher", "failed to prepare Settings_v0.ini: {err}");
         }
+    } else if redirect_requested {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "settings redirection requested but USERPROFILE Settings_v0.ini path could not be resolved",
+        ));
     }
     let relay =
         resolve_or_build_relay_dll(options.relay_dll.as_deref(), options.repo_root.as_deref())?;

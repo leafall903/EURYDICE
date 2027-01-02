@@ -9,6 +9,7 @@ pub mod client_guard;
 pub mod gallery_patch;
 pub mod gallery_policy;
 pub mod net_policy;
+pub mod settings_redirect;
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
