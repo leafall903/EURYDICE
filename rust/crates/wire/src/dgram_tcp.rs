@@ -591,6 +591,12 @@ fn relay_single_stream(
     held_voice: &AtomicUsize,
     dropped_oversized: &std::sync::atomic::AtomicU64,
 ) {
+    // On Windows, `TcpListener::accept()` inherits non-blocking mode from the
+    // listener. Reset to blocking so `initial_read_timeout` governs the first
+    // read instead of returning `WouldBlock` and dropping the stream.
+    if stream.set_nonblocking(false).is_err() {
+        return;
+    }
     if stream.set_nodelay(true).is_err() {
         return;
     }
