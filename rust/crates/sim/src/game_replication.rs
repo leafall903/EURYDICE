@@ -161,6 +161,24 @@ pub trait OwnerBodyRuntime: Send + Sync {
     fn receive_applied_heal(&mut self, _source: u32, _target: u32, _amount: f64) -> io::Result<()> {
         Ok(())
     }
+    fn receive_applied_heal_with_tags(
+        &mut self,
+        source: u32,
+        target: u32,
+        amount: f64,
+        _tags: &[u64],
+    ) -> io::Result<()> {
+        self.receive_applied_heal(source, target, amount)
+    }
+    fn receive_healed(
+        &mut self,
+        _healer: u32,
+        _target: u32,
+        _amount: f64,
+        _tags: &[u64],
+    ) -> io::Result<()> {
+        Ok(())
+    }
     fn take_velocity_changes(&mut self) -> Vec<(u32, crate::mover::VelocityChange, bool)> {
         Vec::new()
     }

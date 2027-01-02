@@ -11,6 +11,60 @@ use crate::{
 
 pub(crate) const DAMAGE_TAKEN_MESSAGE: u64 = 0x0240_0000_0000_0011;
 
+/// StateScript `healed` event (`0043.025`), posted to the healed body.
+///
+/// Provenance: parameter IDs follow OpenWatch `internal/game/combat/heal.go`
+/// (`tellTargetHealed`) and `combat.go`: `0x003E` healer, `0x003F` healed,
+/// `0x0040` amount, `0x0041` tags, and `0x032C` (`healedAmount`).
+pub const HEALED_MESSAGE: u64 = 0x0240_0000_0000_0043;
+
+/// StateScript `healing_given` event (`0044.025`), posted to the healer body.
+///
+/// Provenance: parameter IDs follow OpenWatch `internal/game/combat/heal.go`
+/// (`tellHealed`) and `combat.go`: `0x003F` healed, `0x0040` amount, and
+/// `0x0041` tags.
+pub const HEALING_GIVEN_MESSAGE: u64 = 0x0240_0000_0000_0044;
+
+pub const HEAL_PARAM_HEALER: u32 = 0x003e;
+pub const HEAL_PARAM_TARGET: u32 = 0x003f;
+pub const HEAL_PARAM_AMOUNT: u32 = 0x0040;
+pub const HEAL_PARAM_TAGS: u32 = 0x0041;
+pub const HEAL_PARAM_HEALED_AMOUNT: u32 = 0x032c;
+
+/// Build StateScript parameters for `healing_given` (`0x0240_0000_0000_0044`).
+pub fn healing_given_parameters(
+    target: u32,
+    amount: f64,
+    tags: &[u64],
+) -> crate::script_wire::Variables {
+    use crate::script_wire::{Value, Variables};
+    Variables::from([
+        (HEAL_PARAM_TARGET, Value::Entity(target)),
+        (HEAL_PARAM_AMOUNT, Value::Float(f64::from(amount as f32))),
+        (
+            HEAL_PARAM_TAGS,
+            Value::Array(tags.iter().copied().map(Value::Asset).collect()),
+        ),
+    ])
+}
+
+/// Build StateScript parameters for `healed` (`0x0240_0000_0000_0043`).
+pub fn healed_parameters(
+    healer: u32,
+    target: u32,
+    amount: f64,
+    tags: &[u64],
+) -> crate::script_wire::Variables {
+    use crate::script_wire::Value;
+    let mut parameters = healing_given_parameters(target, amount, tags);
+    parameters.insert(HEAL_PARAM_HEALER, Value::Entity(healer));
+    parameters.insert(
+        HEAL_PARAM_HEALED_AMOUNT,
+        Value::Float(f64::from(amount as f32)),
+    );
+    parameters
+}
+
 pub fn damage_taken_parameters(
     dealt: f64,
     direction: Vec3,
@@ -463,6 +517,56 @@ mod tests {
         );
         assert_eq!(next[&0x3d], Value::Array(vec![]));
         assert_eq!(next[&0x12], Value::Entity(81));
+    }
+
+    #[test]
+    fn healed_and_healing_given_parameters_match_openwatch_contract() {
+        use crate::script_wire::Value;
+
+        assert_eq!(HEALED_MESSAGE, 0x0240_0000_0000_0043);
+        assert_eq!(HEALING_GIVEN_MESSAGE, 0x0240_0000_0000_0044);
+
+        const HEALER: u32 = 0xa000_0010;
+        const TARGET: u32 = 0xa000_0020;
+        const TAG_A: u64 = 0x0d80_0000_0000_4921;
+        const TAG_B: u64 = 0x0d80_0000_0000_04ab;
+
+        let given = healing_given_parameters(TARGET, 37.25, &[TAG_A, TAG_B]);
+        assert_eq!(given.len(), 3);
+        assert_eq!(given.get(&HEAL_PARAM_TARGET), Some(&Value::Entity(TARGET)));
+        assert_eq!(
+            given.get(&HEAL_PARAM_AMOUNT),
+            Some(&Value::Float(f64::from(37.25_f32)))
+        );
+        assert_eq!(
+            given.get(&HEAL_PARAM_TAGS),
+            Some(&Value::Array(vec![
+                Value::Asset(TAG_A),
+                Value::Asset(TAG_B)
+            ]))
+        );
+        assert!(!given.contains_key(&HEAL_PARAM_HEALER));
+        assert!(!given.contains_key(&HEAL_PARAM_HEALED_AMOUNT));
+
+        let healed = healed_parameters(HEALER, TARGET, 37.25, &[TAG_A]);
+        assert_eq!(healed.len(), 5);
+        assert_eq!(healed.get(&HEAL_PARAM_HEALER), Some(&Value::Entity(HEALER)));
+        assert_eq!(healed.get(&HEAL_PARAM_TARGET), Some(&Value::Entity(TARGET)));
+        assert_eq!(
+            healed.get(&HEAL_PARAM_AMOUNT),
+            Some(&Value::Float(f64::from(37.25_f32)))
+        );
+        assert_eq!(
+            healed.get(&HEAL_PARAM_HEALED_AMOUNT),
+            Some(&Value::Float(f64::from(37.25_f32)))
+        );
+        assert_eq!(
+            healed.get(&HEAL_PARAM_TAGS),
+            Some(&Value::Array(vec![Value::Asset(TAG_A)]))
+        );
+
+        let untagged = healed_parameters(HEALER, TARGET, 10.0, &[]);
+        assert_eq!(untagged.get(&HEAL_PARAM_TAGS), Some(&Value::Array(vec![])));
     }
 
     #[test]

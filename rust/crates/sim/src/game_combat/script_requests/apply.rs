@@ -388,7 +388,15 @@ impl RoomSimulation {
                     self.apply_health(request.wire, effect, death, now, impact.as_ref())?
                 {
                     if is_heal && outcome.delta > 0.0 {
-                        self.deliver_applied_heal(death.killer, request.wire, outcome.delta);
+                        let heal_tags = impact
+                            .as_ref()
+                            .map_or(&[][..], |impact| impact.tags.as_slice());
+                        self.deliver_applied_heal_with_tags(
+                            death.killer,
+                            request.wire,
+                            outcome.delta,
+                            heal_tags,
+                        );
                     }
                 }
             }

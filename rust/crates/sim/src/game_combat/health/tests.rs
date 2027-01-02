@@ -878,3 +878,65 @@ fn crit_immune_target_suppresses_critical_damage_and_critical_notice_flag() {
         })
     );
 }
+
+#[test]
+fn heal_settlement_emits_confirm_and_event_only_when_effective_heal_positive() {
+    let bots = fixture_bots();
+    let healer = bots[0].entity;
+    let target = bots[1].entity;
+    let mut room = RoomSimulation::new(bots).unwrap();
+    let now = Duration::from_millis(160);
+    let source = Death {
+        time: now.as_secs_f64(),
+        frame: 10,
+        killer: healer,
+    };
+
+    // Damage the target first so healing can take effect.
+    let dmg = room
+        .apply_health(target, HealthEffect::Damage(40.0), source, now, None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(dmg.delta, -40.0);
+
+    // Zero heal produces delta 0 and emits no notices.
+    let zero = room
+        .apply_health(target, HealthEffect::Heal(0.0), source, now, None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(zero.delta, 0.0);
+    room.deliver_applied_heal_with_tags(healer, target, zero.delta, &[0x4921]);
+    assert!(room.take_player_cues().is_empty());
+
+    // Anti-healed target settles to delta 0 and emits no notices.
+    assert!(room.set_actor_anti_heal_until(target, Some(20)));
+    let anti = room
+        .apply_health(target, HealthEffect::Heal(25.0), source, now, None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(anti.delta, 0.0);
+    room.deliver_applied_heal_with_tags(healer, target, anti.delta, &[0x4921]);
+    assert!(room.take_player_cues().is_empty());
+
+    // Clear anti-heal; positive heal restores remaining HP.
+    assert!(room.set_actor_anti_heal_until(target, None));
+    let healed = room
+        .apply_health(target, HealthEffect::Heal(50.0), source, now, None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(healed.delta, 40.0);
+
+    // Full HP heal settles to delta 0 and emits no notices.
+    let full = room
+        .apply_health(target, HealthEffect::Heal(25.0), source, now, None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(full.delta, 0.0);
+    room.deliver_applied_heal_with_tags(healer, target, full.delta, &[0x4921]);
+    assert!(room.take_player_cues().is_empty());
+
+    // Non-finite heal values are ignored cleanly.
+    room.deliver_applied_heal_with_tags(healer, target, f64::NAN, &[]);
+    room.deliver_applied_heal_with_tags(healer, target, -5.0, &[]);
+    assert!(room.take_player_cues().is_empty());
+}

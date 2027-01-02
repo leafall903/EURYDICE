@@ -478,7 +478,27 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
     }
 
     fn receive_applied_heal(&mut self, source: u32, target: u32, amount: f64) -> io::Result<()> {
-        self.credit_applied_heal(source, target, amount)
+        self.credit_applied_heal(source, target, amount, &[])
+    }
+
+    fn receive_applied_heal_with_tags(
+        &mut self,
+        source: u32,
+        target: u32,
+        amount: f64,
+        tags: &[u64],
+    ) -> io::Result<()> {
+        self.credit_applied_heal(source, target, amount, tags)
+    }
+
+    fn receive_healed(
+        &mut self,
+        healer: u32,
+        target: u32,
+        amount: f64,
+        tags: &[u64],
+    ) -> io::Result<()> {
+        self.credit_healed(healer, target, amount, tags)
     }
 
     fn target_tags(&self) -> crate::script_init::TargetTagSnapshot {
@@ -1097,44 +1117,8 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                 self.diagnostics
                     .push(format!("Owner death charge cleanup failed: {error}"));
             }
-        } else if result.dealt > 0.0
-            && self.env().spatial_frame.is_some()
-            && crate::script_expr::valid_entity(source.killer)
-        {
-            use crate::game_combat_messages::{DAMAGE_TAKEN_MESSAGE, damage_taken_parameters};
-            let hit_dir = self
-                .env()
-                .spatial_frame
-                .as_deref()
-                .and_then(|frame| frame.actor_eye_position(source.killer))
-                .map(|origin| {
-                    let dx = self.pose().position[0] - origin[0];
-                    let dz = self.pose().position[2] - origin[2];
-                    let len = (dx * dx + dz * dz).sqrt();
-                    if len > 1e-4 {
-                        [dx / len, 0.0, dz / len]
-                    } else {
-                        [0.0, 0.0, -1.0]
-                    }
-                })
-                .unwrap_or([0.0, 0.0, -1.0]);
-            let params = damage_taken_parameters(result.dealt, hit_dir, source.killer, tags);
-            if self
-                .component
-                .queue_entity_message_from(source.killer, DAMAGE_TAKEN_MESSAGE, params)
-                .is_ok_and(|queued| queued > 0)
-            {
-                if let Err(err) =
-                    self.component
-                        .run_now(&mut crate::room_script_world::RoomScriptWorld::new(
-                            &mut self.ecs,
-                            self.subject,
-                        ))
-                {
-                    self.diagnostics
-                        .push(format!("damage taken run_now failed: {err}"));
-                }
-            }
+        } else {
+            self.credit_damage_taken(result.dealt, source.killer, tags);
         }
         Self::sync_body_health_logged(self);
         result

@@ -17,7 +17,7 @@ const COMMON_CHARGE_ADMISSION_VAR: u32 = 2426;
 const COMMON_ULT_CHARGE_VAR: u32 = 342;
 const COMMON_ULT_CAP_VAR: u32 = 338;
 const COMMON_DAMAGE_CHARGE_MESSAGE: u64 = 0x0240_0000_0000_0012;
-const COMMON_HEAL_CHARGE_MESSAGE: u64 = 0x0240_0000_0000_0044;
+const COMMON_HEAL_CHARGE_MESSAGE: u64 = crate::game_combat_messages::HEALING_GIVEN_MESSAGE;
 
 #[derive(Clone, Copy)]
 pub(super) struct ChargeBinding {
@@ -338,39 +338,130 @@ impl PlayerBodyRuntime {
         source: u32,
         target: u32,
         amount: f64,
+        tags: &[u64],
     ) -> io::Result<()> {
-        let Some(binding) = self.charge_binding else {
-            return Ok(());
-        };
-        let Some(heal_message) = binding.heal_message else {
-            return Ok(());
-        };
-        if self.ult_charge_inhibited
-            || !binding.activity_allows(self.env().room_activity)
-            || source != self.subject_comp().entity
+        if source != self.subject_comp().entity
             || self.vitals_comp().vitals.death().is_some()
             || !amount.is_finite()
             || amount <= 0.0
         {
             return Ok(());
         }
+        let (heal_message, scaled_amount) = match self.charge_binding {
+            Some(binding)
+                if !self.ult_charge_inhibited
+                    && binding.activity_allows(self.env().room_activity) =>
+            {
+                let Some(msg) = binding.heal_message else {
+                    return Ok(());
+                };
+                let scaled = amount * self.ult_charge_scale;
+                if !scaled.is_finite() || scaled <= 0.0 {
+                    return Ok(());
+                }
+                (msg, scaled)
+            }
+            Some(_) => return Ok(()),
+            None => (crate::game_combat_messages::HEALING_GIVEN_MESSAGE, amount),
+        };
         // Retail heal event (`GameMessage 0x0240000000000044`):
         //   param 0x3F = target entity, 0x40 = heal amount, 0x41 = tags
         // Deliver to ALL matching instances on the healer so `0x0B8B` (ult charge),
         // `0x01D8` (on-fire), and hero-specific healing graphs (`0x0B94`, `0x1932`,
         // `0x0F76`, `0x006B`, `0x0263`, `0x02F3`, etc.) all receive the heal event.
-        let scaled_amount = amount * self.ult_charge_scale;
-        if !scaled_amount.is_finite() || scaled_amount <= 0.0 {
-            return Ok(());
-        }
-        let parameters = Variables::from([
-            (0x3f, Value::Entity(target)),
-            (0x40, Value::Float(f64::from(scaled_amount as f32))),
-            (0x41, Value::Array(Vec::new())),
-        ]);
+        // Provenance: OpenWatch `internal/game/combat/heal.go` (`tellHealed`).
+        let parameters =
+            crate::game_combat_messages::healing_given_parameters(target, scaled_amount, tags);
         let queued = self
             .component
             .queue_entity_message(heal_message, parameters)
+            .map_err(unsupported)?;
+        if queued > 0 {
+            self.component
+                .run_now(&mut crate::room_script_world::RoomScriptWorld::new(
+                    &mut self.ecs,
+                    self.subject,
+                ))
+                .map_err(unsupported)?;
+        }
+        Ok(())
+    }
+
+    /// Queue StateScript `damage_taken` (`0x0240_0000_0000_0011`) on the damaged body.
+    pub(super) fn credit_damage_taken(
+        &mut self,
+        dealt: f64,
+        killer: u32,
+        tags: &crate::script_init::HitTags,
+    ) {
+        if dealt <= 0.0
+            || self.env().spatial_frame.is_none()
+            || !crate::script_expr::valid_entity(killer)
+        {
+            return;
+        }
+        use crate::game_combat_messages::{DAMAGE_TAKEN_MESSAGE, damage_taken_parameters};
+        let hit_dir = self
+            .env()
+            .spatial_frame
+            .as_deref()
+            .and_then(|frame| frame.actor_eye_position(killer))
+            .map(|origin| {
+                let dx = self.pose().position[0] - origin[0];
+                let dz = self.pose().position[2] - origin[2];
+                let len = (dx * dx + dz * dz).sqrt();
+                if len > 1e-4 {
+                    [dx / len, 0.0, dz / len]
+                } else {
+                    [0.0, 0.0, -1.0]
+                }
+            })
+            .unwrap_or([0.0, 0.0, -1.0]);
+        let params = damage_taken_parameters(dealt, hit_dir, killer, tags);
+        if self
+            .component
+            .queue_entity_message_from(killer, DAMAGE_TAKEN_MESSAGE, params)
+            .is_ok_and(|queued| queued > 0)
+        {
+            if let Err(err) =
+                self.component
+                    .run_now(&mut crate::room_script_world::RoomScriptWorld::new(
+                        &mut self.ecs,
+                        self.subject,
+                    ))
+            {
+                self.diagnostics
+                    .push(format!("damage taken run_now failed: {err}"));
+            }
+        }
+    }
+
+    /// Queue StateScript `healed` (`0x0240_0000_0000_0043`) on the healed body's runtime.
+    ///
+    /// Provenance: OpenWatch `internal/game/combat/heal.go` (`tellTargetHealed`).
+    pub(super) fn credit_healed(
+        &mut self,
+        healer: u32,
+        target: u32,
+        amount: f64,
+        tags: &[u64],
+    ) -> io::Result<()> {
+        if target != self.subject_comp().entity
+            || self.vitals_comp().vitals.death().is_some()
+            || !amount.is_finite()
+            || amount <= 0.0
+        {
+            return Ok(());
+        }
+        let parameters =
+            crate::game_combat_messages::healed_parameters(healer, target, amount, tags);
+        let queued = self
+            .component
+            .queue_entity_message_from(
+                healer,
+                crate::game_combat_messages::HEALED_MESSAGE,
+                parameters,
+            )
             .map_err(unsupported)?;
         if queued > 0 {
             self.component
@@ -692,5 +783,62 @@ mod tests {
             named_pool_records(&damage.named_pool_losses),
             Value::Array(vec![record(FIRST, 3.25), record(SECOND, 1.75)])
         );
+    }
+
+    #[test]
+    fn credit_healed_and_healing_given_guard_non_positive_wrong_entity_and_dead_bodies() {
+        use crate::script_player::fixture_body_factory;
+
+        let (factory, spawn) = fixture_body_factory();
+        let mut runtime = factory.start(spawn).unwrap();
+        let self_id = spawn.entity;
+        let other_id = spawn.entity + 1;
+
+        // Positive heal passes cleanly with and without tags.
+        assert!(
+            runtime
+                .credit_applied_heal(self_id, other_id, 25.0, &[0x4921])
+                .is_ok()
+        );
+        assert!(
+            runtime
+                .credit_healed(other_id, self_id, 25.0, &[0x4921])
+                .is_ok()
+        );
+
+        // Zero, negative, NaN, infinite, and mismatched-entity heals are no-ops.
+        for bad in [0.0, -5.0, f64::NAN, f64::INFINITY] {
+            assert!(
+                runtime
+                    .credit_applied_heal(self_id, other_id, bad, &[])
+                    .is_ok()
+            );
+            assert!(runtime.credit_healed(other_id, self_id, bad, &[]).is_ok());
+        }
+        assert!(
+            runtime
+                .credit_applied_heal(other_id, self_id, 25.0, &[])
+                .is_ok()
+        );
+        assert!(runtime.credit_healed(self_id, other_id, 25.0, &[]).is_ok());
+
+        // Dead bodies receive neither healing_given nor healed.
+        let lethal = Death {
+            time: 1.0,
+            frame: 10,
+            killer: other_id,
+        };
+        let max_hp = runtime.vitals_comp().vitals.maximum();
+        runtime
+            .vitals_comp_mut()
+            .vitals
+            .damage(max_hp + 50.0, lethal);
+        assert!(runtime.vitals_comp().vitals.death().is_some());
+        assert!(
+            runtime
+                .credit_applied_heal(self_id, other_id, 25.0, &[])
+                .is_ok()
+        );
+        assert!(runtime.credit_healed(other_id, self_id, 25.0, &[]).is_ok());
     }
 }

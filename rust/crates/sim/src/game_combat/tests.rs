@@ -438,6 +438,25 @@ impl crate::game_replication::OwnerBodyRuntime for ControlLeaseOwner {
     ) -> std::io::Result<()> {
         self.inner.receive_applied_heal(source, target, amount)
     }
+    fn receive_applied_heal_with_tags(
+        &mut self,
+        source: u32,
+        target: u32,
+        amount: f64,
+        tags: &[u64],
+    ) -> std::io::Result<()> {
+        self.inner
+            .receive_applied_heal_with_tags(source, target, amount, tags)
+    }
+    fn receive_healed(
+        &mut self,
+        healer: u32,
+        target: u32,
+        amount: f64,
+        tags: &[u64],
+    ) -> std::io::Result<()> {
+        self.inner.receive_healed(healer, target, amount, tags)
+    }
     fn begin_state(
         &mut self,
         instance: u16,

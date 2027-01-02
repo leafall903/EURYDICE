@@ -2,6 +2,16 @@ use super::*;
 
 impl RoomSimulation {
     pub fn deliver_applied_heal(&mut self, source: u32, target: u32, amount: f64) {
+        self.deliver_applied_heal_with_tags(source, target, amount, &[]);
+    }
+
+    pub fn deliver_applied_heal_with_tags(
+        &mut self,
+        source: u32,
+        target: u32,
+        amount: f64,
+        tags: &[u64],
+    ) {
         if !amount.is_finite() || amount <= 0.0 {
             return;
         }
@@ -11,7 +21,9 @@ impl RoomSimulation {
         if let Some(id) = self.player_handle_for_wire(source) {
             if let Some(state) = self.player_body_mut(id) {
                 if let Some(runtime) = &mut state.runtime {
-                    if let Err(error) = runtime.receive_applied_heal(source, target, amount) {
+                    if let Err(error) =
+                        runtime.receive_applied_heal_with_tags(source, target, amount, tags)
+                    {
                         heal_diag = Some(format!(
                             "Owner heal event failed for {:08x}: {error}",
                             state.id.entity
@@ -22,6 +34,19 @@ impl RoomSimulation {
                     heal_cue = Some((state.owner, state.id, state.frame));
                 } else {
                     self_heal_owner = Some((state.owner, state.frame));
+                }
+            }
+        }
+        if let Some(id) = self.player_handle_for_wire(target) {
+            if let Some(state) = self.player_body_mut(id) {
+                if let Some(runtime) = &mut state.runtime {
+                    if let Err(error) = runtime.receive_healed(source, target, amount, tags) {
+                        let msg = format!(
+                            "Owner healed event failed for {:08x}: {error}",
+                            state.id.entity
+                        );
+                        heal_diag.get_or_insert(msg);
+                    }
                 }
             }
         }
