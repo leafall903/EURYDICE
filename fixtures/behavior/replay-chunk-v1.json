@@ -1,0 +1,94 @@
+{
+  "schema_version": 1,
+  "case_id": "replay-chunk-v1",
+  "target_build": 104319,
+  "source": {
+    "basis": "Synthetic bounded chunked offline replay corruption-boundary contract derived from OpenWatch internal/game/reel/replay.go, file.go, and compress_test.go (OpenWatch Snapshot License 1.0, commit 45b5c2ce) and EURYDICE orpheus-golden-trace."
+  },
+  "evidence": "rust-synthetic",
+  "format": {
+    "file_magic": "ORPREPLY",
+    "chunk_magic": "RCHK",
+    "version": 1,
+    "codec_raw": 0,
+    "file_header_bytes": 32,
+    "chunk_header_bytes": 56,
+    "record_header_bytes": 16,
+    "integrity": "sha256-over-chunk-metadata-and-payload"
+  },
+  "limits": {
+    "hard_max_chunk_bytes": 1048576,
+    "hard_max_records_per_chunk": 16384,
+    "hard_max_record_kind_bytes": 256,
+    "hard_max_record_body_bytes": 262144
+  },
+  "cases": [
+    {
+      "id": "two-chunk-readback-equivalence",
+      "input": {
+        "max_chunk_bytes": 140,
+        "max_records_per_chunk": 8,
+        "record_count": 4
+      },
+      "expected": {
+        "chunk_count": 2,
+        "tail_error": null,
+        "readback_exact": true
+      }
+    },
+    {
+      "id": "truncated-tail-chunk-prefix",
+      "input": {
+        "max_records_per_chunk": 2,
+        "record_count": 4,
+        "truncate_tail_bytes": 5
+      },
+      "expected": {
+        "accepted_chunks": 1,
+        "accepted_records": 2,
+        "tail_error_chunk_index": 1,
+        "tail_error_kind": "TruncatedPayload",
+        "strict_decode_rejected": true
+      }
+    },
+    {
+      "id": "corrupted-tail-checksum",
+      "input": {
+        "max_records_per_chunk": 1,
+        "record_count": 3,
+        "flip_last_byte": true
+      },
+      "expected": {
+        "accepted_chunks": 2,
+        "accepted_records": 2,
+        "tail_error_chunk_index": 2,
+        "tail_error_kind": "ChecksumMismatch"
+      }
+    },
+    {
+      "id": "invalid-lengths-no-over-allocation",
+      "input": {
+        "declared_max_chunk_bytes": 4294967295,
+        "declared_chunk_payload_len": 4294967295,
+        "declared_chunk_record_count": 4294967295
+      },
+      "expected": {
+        "header_rejected_with": "InvalidLimit",
+        "chunk_payload_rejected_with": "PayloadLengthExceedsLimit",
+        "chunk_record_count_rejected_with": "RecordCountExceedsLimit",
+        "preallocation_before_bounds_check": false
+      }
+    },
+    {
+      "id": "unknown-version-and-codec-rejected",
+      "input": {
+        "version": 99,
+        "codec": 7
+      },
+      "expected": {
+        "version_error": "UnsupportedVersion",
+        "codec_error": "UnsupportedCodec"
+      }
+    }
+  ]
+}

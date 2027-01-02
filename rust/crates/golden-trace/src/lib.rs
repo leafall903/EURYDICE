@@ -5,6 +5,7 @@
 #![warn(clippy::let_underscore_must_use)]
 
 mod reader;
+pub mod replay_chunks;
 pub mod scene;
 pub mod scene_compare;
 mod schema;
