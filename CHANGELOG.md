@@ -2,6 +2,7 @@
 
 ## Unreleased
 - Career reports now separate rejoined participants from their earlier intervals in the same match.
+- Career reports now retain the last 32 successful participation keys across restarts and support retrying failed writes.
 
 - Login and Arcade now resolve seasonal event aliases in the same order and reject out-of-range event IDs.
 - Source-available Rust server workspace derived from ORPHEUS covering networking, ECS simulation, StateScript VM, scripting, collision/navigation, and runtime tooling.

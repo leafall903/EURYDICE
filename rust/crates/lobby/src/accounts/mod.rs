@@ -12,6 +12,7 @@ use std::{
     time::UNIX_EPOCH,
 };
 
+use orpheus_content::game_progression::{CareerEventKey, CareerMatchRecord};
 pub use orpheus_runtime::format::parse_guid;
 use orpheus_runtime::format::trim_python_whitespace as trim_name;
 use serde::{Deserialize, Serialize};
@@ -51,6 +52,40 @@ pub struct LootBox {
 pub enum GreetedEvent {
     Id(u64),
     Name(String),
+}
+
+// Bounded history design reference: OpenWatch Team (2026), internal/accounts/reports.go
+// and internal/progression/progression.go, LicenseRef-OpenWatch-Snapshot-1.0.
+const CAREER_REPORTS_KEPT: usize = 32;
+
+/// Persist every field of the room event key, including both halves of each ID.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SavedCareerEvent {
+    match_id: [u64; 2],
+    instance: u64,
+    account: Option<[u64; 2]>,
+    owner: u32,
+    interval: u64,
+    completed: bool,
+}
+
+impl From<CareerEventKey> for SavedCareerEvent {
+    fn from(key: CareerEventKey) -> Self {
+        Self {
+            match_id: key.participant.match_id,
+            instance: key.participant.instance,
+            account: key.participant.account,
+            owner: key.participant.owner,
+            interval: key.interval,
+            completed: key.completed,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CareerSettlement {
+    Applied { levels_gained: u32, persisted: bool },
+    Duplicate,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -107,6 +142,9 @@ pub struct Profile {
     pub career: Map<String, Value>,
     #[serde(deserialize_with = "map_or_empty")]
     pub career_modes: Map<String, Value>,
+    /// Oldest first. Duplicate delivery does not refresh the retention window.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub career_reports: Vec<SavedCareerEvent>,
 }
 
 impl Default for Profile {
@@ -157,6 +195,7 @@ impl Default for Profile {
             ),
             career: Map::new(),
             career_modes: Map::new(),
+            career_reports: Vec::new(),
         }
     }
 }
@@ -704,13 +743,51 @@ impl Account {
 
     /// Persist a completed or partial match's career stats (per-hero & All-Heroes retail `062`
     /// lifetime sums and best-in-game/life records), XP, level-ups, and level-up loot boxes.
-    /// Returns the number of levels gained.
-    pub fn record_career_match(
+    /// Legacy local snapshots have no key and remain additive. Replaying a keyed
+    /// report returns zero gained levels. Room callers use settle_career_match.
+    pub fn record_career_match(&self, record: &CareerMatchRecord) -> io::Result<u32> {
+        Ok(match self.apply_career_match(record, record.event_key())? {
+            CareerSettlement::Applied { levels_gained, .. } => levels_gained,
+            CareerSettlement::Duplicate => 0,
+        })
+    }
+
+    /// Only the last 32 distinct committed events are replay-safe. An I/O error
+    /// leaves both the key and its counters uncommitted, ready for redelivery.
+    pub fn settle_career_match(&self, record: &CareerMatchRecord) -> io::Result<CareerSettlement> {
+        let key = record.event_key().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "missing career participant")
+        })?;
+        self.apply_career_match(record, Some(key))
+    }
+
+    fn apply_career_match(
         &self,
-        record: &orpheus_content::game_progression::CareerMatchRecord,
-    ) -> io::Result<u32> {
+        record: &CareerMatchRecord,
+        key: Option<CareerEventKey>,
+    ) -> io::Result<CareerSettlement> {
+        if let Some(id) = key.and_then(|key| key.participant.account) {
+            if id != crate::lobby_login::Identity::for_account(self.account_lo).account_id() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "career account mismatch",
+                ));
+            }
+        }
         let gained = self.edit_profile(|profile| {
             use crate::game_stats::{SELF_HEALING, career as c};
+            if let Some(key) = key {
+                let saved = SavedCareerEvent::from(key);
+                if profile.career_reports.contains(&saved) {
+                    return Ok(None);
+                }
+                profile.career_reports.push(saved);
+                let excess = profile
+                    .career_reports
+                    .len()
+                    .saturating_sub(CAREER_REPORTS_KEPT);
+                profile.career_reports.drain(..excess);
+            }
             let bump_map = |map: &mut Map<String, Value>, key: &str, delta: u64| {
                 if delta == 0 {
                     return;
@@ -1087,7 +1164,13 @@ impl Account {
             }
             Ok(Some(levels_gained))
         })?;
-        Ok(gained.unwrap_or(0))
+        Ok(match gained {
+            Some(levels_gained) => CareerSettlement::Applied {
+                levels_gained,
+                persisted: self.path.is_some(),
+            },
+            None => CareerSettlement::Duplicate,
+        })
     }
 }
 
@@ -1160,6 +1243,7 @@ impl Accounts {
                 profile.player_name = name.into();
                 profile.friends.clear();
                 profile.friend_requests.clear();
+                profile.career_reports.clear();
                 profile.last_online = 0;
                 create_profile(profile, saved_account_name.as_deref(), &path)?
             }

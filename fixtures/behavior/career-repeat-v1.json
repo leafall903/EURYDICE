@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "case_id": "career-repeat",
+  "target_build": 104319,
+  "source": "Synthetic room participation deltas and account edits. Receipt order can differ from play order.",
+  "evidence": "synthetic-rust",
+  "client_acceptance": "not-applicable",
+  "input": {
+    "match_id": [12, 34],
+    "instances": [111, 112],
+    "owner": 4,
+    "leave_interval": 0,
+    "finish_interval": 2,
+    "leave_damage": 40,
+    "finish_damage": 17,
+    "finish_xp": 20250
+  },
+  "expected": {
+    "damage_after_both_intervals": 57,
+    "damage_after_other_match": 74,
+    "xp_after_other_match": 40500,
+    "levels_after_other_match": 2,
+    "reports_after_other_match": 3,
+    "retained": 32
+  }
+}
