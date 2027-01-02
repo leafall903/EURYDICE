@@ -65,14 +65,18 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         elapsed_ms: Option<u64>,
     ) -> Option<(f64, crate::script_init::HitTags)> {
         let id = site.instance;
-        let mut amount = self
+        let Some(raw_amount) = self
             .evaluate(id, node, field(effect, "m_amount"), None)
             .as_ref()
             .and_then(script_expr::first_scalar)
             .cloned()
             .and_then(pool_number)
-            .filter(|amount| amount.is_finite() && *amount > 0.0)
-            .unwrap_or(0.0);
+            .filter(|amount| amount.is_finite())
+        else {
+            self.report(site, Issue::UnsupportedField("modify health amount"));
+            return None;
+        };
+        let mut amount = if raw_amount > 0.0 { raw_amount } else { 0.0 };
         if let Some(ms) = elapsed_ms {
             let Some(period) = self.modify_health_period(id, node) else {
                 self.report(site, Issue::UnsupportedField("modify health period"));

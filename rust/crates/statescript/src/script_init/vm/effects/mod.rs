@@ -885,7 +885,10 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         } else {
             match self.evaluate(id, node, target_field, None) {
                 Some(value) => value,
-                None => return Vec::new(),
+                None => {
+                    self.report(site, Issue::UnsupportedField("modify health owner"));
+                    return Vec::new();
+                }
             }
         };
         let items = match target_value {

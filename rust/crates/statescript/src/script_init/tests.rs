@@ -35,6 +35,7 @@ mod local_combat_accumulator;
 mod local_command;
 mod local_message;
 mod logical_button_lifecycle;
+mod modify_health_general;
 mod move_to;
 mod movement_edges;
 mod named_shield;

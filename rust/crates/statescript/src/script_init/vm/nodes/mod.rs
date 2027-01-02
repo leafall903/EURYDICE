@@ -62,6 +62,7 @@ mod actions;
 mod arrays_entities;
 mod begin_activate;
 mod begin_state;
+mod modify_health;
 mod target_tag;
 #[cfg(test)]
 mod tests;
