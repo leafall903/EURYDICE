@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "program_text": "rule(\"init\") { event { Ongoing - Global; } actions { Global.X = 1; } }",
+  "batch_lines": [
+    { "kind": "comment", "text": "// lobby native batch" },
+    { "kind": "rule", "text": "rule(\"init\") { event { Ongoing - Global; } actions { Global.X = 1; } }" }
+  ],
+  "expected": {
+    "batch_has_program": true,
+    "committed_batches_after_failures": 1
+  }
+}

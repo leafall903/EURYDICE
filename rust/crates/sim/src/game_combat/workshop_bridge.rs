@@ -80,6 +80,8 @@ pub(super) struct RoomWorkshopState {
     pub(super) events: super::workshop_events::WorkshopEventLog,
 }
 
+pub(crate) const MAX_NATIVE_RULE_BATCH_LINES: usize = 64;
+
 impl RoomSimulation {
     pub fn set_workshop_heroes(&mut self, heroes: Arc<HeroCatalog>) {
         self.services_mut().workshop_state.heroes = Some(heroes);
@@ -101,6 +103,60 @@ impl RoomSimulation {
         if let Some(timing) = self.services_mut().workshop_state.bot_anim_timing.clone() {
             self.set_stock_bot_anim_timing(timing);
         }
+    }
+
+    /// Stage and validate a full lobby native rule batch (`(kind, text)` pairs)
+    /// before committing any state. Any authorization, limit, duplicate, or
+    /// last-line parse error returns `Err` without mutating the room.
+    pub fn stage_native_rule_batch(
+        authorized: bool,
+        batch_id: u64,
+        committed_batches: &std::collections::BTreeSet<u64>,
+        lines: &[(&str, &str)],
+    ) -> Result<(u64, WorkshopProgram), String> {
+        if !authorized {
+            return Err("unauthorized native rule batch".into());
+        }
+        if committed_batches.contains(&batch_id) {
+            return Err(format!("duplicate native rule batch {batch_id}"));
+        }
+        if lines.is_empty() || lines.len() > MAX_NATIVE_RULE_BATCH_LINES {
+            return Err(format!(
+                "native rule batch line count {} out of bounds (1..={MAX_NATIVE_RULE_BATCH_LINES})",
+                lines.len()
+            ));
+        }
+        let mut source = String::new();
+        for (idx, &(kind, text)) in lines.iter().enumerate() {
+            match kind {
+                "rule" | "setting" => {
+                    source.push_str(text.trim_start_matches('\u{feff}'));
+                    source.push('\n');
+                }
+                "comment" => {}
+                _ => {
+                    return Err(format!(
+                        "unknown native rule line kind {kind:?} at line {}",
+                        idx + 1
+                    ));
+                }
+            }
+        }
+        let program = orpheus_workshop::parse_workshop(&source)
+            .map_err(|err| format!("native rule batch parse error: {err}"))?;
+        Ok((batch_id, program))
+    }
+
+    pub fn commit_native_rule_batch(
+        &mut self,
+        staged: (u64, WorkshopProgram),
+        committed_batches: &mut std::collections::BTreeSet<u64>,
+    ) -> Result<(), String> {
+        if !committed_batches.insert(staged.0) {
+            return Err(format!("duplicate native rule batch {}", staged.0));
+        }
+        self.attach_workshop_program(staged.1);
+        Ok(())
     }
 
     pub fn attach_workshop_program(&mut self, program: WorkshopProgram) {
