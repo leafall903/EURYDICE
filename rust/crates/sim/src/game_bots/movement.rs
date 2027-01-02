@@ -428,6 +428,9 @@ impl Bot {
         ticks: u32,
         ground: &mut impl FnMut(f64, f64, f64, f64) -> Option<f64>,
     ) {
+        if self.return_leg.is_some() && self.return_leg != self.anchor_return {
+            self.discard_return_leg(tick);
+        }
         let blockers = self.movement_blocker_snapshot(tick);
         let blockers = blockers.as_deref().unwrap_or(&[]);
         let dt = TICK_PERIOD.as_secs_f64();
@@ -533,9 +536,9 @@ impl Bot {
     /// A cart may stop across a later waypoint without another layer change.
     /// Check the remaining segments, including the one currently being walked.
     pub(crate) fn invalidate_return_leg(&mut self, tick: u32, stable_layer_changed: bool) -> bool {
-        let Some(destination) = self.return_leg else {
+        if self.return_leg.is_none() {
             return false;
-        };
+        }
         if !stable_layer_changed {
             if let (Some(target), Some(collision)) = (self.target, &self.collision) {
                 let mut from = self.position;
@@ -551,6 +554,14 @@ impl Bot {
                 }
             }
         }
+        self.discard_return_leg(tick);
+        true
+    }
+
+    fn discard_return_leg(&mut self, tick: u32) {
+        let Some(destination) = self.return_leg else {
+            return;
+        };
         if self.patrol_active() {
             self.patrol_rejoin = Some(destination);
         }
@@ -564,11 +575,20 @@ impl Bot {
         self.moved_tick = Some(tick);
         // Only a successful leg is invalidated. Failure backoff is untouched.
         self.rejoin_retry_tick = 0;
-        true
+    }
+
+    /// A graph drive owns steering until it releases the mover. Keep the
+    /// return destination, but never resume a frontier or leg from before
+    /// the drive, even if the body happens to end up at the same position.
+    fn yield_return_to_script(&mut self, tick: u32) {
+        self.return_search = None;
+        self.discard_return_leg(tick);
     }
 
     pub(crate) fn rejoin_destination(&self, tick: u32) -> Option<[f64; 3]> {
         if (self.patrol_rejoin.is_none() && self.anchor_return.is_none())
+            || self.walk_route.is_some()
+            || self.script_move_active
             || self.dead
             || self.has_combat_motion()
             || self.is_stunned(tick)
@@ -738,6 +758,7 @@ impl Bot {
         }
         self.position = after;
         if after != from {
+            self.yield_return_to_script(tick);
             self.walk_route = None;
             self.moved_tick = Some(tick);
         }
@@ -768,6 +789,7 @@ impl Bot {
         if self.combat_motion_tick == Some(tick) {
             return None;
         }
+        self.yield_return_to_script(tick);
         self.walk_route = None;
         let distance = |point: [f64; 3]| {
             (destination[0] - point[0])
@@ -804,6 +826,7 @@ impl Bot {
         if self.combat_motion_tick == Some(tick) {
             return;
         }
+        self.yield_return_to_script(tick);
         if self
             .walk_route
             .as_ref()
@@ -836,7 +859,10 @@ impl Bot {
     pub(crate) fn end_walk_request(&mut self, tick: u32) {
         self.walk_route = None;
         let home_yaw = f64::from(self.spawn.yaw);
-        if (self.yaw - home_yaw).abs() > EPSILON {
+        if self.has_anchor_return() {
+            // Do not catch up unowned ticks or restore yaw before arrival.
+            self.last_tick = Some(tick);
+        } else if (self.yaw - home_yaw).abs() > EPSILON {
             self.yaw = home_yaw;
             self.moved_tick = Some(tick);
         }
