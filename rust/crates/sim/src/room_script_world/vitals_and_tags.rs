@@ -980,6 +980,15 @@ impl RoomScriptWorld<'_> {
                     self.owner_own_filter_flags() | crate::game_combat::DAMAGEABLE_BODY_MASK,
                 );
             }
+            // Resolve live actors through the spatial frame first so attacking
+            // bots (cached in sighting_source/death_source) share the same
+            // DAMAGEABLE_BODY_MASK eligibility as attacked or idle bots.
+            if let Some(flags) = self
+                .spatial_frame()
+                .and_then(|frame| frame.actor_filter_flags(entity))
+            {
+                return Some(flags);
+            }
             return self
                 .owner_input()
                 .and_then(|o| o.sighting_source)
@@ -990,8 +999,7 @@ impl RoomScriptWorld<'_> {
                         .and_then(|v| v.death_source.as_ref())
                         .filter(|source| source.target.target == entity)
                         .and_then(|source| source.target.filter_flags)
-                })
-                .or_else(|| self.spatial_frame()?.actor_filter_flags(entity));
+                });
         }
         if entity == sub.entity {
             return Some(sub.filter_flags());

@@ -319,10 +319,7 @@ impl RoomSpatialFrame {
                 if actor.entity == source || actor.entity == candidate {
                     continue;
                 }
-                let Some(flags) = self
-                    .actor_sample(actor.entity)
-                    .and_then(|(_, target)| target.filter_flags)
-                else {
+                let Some(flags) = self.actor_filter_flags(actor.entity) else {
                     continue;
                 };
                 if flags & profile.block_actor_flags == 0 {

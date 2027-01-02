@@ -339,3 +339,107 @@ fn releasing_a_held_wall_controller_retires_only_its_contact_and_preserves_exit_
         }
     }
 }
+
+#[test]
+fn approaching_a_wall_without_holding_jump_never_starts_wall_climb_or_ride() {
+    let fixture: Json = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/owner-wall-input-edges-v1.json"
+    ))
+    .unwrap();
+    let input = &fixture["input"];
+    let var = |name: &str| u32::try_from(input[name].as_u64().unwrap()).unwrap();
+    let frame = wall_frame(input["wall_distance"].as_f64().unwrap() as f32);
+    let graphs = graphs(input, "airborne", false);
+    let entity = 0xa000_0101;
+    for (label, flags, buttons) in [
+        ("airborne_no_buttons", IN_AIR | TOUCHING, 0),
+        ("airborne_ability_e_only", IN_AIR | TOUCHING, 0x010),
+        ("grounded_no_buttons", 0, 0),
+        ("grounded_jump_held", 0, crate::commands::JUMP),
+    ] {
+        let (mut ecs, subject) = spawn_test_ecs(
+            Arc::clone(&graphs),
+            0,
+            0,
+            0xa000_0100,
+            entity,
+            0,
+            [0.; 3],
+            None,
+            Some(Arc::clone(&frame)),
+        );
+        let mut world = RoomScriptWorld::new(&mut ecs, subject);
+        world
+            .world
+            .get_mut::<ScriptPoseComponent>(subject)
+            .unwrap()
+            .movement
+            .flags = flags;
+        let vars = Variables::from([
+            (var("airborne"), Value::Bool(false)),
+            (var("wall"), Value::Bool(false)),
+            (var("mantle"), Value::Bool(false)),
+        ]);
+        let mut component = Component::start(
+            Arc::clone(&graphs),
+            entity,
+            vars,
+            vec![Root::new(1, 71), Root::new(2, 72)],
+            0,
+            &mut world,
+            MAX_INIT_WORK,
+        )
+        .unwrap();
+        for frame in 1..=6 {
+            component
+                .advance_command(
+                    Command {
+                        frame,
+                        buttons,
+                        forward: 127,
+                        ..Default::default()
+                    },
+                    &mut world,
+                )
+                .unwrap();
+            let snap = component.snapshot().unwrap();
+            assert!(
+                snap.diagnostics.is_empty(),
+                "{label} frame {frame}: {:?}",
+                snap.diagnostics
+            );
+            assert_eq!(
+                snap.variables[&var("wall")],
+                Value::Bool(false),
+                "{label} frame {frame}: wall contact must not activate"
+            );
+            let pose = world.world.get::<ScriptPoseComponent>(subject).unwrap();
+            assert!(
+                pose.wall_contacts.is_empty(),
+                "{label} frame {frame}: unexpected wall contacts {:?}",
+                pose.wall_contacts
+            );
+            let mut outbox = world
+                .world
+                .get_mut::<ScriptMotionOutboxComponent>(subject)
+                .unwrap();
+            let vertical_drives = outbox
+                .velocity_changes
+                .drain(..)
+                .filter(|(_, change, _)| {
+                    matches!(
+                        change,
+                        VelocityChange::SetAxisSpeed {
+                            axis: VelocityAxis::Vertical,
+                            ..
+                        }
+                    )
+                })
+                .count();
+            assert_eq!(
+                vertical_drives, 0,
+                "{label} frame {frame}: must not apply vertical wall drive"
+            );
+        }
+    }
+}

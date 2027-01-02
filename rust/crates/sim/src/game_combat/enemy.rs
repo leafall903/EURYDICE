@@ -341,9 +341,12 @@ impl EnemyState {
 
 impl BotState {
     pub(super) fn native_filter_flags(&self) -> Option<u64> {
+        // Match PlayerBodyState::native_filter_flags and ecs_actors alive checks
+        // so bots settled dead via vitals report the same dead filter bit.
+        let dead = self.bot.dead || self.vitals.death().is_some();
         crate::match_scene::team_bit(self.bot.spawn.team)
             .ok()
-            .map(|team| 1 | team | if self.bot.dead { 0x10 } else { 0 })
+            .map(|team| 1 | team | if dead { 0x10 } else { 0 })
     }
 
     pub(super) fn health_target_facts(&self) -> crate::script_init::HealthTargetFacts {

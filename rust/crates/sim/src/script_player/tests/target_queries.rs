@@ -440,3 +440,49 @@ fn profiled_view_tracker_uses_live_input_pitch_and_retargets_on_the_authored_per
         );
     }
 }
+
+#[test]
+fn attacking_sighting_source_and_attacked_bots_share_uniform_filter_flags() {
+    use crate::{game_combat::DAMAGEABLE_BODY_MASK, mover_settings::MoverCatalog};
+    let attacking = 7201;
+    let attacked = 7202;
+    let (mut room, mut body, site) = scene(vec![
+        bot(attacking, 1, None, [0., 0., 4.]),
+        bot(attacked, 1, None, [2., 0., 4.]),
+    ]);
+    room.enable_spatial_actor_rays(Arc::new(MoverCatalog::with_entries([(
+        2,
+        MoverSettings::default(),
+    )])));
+    let raw_native = crate::match_scene::team_bit(1).unwrap() | 1;
+    body.owner_input_mut().sighting_source = Some(crate::pve_encounter::messages::SightingSource {
+        entity: attacking,
+        position: [0., 0., 4.],
+        tags: [None; crate::pve_encounter::messages::SIGHTING_TAGS.len()],
+        filter_flags: Some(raw_native),
+    });
+    body.env_mut().spatial_frame = room.capture_spatial_frame(100).unwrap();
+    let attacking_flags = body
+        .script_world()
+        .entity_filter_flags(site, attacking)
+        .expect("attacking bot filter flags");
+    let attacked_flags = body
+        .script_world()
+        .entity_filter_flags(site, attacked)
+        .expect("attacked bot filter flags");
+    assert_eq!(
+        attacking_flags, attacked_flags,
+        "attacking and attacked bots must share identical targeting eligibility"
+    );
+    assert_ne!(
+        attacking_flags & DAMAGEABLE_BODY_MASK,
+        0,
+        "live attacking bot must retain DAMAGEABLE_BODY_MASK"
+    );
+    // Without a spatial frame, settled sighting_source still falls back to its cached flags.
+    body.env_mut().spatial_frame = None;
+    assert_eq!(
+        body.script_world().entity_filter_flags(site, attacking),
+        Some(raw_native)
+    );
+}

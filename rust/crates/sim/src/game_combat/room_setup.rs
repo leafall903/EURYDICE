@@ -838,7 +838,6 @@ impl RoomSimulation {
                     }
                 }
             }
-            let _has_practice_target = self.services().practice_target_bot.is_some();
             let players: Vec<(u32, Entity)> = self
                 .actors_index()
                 .players_by_wire

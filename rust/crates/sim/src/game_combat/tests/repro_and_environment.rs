@@ -1,4 +1,4 @@
-﻿use super::*;
+use super::*;
 
 #[test]
 #[ignore = "tier:t3a-runtime: requires local 104319 runtime via ORPHEUS_RUNTIME_DIR"]
@@ -1329,4 +1329,92 @@ fn prepared_selectable_target_catalog_health_delivery() {
     }
     assert!(failures.is_empty(), "failed targets {failures:?}");
     eprintln!("checked {} selectable targets", heroes.len());
+}
+
+#[test]
+fn ability_e_does_not_trigger_interact_practice_target_cycle() {
+    use crate::{
+        contact_world::ContactWorld,
+        game_bots::Bot,
+        game_pools::HealthPools,
+        mover_settings::{MoverCatalog, MoverSettings},
+        room_primitives::INTERACT_BUTTON_BIT,
+    };
+    const ABILITY_2_E: u32 = 0x010;
+
+    let ground = Arc::new(fixture_ground());
+    let movers = MoverCatalog::with_entries([(1, MoverSettings::default())]);
+    let queries = BotQueries::new(false, &movers, &ground, None);
+    let pos = [0.0, 0.0, 0.0];
+    let bot = Bot::practice_target(
+        7001,
+        0x02E0_0000_0000_0001,
+        1,
+        "TargetA".into(),
+        200.0,
+        pos,
+        0.0,
+        Default::default(),
+        0,
+    );
+    let mut room = RoomSimulation::new(vec![bot]).unwrap();
+    room.set_practice_target_bot(
+        7001,
+        pos,
+        0.0,
+        vec![
+            (
+                0x02E0_0000_0000_0001,
+                1,
+                "TargetA".into(),
+                HealthPools::new(200.0, 0.0, 0.0),
+            ),
+            (
+                0x02E0_0000_0000_0002,
+                1,
+                "TargetB".into(),
+                HealthPools::new(250.0, 0.0, 0.0),
+            ),
+        ],
+    );
+    let player = BodyId {
+        entity: 0xa000_0100,
+        generation: 1,
+    };
+    let mover = Mover::new(
+        MoverSettings::default(),
+        Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+        pos,
+        0,
+        0x08,
+    )
+    .unwrap();
+    let mut player_state =
+        PlayerBodyState::new(player, 1, 0, 0, 0x02E0_0000_0000_0015, mover, None, 1, None);
+    player_state.set_test_halted_vitals(HealthPools::new(200.0, 0.0, 0.0).vitals());
+    room.spawn_player_body(player_state).unwrap();
+
+    // Pressing ability E (0x010) must never trigger Interact / practice-target cycle.
+    room.player_body_mut(player)
+        .unwrap()
+        .pending_pressed_buttons = ABILITY_2_E;
+    room.step_interactive_props_and_pvp(1, Duration::from_millis(16), &queries)
+        .unwrap();
+    assert_eq!(
+        room.practice_target_hero(),
+        Some(0x02E0_0000_0000_0001),
+        "ability E (0x010) must not trigger Interact-only practice target cycling"
+    );
+
+    // Pressing Interact (0x004) cleanly cycles the target bot.
+    room.player_body_mut(player)
+        .unwrap()
+        .pending_pressed_buttons = INTERACT_BUTTON_BIT;
+    room.step_interactive_props_and_pvp(2, Duration::from_millis(32), &queries)
+        .unwrap();
+    assert_eq!(
+        room.practice_target_hero(),
+        Some(0x02E0_0000_0000_0002),
+        "Interact (0x004) must cycle the practice target bot"
+    );
 }
