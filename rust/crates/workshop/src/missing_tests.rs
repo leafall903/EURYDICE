@@ -272,3 +272,59 @@ fn settings_text_is_read_without_its_quotes() {
     assert_eq!(program.setting_text("Empty"), None);
     assert_eq!(program.setting_text("Missing"), None);
 }
+
+#[test]
+fn custom_color_packs_rgba_and_clamps_channels() {
+    let vm = run("rule(\"c\") { event { Ongoing - Global; } actions { \
+            Set Global Variable(A, Custom Color(255, 128, 0, 255)); \
+            Set Global Variable(B, Custom Color(255, 255, 255, 255)); \
+            Set Global Variable(C, Custom Color(77, 255, 166, 0)); \
+            Set Global Variable(D, Custom Color(300, -5, 0, 0)); \
+            Set Global Variable(E, Custom Color(0, 0, 0, 0)); } }");
+    assert_eq!(vm.global_var("A"), Some(&WorkshopValue::Color(0xFF00_80FF)));
+    assert_eq!(
+        vm.global_var("A").map(WorkshopValue::as_display_string),
+        Some("(255, 128, 0, 255)".into())
+    );
+    assert_eq!(
+        vm.global_var("A").map(crate::hud::rgba),
+        Some([255, 128, 0, 255])
+    );
+    assert_eq!(vm.global_var("B"), Some(&WorkshopValue::Color(0xFFFF_FFFF)));
+    assert_eq!(vm.global_var("C"), Some(&WorkshopValue::Color(0x00A6_FF4D)));
+    assert_eq!(vm.global_var("D"), Some(&WorkshopValue::Color(0x0000_00FF)));
+    assert_eq!(vm.global_var("E"), Some(&WorkshopValue::Color(0x0000_0000)));
+    assert_eq!(vm.global_var("E").map(WorkshopValue::as_bool), Some(false));
+    assert_eq!(vm.global_var("A").map(WorkshopValue::as_bool), Some(true));
+}
+
+#[test]
+fn array_holds_1000_elements_without_silent_truncation() {
+    let vm = run("rule(\"arr\") { event { Ongoing - Global; } actions { \
+            Set Global Variable(A, Empty Array); \
+            Set Global Variable At Index(A, 999, 999); \
+            Set Global Variable(B, Count Of(Global.A)); \
+            Set Global Variable(C, Value In Array(Global.A, 999)); \
+            Modify Global Variable(A, Append To Array, 1000); \
+            Set Global Variable At Index(A, 1000, 1000); \
+            Set Global Variable(D, Count Of(Global.A)); } }");
+    assert_eq!(crate::vm::MAX_ARRAY_LEN, 1000);
+    assert_eq!(vm.global_var("B"), Some(&WorkshopValue::Number(1000.0)));
+    assert_eq!(vm.global_var("C"), Some(&WorkshopValue::Number(999.0)));
+    assert_eq!(vm.global_var("D"), Some(&WorkshopValue::Number(1000.0)));
+}
+
+#[test]
+fn runaway_loop_terminates_at_retail_action_budget() {
+    let vm = run("rule(\"spin\") { event { Ongoing - Global; } actions { \
+            Set Global Variable(N, 0); \
+            While(True); \
+                Modify Global Variable(N, Add, 1); \
+            End; } }");
+    let iterations = vm.global_var("N").map(WorkshopValue::as_f64).unwrap_or(0.0);
+    assert_eq!(crate::vm::MAX_ACTIONS_PER_RULE_EXEC, 10_000);
+    assert!(
+        iterations > 2048.0 && iterations <= crate::vm::MAX_ACTIONS_PER_RULE_EXEC as f64,
+        "expected retail budget > 2048 and <= 10000, got {iterations}"
+    );
+}

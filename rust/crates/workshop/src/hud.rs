@@ -342,8 +342,11 @@ pub(crate) fn shown(value: &WorkshopValue) -> String {
     }
 }
 
-/// Colours reach here as the label or as `Custom Color(r, g, b, a)`; anything else is white.
+/// Colours reach here as packed RGBA (`Custom Color`), a label, or legacy `Custom Color(...)` text.
 pub(crate) fn rgba(value: &WorkshopValue) -> [u8; 4] {
+    if let WorkshopValue::Color(packed) = value {
+        return packed.to_le_bytes();
+    }
     let WorkshopValue::String(name) = value else {
         return WHITE;
     };

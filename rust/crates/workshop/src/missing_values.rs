@@ -111,12 +111,11 @@ impl WorkshopVm {
                     .map(|e| self.eval_expr(e, ctx).as_display_string())
                     .unwrap_or_default(),
             ),
-            "custom color" => WorkshopValue::String(format!(
-                "Custom Color({}, {}, {}, {})",
-                value(self, 0).as_display_string(),
-                value(self, 1).as_display_string(),
-                value(self, 2).as_display_string(),
-                value(self, 3).as_display_string()
+            "custom color" => WorkshopValue::Color(pack_rgba(
+                value(self, 0).as_f64(),
+                value(self, 1).as_f64(),
+                value(self, 2).as_f64(),
+                value(self, 3).as_f64(),
             )),
             "map" => WorkshopValue::String(
                 args.first()
@@ -204,6 +203,24 @@ impl WorkshopVm {
             _ => WorkshopValue::Null,
         }
     }
+}
+
+/// Packs `Custom Color(r, g, b, a)` into retail OW1's 32-bit RGBA value (`R` low byte, `A` high
+/// byte; matches OpenWatch `customColor` / `expr.Color` in `internal/game/workshop/values.go`).
+pub(crate) fn pack_rgba(r: f64, g: f64, b: f64, a: f64) -> u32 {
+    let byte = |v: f64| {
+        if v.is_finite() {
+            v.clamp(0.0, 255.0) as u8
+        } else {
+            0
+        }
+    };
+    u32::from_le_bytes([byte(r), byte(g), byte(b), byte(a)])
+}
+
+pub(crate) fn format_rgba(packed: u32) -> String {
+    let [r, g, b, a] = packed.to_le_bytes();
+    format!("({r}, {g}, {b}, {a})")
 }
 
 /// The game's default key; the server does not see the player's own bindings.

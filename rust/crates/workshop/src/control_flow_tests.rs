@@ -112,7 +112,7 @@ rule("After Infinite Loop Still Runs")
         .global_var("Inf")
         .map(WorkshopValue::as_f64)
         .unwrap_or(0.0);
-    assert!(inf_count > 1.0 && inf_count <= 2048.0);
+    assert!(inf_count > 1.0 && inf_count <= crate::vm::MAX_ACTIONS_PER_RULE_EXEC as f64);
 
     // Tick 2: Loop With Wait resumes at Loop and increments W again.
     let _ = vm.step_tick(&empty_world(2));
@@ -370,7 +370,7 @@ rule("Post Infinite While")
         .global_var("Spin")
         .map(WorkshopValue::as_f64)
         .unwrap_or(0.0);
-    assert!(spins > 1.0 && spins <= 2048.0);
+    assert!(spins > 1.0 && spins <= crate::vm::MAX_ACTIONS_PER_RULE_EXEC as f64);
     assert_eq!(vm.global_var("Survived"), Some(&WorkshopValue::Number(1.0)));
 
     let _ = vm.step_tick(&empty_world(2));
@@ -468,7 +468,7 @@ rule("For Player Loop")
         .global_var("HugeTicks")
         .map(WorkshopValue::as_f64)
         .unwrap_or(0.0);
-    assert!(huge > 1.0 && huge <= 2048.0);
+    assert!(huge > 1.0 && huge <= crate::vm::MAX_ACTIONS_PER_RULE_EXEC as f64);
     // Player loop: 1 + 2 + 3 = 6, exit P = 4.
     assert_eq!(
         vm.player_var(0x0400_0001, "Total"),

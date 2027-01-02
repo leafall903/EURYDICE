@@ -28,10 +28,12 @@ pub use crate::world::{
 };
 
 pub(crate) const TICKS_PER_SECOND: f64 = 62.5;
-const MAX_ACTIONS_PER_RULE_EXEC: usize = 2048;
+// Per-thread tick budget matches OpenWatch `stepBudget` (`internal/game/workshop/flow.go`).
+pub(crate) const MAX_ACTIONS_PER_RULE_EXEC: usize = 10_000;
 const MAX_CALL_DEPTH: usize = 32;
 pub(crate) const MAX_ACTIONS_PER_STEP: usize = 16_384;
-pub(crate) const MAX_ARRAY_LEN: usize = 256;
+// Array cap matches OpenWatch `maxArray` (`internal/game/workshop/values.go`).
+pub(crate) const MAX_ARRAY_LEN: usize = 1000;
 const MAX_STARTED_RULES: usize = 1024;
 /// Values one variable may hold, nested arrays included.
 const MAX_NESTED_VALUES: usize = 16_384;
@@ -45,6 +47,8 @@ pub enum WorkshopValue {
     Vector([f64; 3]),
     Entity(u32),
     String(String),
+    /// Packed 32-bit RGBA (`R` low byte, `A` high byte; retail `STUConfigVarColorComp`).
+    Color(u32),
     Array(Vec<WorkshopValue>),
 }
 
@@ -69,6 +73,7 @@ impl WorkshopValue {
             Self::Vector(v) => v[0] != 0.0 || v[1] != 0.0 || v[2] != 0.0,
             Self::Entity(e) => *e != 0,
             Self::String(s) => !s.is_empty(),
+            Self::Color(c) => *c != 0,
             Self::Array(items) => !items.is_empty(),
         }
     }
@@ -126,6 +131,7 @@ impl WorkshopValue {
             Self::Vector(v) => format!("({:.2}, {:.2}, {:.2})", v[0], v[1], v[2]),
             Self::Entity(e) => format!("Entity(0x{e:08X})"),
             Self::String(s) => s.clone(),
+            Self::Color(c) => crate::missing_values::format_rgba(*c),
             Self::Array(items) => {
                 let rendered: Vec<String> =
                     items.iter().map(WorkshopValue::as_display_string).collect();
