@@ -2036,7 +2036,11 @@ checksum = "f17a85883d4e6d00e8a97c586de764dabcc06133f7f1d55dce5cdc070ad7fe59"
 name = "xtask"
 version = "0.2.4"
 dependencies = [
+ "getrandom 0.3.4",
+ "hmac",
  "orpheus-core",
+ "orpheus-wire",
+ "sha2 0.10.9",
 ]
 
 [[package]]

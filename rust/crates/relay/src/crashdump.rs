@@ -573,7 +573,7 @@ mod win32 {
                 ptr::null(),
             )
         };
-        drop(unsafe { CloseHandle(file) });
+        let _ = unsafe { CloseHandle(file) };
         ok != 0
     }
 
@@ -594,7 +594,7 @@ mod win32 {
             access_address: r.exception_information[1] as u64,
             num_params: r.number_parameters,
         };
-        drop(EXCEPTIONS.record(summary));
+        let _ = EXCEPTIONS.record(summary);
         EXCEPTION_CONTINUE_SEARCH
     }
 
@@ -613,19 +613,19 @@ mod win32 {
             if let Some(log_path) = current_log_path() {
                 if let Some(dump_path) = fatal_dump_path(&log_path) {
                     let tid = unsafe { GetCurrentThreadId() };
-                    drop(unsafe { write_minidump_file(&dump_path, info, tid) });
+                    let _ = unsafe { write_minidump_file(&dump_path, info, tid) };
                 }
             }
         }
         let exit_code = if code == 0 { 1 } else { code };
-        drop(unsafe { TerminateProcess(GetCurrentProcess(), exit_code) });
+        let _ = unsafe { TerminateProcess(GetCurrentProcess(), exit_code) };
         EXCEPTION_EXECUTE_HANDLER
     }
 
     unsafe extern "system" fn find_game_window(hwnd: *mut c_void, lparam: isize) -> i32 {
         let arg = unsafe { &mut *(lparam as *mut FindWindowArg) };
         let mut pid = 0u32;
-        drop(unsafe { GetWindowThreadProcessId(hwnd, &mut pid) });
+        let _ = unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
         if pid != arg.pid
             || unsafe { IsWindowVisible(hwnd) } == 0
             || !unsafe { GetWindow(hwnd, GW_OWNER) }.is_null()
@@ -647,9 +647,7 @@ mod win32 {
                 pid: unsafe { GetCurrentProcessId() },
                 found: ptr::null_mut(),
             };
-            drop(unsafe {
-                EnumWindows(find_game_window, (&mut find as *mut FindWindowArg) as isize)
-            });
+            let _ = unsafe { EnumWindows(find_game_window, ptr::from_mut(&mut find) as isize) };
             let probe = if find.found.is_null() {
                 WindowProbe::NoWindow
             } else {
@@ -679,7 +677,7 @@ mod win32 {
             if state.on_probe(probe) == WatchdogAction::DumpAndStop {
                 if let Some(log_path) = current_log_path() {
                     if let Some(dump_path) = hang_dump_path(&log_path) {
-                        drop(unsafe { write_minidump_file(&dump_path, ptr::null_mut(), 0) });
+                        let _ = unsafe { write_minidump_file(&dump_path, ptr::null_mut(), 0) };
                     }
                 }
                 return 0;
@@ -746,7 +744,7 @@ mod win32 {
         if !is_armed() {
             return Err("crashdump is not armed".to_owned());
         }
-        drop(unsafe { SetUnhandledExceptionFilter(Some(unhandled_exception_filter)) });
+        let _ = unsafe { SetUnhandledExceptionFilter(Some(unhandled_exception_filter)) };
         Ok(())
     }
 
@@ -779,7 +777,7 @@ mod win32 {
             WATCHDOG_TIMEOUT_MS.store(0, Ordering::Release);
             return Err("CreateThread for hang watchdog failed".to_owned());
         }
-        drop(unsafe { CloseHandle(thread) });
+        let _ = unsafe { CloseHandle(thread) };
         Ok(())
     }
 

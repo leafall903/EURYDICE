@@ -304,6 +304,7 @@ impl ClientViewShadow {
                 }
                 // Apply any terminal chunk/edges carried alongside Destroy before retiring,
                 // matching retail delivery ordering for observer terminal retirement.
+                let destroy_tick = sent.tick;
                 if update.chunk.is_some() || !sent.edges.is_empty() {
                     self.apply_chunk_and_edges(id, sent);
                 }
@@ -313,7 +314,7 @@ impl ClientViewShadow {
                         self.violations
                             .push(ShadowViolation::InvalidEdgeTransition {
                                 viewer: self.viewer,
-                                tick: sent.tick,
+                                tick: destroy_tick,
                                 entity: id,
                                 instance,
                                 key,

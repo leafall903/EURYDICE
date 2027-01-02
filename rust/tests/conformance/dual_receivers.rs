@@ -35,9 +35,9 @@ use orpheus_wire::jam_codec::Schemas;
 
 use crate::wire_client::{WireTelemetry, apply_world_frame_payload};
 
-const FIXTURE_JSON: &str = include_str!("../../fixtures/behavior/dual-observer-room-v1.json");
+const FIXTURE_JSON: &str = include_str!("../../../fixtures/behavior/dual-observer-room-v1.json");
 const COMPONENT_POSSESS: u8 = 44;
-const GENERIC_CONTROLLER_DEF: u64 = 0x02E0_0000_0000_0001;
+const GENERIC_CONTROLLER_DEF: u64 = 0x0400_0000_0000_0001;
 const GENERIC_BODY_DEF: u64 = 0x0400_0000_0000_0002;
 const HANDOFF_DEADLINE: Duration = Duration::from_secs(30);
 

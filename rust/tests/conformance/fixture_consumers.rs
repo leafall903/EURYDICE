@@ -369,6 +369,7 @@ fn fixture_ana_native_presentation_consumers_v1() {
     }
 
     // Encode shot volley events across the fixture's cast_frames.
+    let proj_entities = [proj_entity];
     let shots: Vec<ShotRecord<'_>> = f
         .grenade
         .cast_frames
@@ -383,7 +384,7 @@ fn fixture_ana_native_presentation_consumers_v1() {
             volleys: 1,
             origin: [0.0, 1.5, 0.0],
             direction: [0.0, 0.0, 1.0],
-            entities: &[proj_entity],
+            entities: &proj_entities,
         })
         .collect();
     let encoded = shot_events(&shots).expect("grenade shot_events should encode");
