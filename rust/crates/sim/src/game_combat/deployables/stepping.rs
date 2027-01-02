@@ -39,10 +39,11 @@ impl RoomSimulation {
                 .map(|(id, _)| id)
                 .collect();
             for dep_id in child_deployables {
-                if self.remove_deployable_entity(dep_id).is_some() {
-                    Arc::make_mut(&mut self.actors_index_mut().retired_entity_ids).insert(dep_id);
-                    self.events_mut().retired_enemies.push(dep_id);
-                }
+                self.retire_deployable(dep_id);
+            }
+            if let Some(mut pet) = self.pet_mut(current) {
+                pet.control_mover = None;
+                pet.control_frame_offset = None;
             }
             if self.remove_pet_entity(current).is_some() {
                 Arc::make_mut(&mut self.actors_index_mut().retired_entity_ids).insert(current);
@@ -149,10 +150,7 @@ impl RoomSimulation {
                 }
             }
             for (wire, owner, center, hit, impulse, status_effect, victims) in triggered_mines {
-                if self.remove_deployable_entity(wire).is_some() {
-                    Arc::make_mut(&mut self.actors_index_mut().retired_entity_ids).insert(wire);
-                    self.events_mut().retired_enemies.push(wire);
-                }
+                self.retire_deployable(wire);
                 let death = Death {
                     time: now.as_secs_f64(),
                     frame: tick,
@@ -1388,10 +1386,7 @@ impl RoomSimulation {
             self.settle_sentry_shots(frame, sentry_shots, tick, now);
         }
         for id in expired {
-            if self.remove_deployable_entity(id).is_some() {
-                Arc::make_mut(&mut self.actors_index_mut().retired_entity_ids).insert(id);
-                self.events_mut().retired_enemies.push(id);
-            }
+            self.retire_deployable(id);
         }
     }
 }

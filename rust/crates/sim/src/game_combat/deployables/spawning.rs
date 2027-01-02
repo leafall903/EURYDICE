@@ -5,6 +5,13 @@ pub(in crate::game_combat) struct LandingController {
     spawned_tick: u32,
 }
 
+#[cfg(test)]
+impl LandingController {
+    pub(super) fn from_parts(wire: u32, spawned_tick: u32) -> Self {
+        Self { wire, spawned_tick }
+    }
+}
+
 impl RoomSimulation {
     pub(in crate::game_combat) fn initial_deployable_creates(
         &self,
@@ -210,6 +217,49 @@ impl RoomSimulation {
         let owner_component = create_flags.has_pet;
         let with_create_movement = create_flags.requires_create_movement();
         let effective_pet_owner = owner_component.then_some(pet_owner.unwrap_or(owner));
+        let solid_wall_candidate = attach.is_none()
+            && entity_body_components.as_ref().is_some_and(|c| {
+                c.contains(crate::schema::classes::DEPLOYABLE_SPAWN_MARKER)
+                    && c.contains("STUHealthComponent")
+                    && c.contains("STUPetComponent")
+                    && !c.contains("STUWeaponComponent")
+                    && !c.contains("STUProjectileVisualComponent")
+                    && !create_flags.has_character_mover
+            });
+        // OpenWatch provenance: `internal/game/entities/entities.go` `keepPets` /
+        // `petsFull` (`STUPetComponent.m_maxNumPetsThisType`): a single-slot barrier
+        // pet replaces its caster's prior living instance without duplicating it,
+        // and duplicate triggers within the same cast tick are idempotent.
+        let single_slot_barrier = !solid_wall_candidate
+            && !create_flags.has_character_mover
+            && entity_body_components.as_ref().is_some_and(|components| {
+                components.contains("STUPetComponent")
+                    && components.contains("STUHealthComponent")
+                    && (attach.is_some()
+                        || components.contains("STUContactSetComponent")
+                        || graphs_and_mode
+                            .as_ref()
+                            .and_then(|(g, _)| {
+                                g.entity_body(definition)
+                                    .or_else(|| g.bodies().get(&definition))
+                            })
+                            .is_some_and(|b| b.raycast_receiver.is_some()))
+                    && !components.contains("STUProjectileVisualComponent")
+                    && !components.contains("STUWeaponComponent")
+            });
+        if single_slot_barrier
+            && self.iter_pets().any(|(_, pet)| {
+                pet.owner == owner
+                    && pet.team == team
+                    && pet.definition == definition
+                    && pet.attach == attach
+                    && pet.is_barrier
+                    && pet.spawned_tick == tick
+                    && same_cast_position(pet.position, position)
+            })
+        {
+            return;
+        }
         let (mut vitals, authored_body_vitals) = resolve_entity_vitals(
             graphs_and_mode.as_ref().map(|(g, _)| g.as_ref()),
             definition,
@@ -374,28 +424,17 @@ impl RoomSimulation {
             receiver.is_some(),
             component.is_some(),
         );
-        // A free-standing contact barrier occupies a single slot for its
-        // caster. Only retire it once the replacement has been admitted.
-        // Wall columns, attached shields and paired mover pads are distinct.
-        if is_barrier
-            && !solid_wall
-            && attach.is_none()
-            && !create_flags.has_character_mover
-            && entity_body_components.as_ref().is_some_and(|components| {
-                components.contains("STUContactSetComponent")
-                    && components.contains("STUPetComponent")
-                    && components.contains("STUHealthComponent")
-                    && !components.contains("STUProjectileVisualComponent")
-                    && !components.contains("STUWeaponComponent")
-            })
-        {
+        // A single-slot barrier pet replaces its caster's prior living instance.
+        // Only retire it once the replacement has been admitted.
+        // Wall columns and paired mover pads keep their own lifecycles.
+        if is_barrier && single_slot_barrier {
             let replaced: Vec<_> = self
                 .iter_pets()
                 .filter(|(_, pet)| {
                     pet.owner == owner
                         && pet.team == team
                         && pet.definition == definition
-                        && pet.attach.is_none()
+                        && pet.attach == attach
                         && pet.is_barrier
                 })
                 .map(|(wire, _)| wire)
@@ -444,6 +483,7 @@ impl RoomSimulation {
                 relative_model_pose: None,
                 spawn_model_pose: native_pose,
                 component,
+                spawned_tick: tick,
                 retirement_requested: false,
             },
         );
@@ -601,6 +641,7 @@ impl RoomSimulation {
                 relative_model_pose: None,
                 spawn_model_pose: None,
                 component: Some(component),
+                spawned_tick: tick,
                 retirement_requested: false,
             },
         );
@@ -660,6 +701,10 @@ impl RoomSimulation {
                         .actors_index()
                         .retired_entity_ids
                         .contains(&source.wire)
+                    || self
+                        .actors_index()
+                        .landed_controllers
+                        .contains(&(source.wire, source.spawned_tick))
             })
         {
             return;
@@ -828,8 +873,23 @@ impl RoomSimulation {
         });
         // Only a successful create can displace an existing actor. A recast
         // already frees a slot, so it must not also evict an unrelated actor.
+        // OpenWatch provenance: `internal/game/entities/entities.go` `keepPets`
+        // (single-slot deployable replacement without hardcoded GUIDs or HP cutoffs).
         let replaces_barrier =
-            receiver.is_some() && vitals.as_ref().is_some_and(|v| v.maximum() >= 250.0);
+            receiver.is_some() && vitals.as_ref().is_some_and(|v| v.maximum() > 0.0);
+        if controller.is_none()
+            && replaces_barrier
+            && self.iter_deployables().any(|(_, dep)| {
+                dep.owner == owner
+                    && dep.definition == spawn.definition
+                    && dep.native_projectile_token.is_none()
+                    && dep.spawned_tick == tick
+                    && same_cast_position(dep.position, position)
+            })
+        {
+            self.world.despawn(ecs_entity);
+            return;
+        }
         let mut stale = Vec::new();
         let mut oldest = None;
         let mut count = 0;
@@ -848,6 +908,11 @@ impl RoomSimulation {
         }
         for wire in stale {
             self.retire_deployable(wire);
+        }
+        if let Some(source) = controller {
+            self.actors_index_mut()
+                .landed_controllers
+                .insert((source.wire, source.spawned_tick));
         }
         let fuse = self.projectile_fuse(spawn.definition);
         let max_ticks = if let Some(p) = &proximity {

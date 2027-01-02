@@ -180,6 +180,7 @@ impl RoomSimulation {
         let Some(&ecs_entity) = self.actors_index().pet_entities.get(&target) else {
             return;
         };
+        let mut should_retire = false;
         if let Some(mut pet) = self
             .world
             .get_mut::<RoomPet>(ecs_entity)
@@ -188,6 +189,15 @@ impl RoomSimulation {
             pet.control_mover = None;
             pet.control_frame_offset = None;
             pet.velocity = [0.0; 3];
+            should_retire = pet.retirement_requested
+                || pet.vitals.as_ref().is_some_and(|v| v.death().is_some());
+        }
+        // OpenWatch provenance: `internal/game/match/petdrive.go` (remote pet
+        // drive teardown): when possession ends on a dead or retiring pet,
+        // despawn it immediately so it leaves `world` and enters
+        // `retired_entity_ids` instead of lingering as a ghost.
+        if should_retire {
+            self.despawn_room_pet(target);
         }
     }
 

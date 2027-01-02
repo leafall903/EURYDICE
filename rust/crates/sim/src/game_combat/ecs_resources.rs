@@ -55,6 +55,10 @@ pub(crate) struct RoomActorsIndexResource {
     pub(crate) next_bot: u32,
     pub(crate) next_ecs_order: u64,
     pub(crate) retired_entity_ids: Arc<BTreeSet<u32>>,
+    /// `(controller_wire, spawned_tick)` pairs that have already handed off to a
+    /// landed deployable. Prevents duplicate 2× spawns when the same projectile
+    /// cast triggers landing more than once.
+    pub(crate) landed_controllers: std::collections::HashSet<(u32, u32)>,
     pub(crate) player_names: HashMap<u32, String>,
 }
 
@@ -74,6 +78,7 @@ impl Default for RoomActorsIndexResource {
             next_bot: BOT_ENTITY,
             next_ecs_order: 1,
             retired_entity_ids: Arc::default(),
+            landed_controllers: std::collections::HashSet::new(),
             player_names: HashMap::new(),
         }
     }

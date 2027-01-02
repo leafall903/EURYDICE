@@ -233,6 +233,7 @@ pub(crate) struct RoomPet {
     pub(super) relative_model_pose: Option<Movement>,
     pub(super) spawn_model_pose: Option<Movement>,
     pub(crate) component: Option<Component>,
+    pub(super) spawned_tick: u32,
     pub(super) retirement_requested: bool,
 }
 
@@ -851,6 +852,12 @@ fn resolve_entity_create_components(
 /// Reject requests the wire create cannot represent before publishing a handle.
 pub(super) fn valid_entity_create(definition: u64, position: Vec3) -> bool {
     definition >> 48 == 0x0400 && position.into_iter().all(f64::is_finite)
+}
+
+/// Whether two spawn positions match within a single cast's decimeter footprint.
+/// Distinguishes duplicate same-tick triggers of one cast from multi-spawn rings.
+pub(super) fn same_cast_position(a: Vec3, b: Vec3) -> bool {
+    (a[0] - b[0]).abs() <= 0.1 && (a[1] - b[1]).abs() <= 0.1 && (a[2] - b[2]).abs() <= 0.1
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -56,6 +56,7 @@ impl RoomSimulation {
             idx.latest_wire_generations.clear();
             idx.next_bot = BOT_ENTITY;
             idx.retired_entity_ids = Arc::default();
+            idx.landed_controllers.clear();
         }
         {
             let cfg = self.config_mut();

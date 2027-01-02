@@ -348,6 +348,7 @@ fn pet_and_deployable_spatial_targets_expose_absent_instead_of_unavailable_scrip
             relative_model_pose: None,
             spawn_model_pose: None,
             component: None,
+            spawned_tick: 0,
             retirement_requested: false,
         },
     );
