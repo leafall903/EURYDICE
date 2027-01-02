@@ -62,6 +62,8 @@ pub mod lobby_transport;
 pub mod match_handoff;
 pub mod published_events;
 pub mod queue_catalog;
+pub mod redemption_ledger;
 pub mod replay_store;
 pub mod retail_templates;
+pub mod skill_window;
 pub mod voice_server;
