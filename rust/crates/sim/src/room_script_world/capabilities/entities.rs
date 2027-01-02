@@ -51,7 +51,7 @@ impl RoomScriptWorld<'_> {
             let body = graphs
                 .entity_body(definition)
                 .or_else(|| graphs.bodies().get(&definition))?;
-            let tags = body.target_tags.clone()?;
+            let tags = body.target_tags.clone().unwrap_or_default();
             self.tags_mods_mut()?.base_target_tags = Some(tags);
         }
         let tags = self.tags_mods_mut()?.base_target_tags.as_mut()?;

@@ -488,3 +488,236 @@ fn rejected_play_cannot_install_a_pet_vm_or_commit_delete_self() {
     room.retire_requested_deployables();
     assert!(room.pet(wire).is_none());
 }
+
+#[test]
+fn pet_without_authored_target_tags_can_add_and_remove_lifetime_tags() {
+    use crate::room_script_world::components::ScriptTagsAndModsComponent;
+
+    let case: Value = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/pet-lifetime-tags-v1.json"
+    ))
+    .unwrap();
+    let definition = case["definition"].as_str().unwrap();
+    let def_guid = orpheus_core::parse_guid(definition).unwrap();
+    let granted = orpheus_core::parse_guid(case["granted"].as_str().unwrap()).unwrap();
+    let excluded = orpheus_core::parse_guid(case["excluded"].as_str().unwrap()).unwrap();
+    let tag = &case["granted"];
+    let schema = json!({
+        "version": 1, "missing": [], "bodies": {},
+        "graphs": [
+            graph(79, "STU_3E5D9838", tag, false),
+            graph(80, "STU_3E5D9838", tag, false),
+            graph(81, "STU_85438EDF", tag, false),
+        ],
+        "entities": { (definition): {
+            "name": "Test summon without tags", "weapons": [],
+            "graphs": [{ "graph": 79, "m_75408640": 0 }]
+        }}
+    });
+    let graphs = GraphStore::from_json(&serde_json::to_vec(&schema).unwrap()).unwrap();
+    assert!(graphs.entity_body(def_guid).unwrap().target_tags.is_none());
+
+    let mut room = RoomSimulation::new(Vec::new()).unwrap();
+    room.set_script_graphs(Arc::new(graphs), 1);
+    room.enable_spatial_queries(
+        false,
+        Arc::new(fixture_ground()),
+        RoomSpatialNeeds::EntityTags,
+    );
+    let owner = 0xa000_0101;
+    let wire = next_pet_wire_id();
+    room.spawn_room_pet(
+        owner,
+        0,
+        wire,
+        def_guid,
+        None,
+        [1.0, 0.0, 0.0],
+        0,
+        None,
+        None,
+        1,
+    );
+    let pet_entity = room.actors_index().pet_entities[&wire];
+    let observer = room
+        .world
+        .spawn((
+            ScriptSubjectComponent {
+                entity: owner,
+                ..Default::default()
+            },
+            ScriptOwnerInputComponent::default(),
+        ))
+        .id();
+    let site = Site {
+        entity: wire,
+        instance: 1,
+        graph: 79,
+        node: Some(1),
+    };
+    let sample = |room: &mut RoomSimulation, expected: bool| {
+        let frame = room.capture_spatial_frame(2).unwrap().unwrap();
+        room.world.resource_mut::<ScriptEnvResource>().spatial_frame = Some(Arc::clone(&frame));
+        let host = RoomScriptWorld::new(&mut room.world, observer);
+        let query = Site {
+            entity: owner,
+            ..site
+        };
+        assert_eq!(host.has_target_tag(query, wire, granted), Some(expected));
+        assert_eq!(
+            host.targets_with_tag(query, granted, excluded).unwrap(),
+            if expected { vec![wire] } else { Vec::new() }
+        );
+    };
+
+    // Add tag via STU_3E5D9838 on a body with target_tags: None.
+    let add_instance = room
+        .try_status_script(
+            wire,
+            StatusScriptOp::Attach {
+                graph: 80,
+                source: owner,
+                parameters: None,
+            },
+        )
+        .expect("live pet VM")
+        .unwrap()
+        .unwrap();
+    room.try_status_script(
+        wire,
+        StatusScriptOp::Detach {
+            graph: 80,
+            instance: add_instance,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    {
+        let mut host = RoomScriptWorld::new(&mut room.world, pet_entity);
+        assert_eq!(host.has_target_tag(site, wire, granted), Some(true));
+        // Cross-entity and foreign-site guards remain intact.
+        assert_eq!(host.add_target_tag(site, owner, granted), Some(false));
+        assert_eq!(
+            host.add_target_tag(
+                Site {
+                    entity: owner,
+                    ..site
+                },
+                wire,
+                granted,
+            ),
+            None
+        );
+        // Non-target-tag asset type remains rejected.
+        assert_eq!(host.add_target_tag(site, wire, def_guid), Some(false));
+    }
+    sample(&mut room, true);
+
+    // Remove tag via STU_85438EDF.
+    let remove_instance = room
+        .try_status_script(
+            wire,
+            StatusScriptOp::Attach {
+                graph: 81,
+                source: owner,
+                parameters: None,
+            },
+        )
+        .expect("live pet VM")
+        .unwrap()
+        .unwrap();
+    room.try_status_script(
+        wire,
+        StatusScriptOp::Detach {
+            graph: 81,
+            instance: remove_instance,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    {
+        let host = RoomScriptWorld::new(&mut room.world, pet_entity);
+        assert_eq!(host.has_target_tag(site, wire, granted), Some(false));
+    }
+    assert_eq!(
+        room.world
+            .get::<ScriptTagsAndModsComponent>(pet_entity)
+            .unwrap()
+            .base_target_tags,
+        Some(Default::default())
+    );
+    sample(&mut room, false);
+}
+
+#[test]
+fn pet_rejecting_script_tags_cannot_mutate_lifetime_tags() {
+    use crate::{
+        room_script_world::components::ScriptTagsAndModsComponent, script_init::WorldSpawnsAi,
+    };
+
+    let case: Value = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/pet-lifetime-tags-v1.json"
+    ))
+    .unwrap();
+    let definition = case["definition"].as_str().unwrap();
+    let def_guid = orpheus_core::parse_guid(definition).unwrap();
+    let granted = orpheus_core::parse_guid(case["granted"].as_str().unwrap()).unwrap();
+    let schema = json!({
+        "version": 1, "missing": [], "bodies": {},
+        "graphs": [graph(79, "STU_3E5D9838", &case["granted"], false)],
+        "entities": { (definition): {
+            "name": "Test summon without tags", "weapons": [],
+            "graphs": [{ "graph": 79, "m_75408640": 0 }]
+        }}
+    });
+    let graphs = GraphStore::from_json(&serde_json::to_vec(&schema).unwrap()).unwrap();
+    let mut room = RoomSimulation::new(Vec::new()).unwrap();
+    room.set_script_graphs(Arc::new(graphs), 1);
+    let owner = 0xa000_0101;
+    let wire = next_pet_wire_id();
+    room.spawn_room_pet(
+        owner,
+        0,
+        wire,
+        def_guid,
+        None,
+        [1.0, 0.0, 0.0],
+        0,
+        None,
+        None,
+        1,
+    );
+    let pet_entity = room.actors_index().pet_entities[&wire];
+    room.world.entity_mut(pet_entity).insert((
+        ScriptSubjectComponent {
+            entity: wire,
+            owner,
+            body_definition: def_guid,
+            ..Default::default()
+        },
+        ScriptTagsAndModsComponent::default(),
+    ));
+    let site = Site {
+        entity: wire,
+        instance: 1,
+        graph: 79,
+        node: Some(1),
+    };
+    {
+        let mut host = RoomScriptWorld::new(&mut room.world, pet_entity);
+        assert!(host.request_corpse_retirement(site, wire, false));
+    }
+    assert!(!room.pet(wire).unwrap().accepts_script_tags());
+    {
+        let mut host = RoomScriptWorld::new(&mut room.world, pet_entity);
+        assert_eq!(host.add_target_tag(site, wire, granted), Some(false));
+        assert_eq!(host.remove_target_tag(site, wire, granted), Some(false));
+    }
+    assert!(
+        room.world
+            .get::<ScriptTagsAndModsComponent>(pet_entity)
+            .unwrap()
+            .base_target_tags
+            .is_none()
+    );
+}
