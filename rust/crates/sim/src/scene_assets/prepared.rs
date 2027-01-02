@@ -532,10 +532,23 @@ impl PreparedScene {
         &self.map.practice_health_packs
     }
 
+    /// Read-only capability check: whether this prepared scene has authored
+    /// practice presentation assets and script graphs without an active PvP
+    /// objective round.
+    pub fn practice_presentation_capability(&self) -> bool {
+        self.payload_round().is_none()
+            && self.capture_round().is_none()
+            && self.control_round().is_none()
+            && self.simulation.script_graphs_and_codecs().is_some()
+            && (!self.map.practice_barriers.is_empty() || self.map.hero_target_console.is_some())
+    }
+
     pub fn practice_presentation(
         &self,
     ) -> Option<(&GraphStore, &crate::script_codecs::CodecTable)> {
-        self.simulation.script_graphs_and_codecs()
+        self.practice_presentation_capability()
+            .then(|| self.simulation.script_graphs_and_codecs())
+            .flatten()
     }
 
     pub fn player_in_spawn_room(&self, body: u32) -> bool {
@@ -1075,4 +1088,125 @@ pub(super) fn find_default_practice_target_hero(graphs: &GraphStore) -> Option<u
             .then_some(())?;
         g.nodes.iter().find_map(|n| json_find_stu_hero(&n.fields))
     })
+}
+
+#[cfg(test)]
+mod presentation_capability_tests {
+    use super::*;
+    use crate::{
+        collision_scene::CollisionScene,
+        game_content::{PRACTICE_RANGE_MODE, TargetConsole},
+        script_codecs::CodecTable,
+    };
+
+    #[test]
+    fn scene_presentation_capability_contract_ignores_map_guid_and_gates_delivery() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../fixtures/behavior/scene-presentation-capability-v1.json"
+        ))
+        .expect("parse scene-presentation-capability-v1.json");
+        let cases = fixture["cases"].as_array().unwrap();
+        assert!(cases.len() >= 3);
+
+        let bundle = serde_json::json!({
+            "version": 1, "missing": [], "bodies": {},
+            "graphs": [{
+                "index": 1, "items": 0, "nodes": [], "states": [], "entries": [], "remote": [],
+                "sync_vars": [], "containers": {}, "unknown_nodes": [], "fields": {},
+                "header": {"m_nodesBitCount": 4, "m_statesBitCount": 4,
+                    "m_remoteSyncNodesBitCount": 4, "m_syncVarsBitCount": 4}
+            }]
+        });
+        let graphs = Arc::new(GraphStore::from_json(&serde_json::to_vec(&bundle).unwrap()).unwrap());
+        let codecs = Arc::new(CodecTable::from_json(r#"{"classes":{}}"#).unwrap());
+
+        for case in cases {
+            let id = case["id"].as_str().unwrap();
+            let map_guid = u64::from_str_radix(
+                case["map_guid"].as_str().unwrap().trim_start_matches("0x"),
+                16,
+            )
+            .unwrap();
+            let has_console = case["has_console"].as_bool().unwrap();
+            let has_graphs = case["has_graphs_and_codecs"].as_bool().unwrap();
+            let expected_capable = case["expected_capable"].as_bool().unwrap();
+            let expected_queued = case["expected_queued_records"].as_bool().unwrap();
+
+            let mut simulation = RoomSimulation::new(Vec::new()).unwrap();
+            if has_graphs {
+                simulation.config_mut().script_graphs =
+                    Some((Arc::clone(&graphs), PRACTICE_RANGE_MODE));
+                simulation.set_script_codecs(Arc::clone(&codecs));
+            }
+            let cache = crate::collision_cache::CollisionCache {
+                header: serde_json::from_str(
+                    r#"{"meshes":[],"hulls":0,"models":0,"placements":0,"identifiers":[]}"#,
+                )
+                .unwrap(),
+                meshes: vec![],
+                hulls: vec![],
+                models: vec![],
+                placements: vec![],
+            };
+            let ground =
+                Arc::new(CollisionScene::movement_probe(&cache, &Default::default()).unwrap());
+            let mut map = GameMap::practice_range();
+            map.map_guid = map_guid;
+            map.mode_guid = PRACTICE_RANGE_MODE;
+            if has_console {
+                map.hero_target_console = Some(TargetConsole {
+                    placeable: 0x20,
+                    position: [1.0, 0.0, 0.0],
+                });
+            } else {
+                map.practice_barriers.clear();
+                map.hero_target_console = None;
+            }
+
+            let scene = PreparedScene {
+                return_budget: Default::default(),
+                junkenstein_validation: None,
+                map,
+                custom_slot: None,
+                #[cfg(any(test, feature = "inspector", feature = "test-support"))]
+                movement_cache: String::new(),
+                ground: Arc::clone(&ground),
+                combat_rays: ground,
+                combat_sweeps: None,
+                contacts: None,
+                navigation: None,
+                breakables: Arc::default(),
+                fracture_zones: Arc::default(),
+                controller: Controller::fixture_for_test(),
+                mode_ui: BitWriter::new(),
+                custom_mode: None,
+                initial_board: crate::world::Component {
+                    index: 0,
+                    fields: Vec::new(),
+                },
+                simulation,
+                scripted_bots: 0,
+                movers: Arc::default(),
+                hurt_volumes: Arc::default(),
+                heroes: Arc::default(),
+                pools: Arc::default(),
+                owner_body_factory: None,
+            };
+            assert_eq!(
+                scene.practice_presentation_capability(),
+                expected_capable,
+                "case {id}: capability mismatch"
+            );
+            assert_eq!(
+                scene.practice_presentation().is_some(),
+                expected_capable,
+                "case {id}: practice_presentation mismatch"
+            );
+            assert_eq!(
+                scene.practice_presentation().is_some() && expected_capable,
+                expected_queued,
+                "case {id}: queued mismatch"
+            );
+        }
+    }
 }

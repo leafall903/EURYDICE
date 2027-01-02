@@ -28,7 +28,7 @@ use crate::{
     game_bots::{Bot, BotCatalog, BotWalk},
     game_combat::{ENCOUNTER_INSTANCE, EncounterRegistration, GateState, RoomSimulation},
     game_content::{
-        GameMap, JunkensteinCard, PRACTICE_RANGE_MAP, PRACTICE_RANGE_MODE, SceneCollision,
+        GameMap, JunkensteinCard, PRACTICE_RANGE_MODE, SceneCollision,
     },
     game_controller::Controller,
     game_heroes::{Hero, HeroCatalog},
@@ -93,7 +93,8 @@ pub fn mover_category_for_team(free_for_all: bool, team: u8) -> u16 {
 }
 
 fn is_practice_range(map: &GameMap) -> bool {
-    map.map_guid == PRACTICE_RANGE_MAP && map.mode_guid == PRACTICE_RANGE_MODE
+    (!map.practice_barriers.is_empty() || map.hero_target_console.is_some())
+        && map.mode_guid == PRACTICE_RANGE_MODE
 }
 
 fn authored_mode_variables(graphs: &GraphStore, mode: u64) -> Option<Variables> {

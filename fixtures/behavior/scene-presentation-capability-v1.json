@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "renamed_map_with_practice_capability",
+      "kind": "positive",
+      "map_guid": "0x08000000000004B7",
+      "has_console": true,
+      "has_graphs_and_codecs": true,
+      "expected_capable": true,
+      "expected_queued_records": true
+    },
+    {
+      "id": "practice_map_guid_without_capability",
+      "kind": "negative",
+      "map_guid": "0x08000000000002B8",
+      "has_console": false,
+      "has_graphs_and_codecs": true,
+      "expected_capable": false,
+      "expected_queued_records": false
+    },
+    {
+      "id": "practice_map_guid_without_graphs",
+      "kind": "boundary",
+      "map_guid": "0x08000000000002B8",
+      "has_console": true,
+      "has_graphs_and_codecs": false,
+      "expected_capable": false,
+      "expected_queued_records": false
+    }
+  ]
+}
