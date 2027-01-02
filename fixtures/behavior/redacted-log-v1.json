@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "schema_version": 1,
+  "case_id": "core.log.privacy-boundary-redaction.v1",
+  "scope": "Synthetic public logging privacy boundary covering global unicast IPv4/IPv6 masking, private/loopback preservation, account/secret placeholder redaction, and retention of build version, frame number, and error kind across both stderr and file outputs.",
+  "provenance": {
+    "source": "OpenWatch internal/logx/addresses.go (hideAddresses) + internal/logx/console.go (write) + internal/logx/addresses_test.go (TestAServersLogHidesPlayersAddresses)",
+    "license": "LicenseRef-OpenWatch-Snapshot-1.0",
+    "commit": "45b5c2ce",
+    "extensions": [
+      "Global unicast IPv6 masking (ip-<8hex>)",
+      "Email and account/session field deterministic tagging (acct-<8hex>)",
+      "Password/token/secret literal redaction ([REDACTED])",
+      "Unified redaction sink covering both stderr-formatted output and rotated log file"
+    ]
+  },
+  "inputs": [
+    "[signon] peer=203.0.113.7 account=\"Player#1234\" email=player.one@example.test token=tok_synth_secret build=1.74.0.0.104319 frame=4217 error_kind=Timeout",
+    "[game 203.0.113.7:50123] account_id=acct_987654 session_id=sess_demo_01 password=\"hunter2-synth\" api_key=key_demo_99",
+    "[voice] logged in from 198.51.100.20. ipv6=2001:db8::1 mapped=[::ffff:203.0.113.7]:9",
+    "[lobby] local=10.77.0.2:13724 lan=192.168.1.2 corp=172.16.0.4 loop4=127.0.0.1:5 link4=169.254.1.9 loop6=[::1]:443 link6=fe80::1 ula6=fd12:3456:789a::1 build=1.74.0.0.104319 frame=4218 error_kind=WouldBlock 12.5 ms",
+    "[peer] ipv6_port=[2001:db8::1]:50123 battletag=Synthetic#0001 authorization=Bearer-synth-xyz"
+  ],
+  "forbidden_substrings": [
+    "203.0.113.7",
+    "198.51.100.20",
+    "2001:db8::1",
+    "Player#1234",
+    "player.one@example.test",
+    "tok_synth_secret",
+    "acct_987654",
+    "sess_demo_01",
+    "hunter2-synth",
+    "key_demo_99",
+    "Synthetic#0001",
+    "Bearer-synth-xyz"
+  ],
+  "preserved_substrings": [
+    "10.77.0.2:13724",
+    "192.168.1.2",
+    "172.16.0.4",
+    "127.0.0.1:5",
+    "169.254.1.9",
+    "[::1]:443",
+    "fe80::1",
+    "fd12:3456:789a::1",
+    "build=1.74.0.0.104319",
+    "frame=4217",
+    "frame=4218",
+    "error_kind=Timeout",
+    "error_kind=WouldBlock",
+    "12.5 ms",
+    "[REDACTED]"
+  ]
+}

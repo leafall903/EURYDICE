@@ -159,7 +159,12 @@ pub fn enabled(level: LogLevel) -> bool {
     (level as u8) <= MAX_LEVEL.load(Ordering::Relaxed)
 }
 
+pub use crate::log_redact::redact_line;
+
 /// Format a single structured log line (separated for deterministic unit testing).
+///
+/// The formatted line passes through the unified privacy redaction boundary
+/// (`redact_line`) so `stderr` and file outputs share identical redaction.
 pub fn format_record(level: LogLevel, target: &str, args: fmt::Arguments<'_>) -> String {
     let elapsed = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -168,7 +173,8 @@ pub fn format_record(level: LogLevel, target: &str, args: fmt::Arguments<'_>) ->
     let millis = elapsed.subsec_millis();
     let thread = std::thread::current();
     let thread_name = thread.name().unwrap_or("worker");
-    format!("[{secs}.{millis:03}] [{level}] [{thread_name}] {target}: {args}")
+    let raw = format!("[{secs}.{millis:03}] [{level}] [{thread_name}] {target}: {args}");
+    redact_line(&raw)
 }
 
 /// Emit a formatted log line to `stderr` (and the configured log file, if any)
@@ -240,8 +246,83 @@ macro_rules! log_trace {
 mod tests {
     use super::*;
 
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn unique_temp_dir(prefix: &str) -> PathBuf {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        std::env::temp_dir().join(format!("{prefix}_{unique}"))
+    }
+
+    fn fixture_string_array(json: &str, field: &str) -> Vec<String> {
+        let marker = format!("\"{field}\"");
+        let field_pos = json
+            .find(&marker)
+            .unwrap_or_else(|| panic!("missing fixture field {field}"));
+        let rest = &json[field_pos + marker.len()..];
+        let open_bracket = rest.find('[').expect("missing array open bracket");
+        let chars: Vec<char> = rest[open_bracket + 1..].chars().collect();
+        let mut items = Vec::new();
+        let mut i = 0;
+        while i < chars.len() {
+            match chars[i] {
+                ']' => break,
+                '"' => {
+                    i += 1;
+                    let mut value = String::new();
+                    while i < chars.len() {
+                        match chars[i] {
+                            '\\' => {
+                                i += 1;
+                                if i >= chars.len() {
+                                    break;
+                                }
+                                match chars[i] {
+                                    '"' => value.push('"'),
+                                    '\\' => value.push('\\'),
+                                    'n' => value.push('\n'),
+                                    't' => value.push('\t'),
+                                    other => value.push(other),
+                                }
+                            }
+                            '"' => {
+                                i += 1;
+                                break;
+                            }
+                            ch => value.push(ch),
+                        }
+                        i += 1;
+                    }
+                    items.push(value);
+                    continue;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        items
+    }
+
+    fn collect_tags(text: &str, prefix: &str) -> Vec<String> {
+        let mut tags = Vec::new();
+        let mut search = text;
+        while let Some(idx) = search.find(prefix) {
+            let after = &search[idx + prefix.len()..];
+            if after.len() >= 8 && after.as_bytes()[..8].iter().all(|b| b.is_ascii_hexdigit()) {
+                tags.push(format!("{prefix}{}", &after[..8]));
+                search = &after[8..];
+            } else {
+                search = after;
+            }
+        }
+        tags
+    }
+
     #[test]
     fn log_level_parses_and_filters_monotonically() {
+        let _guard = TEST_LOCK.lock().expect("lock log tests");
         assert_eq!("ERROR".parse::<LogLevel>(), Ok(LogLevel::Error));
         assert_eq!("warn".parse::<LogLevel>(), Ok(LogLevel::Warn));
         assert_eq!("info".parse::<LogLevel>(), Ok(LogLevel::Info));
@@ -268,14 +349,12 @@ mod tests {
 
     #[test]
     fn log_file_tees_records_and_rotates_previous_file() {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("orpheus_log_test_{unique}"));
+        let _guard = TEST_LOCK.lock().expect("lock log tests");
+        let dir = unique_temp_dir("orpheus_log_test");
         let path = dir.join("orpheus_server.log");
         let prev = dir.join("orpheus_server.prev.log");
 
+        set_log_level(LogLevel::Info);
         let opened = set_log_file(&path).expect("open first log");
         assert_eq!(opened, path);
         assert_eq!(log_file_path(), Some(path.clone()));
@@ -290,6 +369,137 @@ mod tests {
         let second_body = fs::read_to_string(&path).expect("read active log");
         assert!(first_body.contains("first run"), "{first_body}");
         assert!(second_body.contains("second run"), "{second_body}");
+
+        if let Err(err) = fs::remove_dir_all(&dir) {
+            eprintln!("test cleanup remove {}: {err}", dir.display());
+        }
+    }
+
+    #[test]
+    fn redacted_log_fixture_masks_sensitive_values_and_preserves_diagnostics() {
+        let _guard = TEST_LOCK.lock().expect("lock log tests");
+        let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/behavior/redacted-log-v1.json");
+        let fixture = fs::read_to_string(&fixture_path).expect("read redacted-log-v1.json");
+        let inputs = fixture_string_array(&fixture, "inputs");
+        let forbidden = fixture_string_array(&fixture, "forbidden_substrings");
+        let preserved = fixture_string_array(&fixture, "preserved_substrings");
+        assert!(!inputs.is_empty());
+
+        let dir = unique_temp_dir("orpheus_log_redact_test");
+        let path = dir.join("orpheus_server.log");
+        set_log_level(LogLevel::Info);
+        set_log_file(&path).expect("open redacted log");
+
+        let mut stderr_lines = String::new();
+        for line in &inputs {
+            let formatted = format_record(LogLevel::Info, "orpheus::net", format_args!("{line}"));
+            assert_eq!(
+                redact_line(&formatted),
+                formatted,
+                "redaction must be idempotent"
+            );
+            stderr_lines.push_str(&formatted);
+            stderr_lines.push('\n');
+            emit(LogLevel::Info, "orpheus::net", format_args!("{line}"));
+        }
+        clear_log_file();
+
+        let file_body = fs::read_to_string(&path).expect("read redacted log file");
+        for (label, output) in [
+            ("stderr", stderr_lines.as_str()),
+            ("file", file_body.as_str()),
+        ] {
+            for secret in &forbidden {
+                assert!(
+                    !output.contains(secret),
+                    "{label} leaked sensitive substring {secret:?}:\n{output}"
+                );
+            }
+            for kept in &preserved {
+                assert!(
+                    output.contains(kept),
+                    "{label} dropped preserved substring {kept:?}:\n{output}"
+                );
+            }
+            let ip_tags = collect_tags(output, "ip-");
+            assert_eq!(
+                ip_tags.len(),
+                6,
+                "{label} expected 6 ip tags (4x v4 incl. mapped, 2x v6), got {ip_tags:?}:\n{output}"
+            );
+            assert_eq!(ip_tags[0], ip_tags[1], "same IPv4 with port shares tag");
+            assert_eq!(ip_tags[0], ip_tags[4], "IPv4-mapped IPv6 shares IPv4 tag");
+            assert_ne!(ip_tags[0], ip_tags[2], "distinct IPv4 gets distinct tag");
+            assert_eq!(ip_tags[3], ip_tags[5], "same IPv6 with port shares tag");
+            assert_ne!(ip_tags[0], ip_tags[3], "IPv6 differs from IPv4 tag");
+
+            let acct_tags = collect_tags(output, "acct-");
+            assert_eq!(
+                acct_tags.len(),
+                5,
+                "{label} expected 5 acct tags, got {acct_tags:?}:\n{output}"
+            );
+        }
+
+        if let Err(err) = fs::remove_dir_all(&dir) {
+            eprintln!("test cleanup remove {}: {err}", dir.display());
+        }
+    }
+
+    #[test]
+    fn redaction_handles_ipv6_canonical_form_and_boundaries() {
+        let compressed = redact_line("peer:2001:db8::1");
+        let expanded = redact_line("peer:2001:0db8:0000:0000::1");
+        assert!(compressed.starts_with("peer:ip-"), "{compressed}");
+        assert_eq!(compressed, expanded, "canonical IPv6 octets must share tag");
+
+        let trailing_dot = redact_line("from 198.51.100.20.");
+        assert!(trailing_dot.starts_with("from ip-"), "{trailing_dot}");
+        assert!(trailing_dot.ends_with('.'), "{trailing_dot}");
+
+        let untouched = "orpheus::log::emit 12:34:56 build=1.74.0.0.104319 ratio=12.5 [::1]:443";
+        assert_eq!(redact_line(untouched), untouched);
+    }
+
+    #[test]
+    fn redaction_respects_level_filtering_and_file_rotation() {
+        let _guard = TEST_LOCK.lock().expect("lock log tests");
+        let dir = unique_temp_dir("orpheus_log_rotate_redact_test");
+        let path = dir.join("orpheus_server.log");
+        let prev = dir.join("orpheus_server.prev.log");
+
+        set_log_level(LogLevel::Warn);
+        set_log_file(&path).expect("open first log");
+        emit(
+            LogLevel::Debug,
+            "orpheus::test",
+            format_args!("filtered 203.0.113.7"),
+        );
+        emit(
+            LogLevel::Warn,
+            "orpheus::test",
+            format_args!("run1 203.0.113.7 frame=10"),
+        );
+
+        set_log_file(&path).expect("rotate log");
+        emit(
+            LogLevel::Error,
+            "orpheus::test",
+            format_args!("run2 2001:db8::1 error_kind=BrokenPipe"),
+        );
+        clear_log_file();
+        set_log_level(LogLevel::Info);
+
+        let first = fs::read_to_string(&prev).expect("read rotated log");
+        let second = fs::read_to_string(&path).expect("read active log");
+        assert!(!first.contains("filtered"), "{first}");
+        assert!(!first.contains("203.0.113.7"), "{first}");
+        assert!(first.contains("ip-"), "{first}");
+        assert!(first.contains("frame=10"), "{first}");
+        assert!(!second.contains("2001:db8::1"), "{second}");
+        assert!(second.contains("ip-"), "{second}");
+        assert!(second.contains("error_kind=BrokenPipe"), "{second}");
 
         if let Err(err) = fs::remove_dir_all(&dir) {
             eprintln!("test cleanup remove {}: {err}", dir.display());

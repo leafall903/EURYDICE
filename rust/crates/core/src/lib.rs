@@ -7,6 +7,7 @@ pub mod debug_control;
 pub mod eventlog;
 pub mod guid;
 pub mod log;
+mod log_redact;
 pub mod motion;
 pub mod paths;
 pub mod seat;
