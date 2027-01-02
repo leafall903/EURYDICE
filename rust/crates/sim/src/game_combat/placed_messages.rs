@@ -732,7 +732,9 @@ mod tests {
             .expect("remount retired wire");
         assert_eq!(
             !room.world.resource::<Receivers>().pending.is_empty(),
-            expected["retired_consumes_stale_messages"].as_bool().unwrap()
+            expected["retired_consumes_stale_messages"]
+                .as_bool()
+                .unwrap()
         );
     }
 }

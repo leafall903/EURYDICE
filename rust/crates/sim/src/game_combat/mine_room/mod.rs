@@ -434,6 +434,7 @@ pub(crate) fn damage_mine_ecs(
             death.frame
         );
         record_mine_end(world, &mine, MineEndKind::Destroyed, death.frame);
+        mine_end::record_retired_mine_wire(world, wire);
         let _ = world.despawn(entity);
     }
     dealt
@@ -658,6 +659,7 @@ fn despawn_mine_wire(world: &mut World, wire: u32) {
     for entity in to_despawn {
         world.despawn(entity);
     }
+    mine_end::record_retired_mine_wire(world, wire);
 }
 
 /// The world hit of a contract-carrying thrown model: deploy the actor
@@ -672,6 +674,7 @@ pub(crate) fn deploy_mine_ecs(
     tick: u32,
 ) -> Result<u32, CombatError> {
     let wire = take_mine_identity(world)?;
+    mine_end::clear_retired_mine_wire(world, wire);
     let MineDeployer {
         owner,
         body,
@@ -778,16 +781,17 @@ pub(crate) fn step_mines_ecs(
 
     // A replaced or departed body and a team change retire the actor;
     // death alone does not, so a mine waits out its owner's death.
-    let stale_mines: Vec<Entity> = world
+    let stale_mines: Vec<(Entity, u32)> = world
         .iter_entities()
         .filter_map(|e| {
             let mine = e.get::<DeployedMineComponent>()?;
             live(mine.owner)
                 .is_none_or(|(body, team)| body != mine.body || team != mine.team)
-                .then_some(e.id())
+                .then_some((e.id(), mine.entity))
         })
         .collect();
-    for entity in stale_mines {
+    for (entity, wire) in stale_mines {
+        mine_end::record_retired_mine_wire(world, wire);
         world.despawn(entity);
     }
 
@@ -816,6 +820,7 @@ pub(crate) fn step_mines_ecs(
     let mut settlement = Vec::new();
     for (mine_ecs, mine) in detonated {
         record_mine_end(world, &mine, MineEndKind::Triggered, tick);
+        mine_end::record_retired_mine_wire(world, mine.entity);
         world.despawn(mine_ecs);
         for (target, pose) in targets(mine.team) {
             if target == mine.owner {
@@ -962,19 +967,23 @@ pub(crate) fn transfer_body_mines_ecs(world: &mut World, old_body: u32, new_body
 
 /// A replaced or removed body retires the mine and poison entities it deployed.
 pub(crate) fn retire_body_mines_ecs(world: &mut World, body: u32) {
-    let to_despawn: Vec<Entity> = world
+    let to_despawn: Vec<(Entity, Option<u32>)> = world
         .iter_entities()
         .filter_map(|e| {
-            let is_mine = e
+            let mine_wire = e
                 .get::<DeployedMineComponent>()
-                .is_some_and(|m| m.body == body);
+                .filter(|m| m.body == body)
+                .map(|m| m.entity);
             let is_poison = e
                 .get::<MinePoisonComponent>()
                 .is_some_and(|p| p.body == body);
-            (is_mine || is_poison).then_some(e.id())
+            (mine_wire.is_some() || is_poison).then_some((e.id(), mine_wire))
         })
         .collect();
-    for entity in to_despawn {
+    for (entity, mine_wire) in to_despawn {
+        if let Some(wire) = mine_wire {
+            mine_end::record_retired_mine_wire(world, wire);
+        }
         world.despawn(entity);
     }
 }

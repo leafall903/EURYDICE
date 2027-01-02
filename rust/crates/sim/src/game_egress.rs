@@ -364,7 +364,8 @@ mod tests {
 
     #[test]
     fn fracture_updates_follow_the_acknowledged_absolute_mask() {
-        let schemas = Schemas::from_json(r#"{"C77F6403":{"20301":[],"20302":[],"20311":[]}}"#).unwrap();
+        let schemas =
+            Schemas::from_json(r#"{"C77F6403":{"20301":[],"20302":[],"20311":[]}}"#).unwrap();
         let transmit = |egress: &mut GameEgress<()>, sequence| {
             let mut rows = Vec::new();
             egress
@@ -738,11 +739,14 @@ mod tests {
         let resend_tick = fixture["resend_tick"].as_u64().unwrap() as u32;
         let old_gen = fixture["old_generation"].as_u64().unwrap();
         let new_gen = fixture["new_generation"].as_u64().unwrap();
-        let peer_a_drops: Vec<bool> = serde_json::from_value(fixture["peer_a_drop_frames"].clone()).unwrap();
-        let peer_b_drops: Vec<bool> = serde_json::from_value(fixture["peer_b_drop_frames"].clone()).unwrap();
+        let peer_a_drops: Vec<bool> =
+            serde_json::from_value(fixture["peer_a_drop_frames"].clone()).unwrap();
+        let peer_b_drops: Vec<bool> =
+            serde_json::from_value(fixture["peer_b_drop_frames"].clone()).unwrap();
         let expected = &fixture["expected"];
 
-        let schemas = Schemas::from_json(r#"{"C77F6403":{"20301":[],"20302":[],"20311":[]}}"#).unwrap();
+        let schemas =
+            Schemas::from_json(r#"{"C77F6403":{"20301":[],"20302":[],"20311":[]}}"#).unwrap();
         let decode_packet = |bytes: &[u8]| -> (u32, Vec<u32>) {
             let mut reader = BitReader::new(bytes);
             let tick = reader.var_a().unwrap();
@@ -774,10 +778,10 @@ mod tests {
         }];
 
         let send_step = |peer: &mut GameEgress<u64>,
-                             seq: u32,
-                             tick: u32,
-                             queued: &[EntityUpdate],
-                             dropped: bool|
+                         seq: u32,
+                         tick: u32,
+                         queued: &[EntityUpdate],
+                         dropped: bool|
          -> Option<(u32, Vec<u32>)> {
             let mut wire_bytes = Vec::new();
             peer.send_frame(

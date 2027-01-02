@@ -408,8 +408,12 @@ fn local_custom_share_code_contract_persists_isolates_collisions_and_rejects_rev
 
     {
         let accounts = Accounts::new(&profiles, &template).unwrap();
-        let a = accounts.get(fixture["creator_a"].as_str().unwrap()).unwrap();
-        let b = accounts.get(fixture["creator_b"].as_str().unwrap()).unwrap();
+        let a = accounts
+            .get(fixture["creator_a"].as_str().unwrap())
+            .unwrap();
+        let b = accounts
+            .get(fixture["creator_b"].as_str().unwrap())
+            .unwrap();
 
         let rec_a = accounts
             .issue_custom_share_code(
@@ -475,8 +479,14 @@ fn local_custom_share_code_contract_persists_isolates_collisions_and_rejects_rev
     );
 
     // Revocation rejects subsequent resolution.
-    let a = restarted.get(fixture["creator_a"].as_str().unwrap()).unwrap();
-    assert!(restarted.revoke_custom_share_code(&a, &code_primary).unwrap());
+    let a = restarted
+        .get(fixture["creator_a"].as_str().unwrap())
+        .unwrap();
+    assert!(
+        restarted
+            .revoke_custom_share_code(&a, &code_primary)
+            .unwrap()
+    );
     let revoked = restarted
         .resolve_custom_share_code(&code_primary, LocalCustomCodeKind::CustomSettings)
         .is_err();
@@ -551,14 +561,16 @@ fn achievement_settlement_contract_deduplicates_replays_failures_and_isolates_ac
         count_item,
         expected["total_unlocked_matching_item"].as_u64().unwrap() as usize
     );
-    assert!(!p1
-        .profile()
-        .unlocked_items
-        .contains(&Value::String(ineligible_item)));
-    assert!(!p1
-        .profile()
-        .unlocked_items
-        .contains(&Value::String(canceled_item)));
+    assert!(
+        !p1.profile()
+            .unlocked_items
+            .contains(&Value::String(ineligible_item))
+    );
+    assert!(
+        !p1.profile()
+            .unlocked_items
+            .contains(&Value::String(canceled_item))
+    );
 
     // 3. Negative: cross-account request rejected without mutating p1 or p2.
     let cross = p1.settle_achievements(&[AchievementGrantRequest {

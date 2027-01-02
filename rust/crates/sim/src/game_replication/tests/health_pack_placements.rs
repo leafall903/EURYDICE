@@ -24,7 +24,7 @@ fn pickup_snapshot(scene: &PreparedScene, entity: u32) -> &Snapshot {
 fn assert_action(scene: &PreparedScene, entity: u32, expected_remote: i32) {
     let snapshot = pickup_snapshot(scene, entity);
     let action = &snapshot.frame_actions.back().unwrap().callout;
-    let (graphs, _) = scene.practice_presentation().unwrap();
+    let (graphs, _) = scene.simulation().script_graphs_and_codecs().unwrap();
     let graph = graphs
         .graph(snapshot.instances[&action.instance].graph)
         .unwrap();

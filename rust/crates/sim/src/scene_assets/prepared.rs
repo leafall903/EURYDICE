@@ -1117,7 +1117,8 @@ mod presentation_capability_tests {
                     "m_remoteSyncNodesBitCount": 4, "m_syncVarsBitCount": 4}
             }]
         });
-        let graphs = Arc::new(GraphStore::from_json(&serde_json::to_vec(&bundle).unwrap()).unwrap());
+        let graphs =
+            Arc::new(GraphStore::from_json(&serde_json::to_vec(&bundle).unwrap()).unwrap());
         let codecs = Arc::new(CodecTable::from_json(r#"{"classes":{}}"#).unwrap());
 
         for case in cases {

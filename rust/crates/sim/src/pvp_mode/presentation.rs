@@ -177,8 +177,9 @@ fn gate_impact_graph(graphs: &GraphStore) -> io::Result<&Graph> {
     resolve_graph(graphs, "gate impact", |g| {
         g.nodes.len() == 3
             && g.states.len() == 1
-            && g.state(0)
-                .is_some_and(|node| node.class == "STUStatescriptStateAnim")
+            && g.state(0).is_some_and(|node| {
+                node.class == "STUStatescriptStateAnim" && g.remote_positions().contains(&node.pos)
+            })
             && g.sync_vars.iter().all(|var| var.0.is_none())
     })
 }

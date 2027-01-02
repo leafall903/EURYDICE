@@ -1077,7 +1077,10 @@ impl RoomScriptWorld<'_> {
                         .candidates()
                         .iter()
                         .filter(|c| {
-                            c.entity != sub.entity && own_team.is_some() && c.team == own_team
+                            c.entity != sub.entity
+                                && own_team.is_some()
+                                && c.team == own_team
+                                && frame.accepts_room_messages(c.entity)
                         })
                         .map(|c| Value::Entity(c.entity))
                         .collect();
@@ -1214,7 +1217,12 @@ impl RoomScriptWorld<'_> {
             frame
                 .candidates()
                 .iter()
-                .filter(|c| c.entity != entity && c.team == Some(team) && in_range(c.position))
+                .filter(|c| {
+                    c.entity != entity
+                        && c.team == Some(team)
+                        && in_range(c.position)
+                        && frame.accepts_room_messages(c.entity)
+                })
                 .map(|c| Value::Entity(c.entity))
                 .collect(),
         )

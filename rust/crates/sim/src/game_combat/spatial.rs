@@ -577,6 +577,12 @@ impl RoomSpatialFrame {
         Some(matches.into_iter().map(|(_, _, entity)| entity).collect())
     }
 
+    pub(crate) fn accepts_room_messages(&self, entity: u32) -> bool {
+        self.script_targets
+            .get(&entity)
+            .is_some_and(|target| target.messages)
+    }
+
     pub(crate) fn actor_eye_position(&self, entity: u32) -> Option<Vec3> {
         self.actor_sample(entity)?.1.eye_position
     }

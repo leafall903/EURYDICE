@@ -48,7 +48,7 @@ fn synthetic_graphs(definition: u64, message: u64, valid_radius: bool) -> Arc<Gr
 struct Launched {
     room: RoomSimulation,
     owner: BodyId,
-    controller: u32,
+    controller: Option<u32>,
     flight: Entity,
     tick: u32,
 }
@@ -91,6 +91,11 @@ impl Launched {
         let mut flight =
             ProjectileFlight::new(profile, origin, direction, Some(fire.frame)).unwrap();
         flight.source_volley = Some(projectile.shot);
+        let impact_spawn = ImpactSpawn {
+            definition,
+            on_spawn_graph,
+        };
+        let arms_on_impact = impact_spawn.arms_on_impact(&graphs, definition);
         let launch = AdmittedFlight {
             expiry_volley: None,
             flight,
@@ -98,10 +103,7 @@ impl Launched {
             launch_frame: fire.frame,
             stun: None,
             hit_effect: None,
-            impact_spawn: Some(ImpactSpawn {
-                definition,
-                on_spawn_graph,
-            }),
+            impact_spawn: Some(impact_spawn),
             mine: None,
             presentation: Some(presentation),
         };
@@ -134,23 +136,33 @@ impl Launched {
         let [ObservedProjectileEvent::Launched { script_actors, .. }] = reports.as_slice() else {
             panic!("expected one native launch");
         };
-        let [Some(controller)] = script_actors.as_slice() else {
-            panic!("one script alias");
-        };
         let (flight, active) = room
             .world
             .query::<(Entity, &AdmittedFlight)>()
             .iter(&room.world)
             .next()
             .unwrap();
-        assert_eq!(active.flight.script_entity, Some(*controller));
-        assert_eq!(room.iter_deployables().count(), 1);
+        let controller = if arms_on_impact {
+            let [None] = script_actors.as_slice() else {
+                panic!("arming-on-impact launch must not allocate a flight script alias");
+            };
+            assert_eq!(active.flight.script_entity, None);
+            assert_eq!(room.iter_deployables().count(), 0);
+            None
+        } else {
+            let [Some(controller)] = script_actors.as_slice() else {
+                panic!("one script alias");
+            };
+            assert_eq!(active.flight.script_entity, Some(*controller));
+            assert_eq!(room.iter_deployables().count(), 1);
+            Some(*controller)
+        };
         assert!(room.initial_deployable_creates().next().is_none());
         assert!(room.take_created().is_empty());
         Self {
             room,
             owner,
-            controller: *controller,
+            controller,
             flight,
             tick: fire.frame,
         }
@@ -167,13 +179,15 @@ impl Launched {
             [FlightOutcome::Ended { impact: true, .. }]
         ));
         assert!(self.room.world.get::<AdmittedFlight>(self.flight).is_none());
-        assert!(self.room.deployable(self.controller).is_none());
-        assert!(
-            self.room
-                .actors_index()
-                .retired_entity_ids
-                .contains(&self.controller)
-        );
+        if let Some(controller) = self.controller {
+            assert!(self.room.deployable(controller).is_none());
+            assert!(
+                self.room
+                    .actors_index()
+                    .retired_entity_ids
+                    .contains(&controller)
+            );
+        }
         assert!(matches!(
             self.room.take_projectile_reports().as_slice(),
             [ObservedProjectileEvent::Completed { impact: true, .. }]
@@ -181,9 +195,14 @@ impl Launched {
         let creates = self.room.take_created();
         assert_eq!(contract()["expected"]["landed_creates"], creates.len());
         let wire = creates[0].entity;
-        assert_ne!(wire, self.controller);
+        if let Some(controller) = self.controller {
+            assert_ne!(wire, controller);
+        }
         assert_eq!(self.room.iter_deployables().count(), 1);
         let dep = self.room.deployable(wire).unwrap();
+        if self.controller.is_none() {
+            assert!(dep.armed_effects.is_some());
+        }
         assert_eq!(dep.owner, self.owner.entity);
         assert_eq!(dep.spawned_tick, self.tick);
         assert!(dep.component.is_none() && dep.native_projectile_token.is_none());
@@ -265,15 +284,16 @@ fn live_or_retiring_controllers_cannot_create_a_second_actor() {
         .world
         .get::<AdmittedFlight>(scene.flight)
         .unwrap();
+    let controller_id = scene.controller.unwrap();
     let controller = scene
         .room
-        .landing_controller(scene.controller, active.token)
+        .landing_controller(controller_id, active.token)
         .unwrap();
     let spawn = active.impact_spawn.unwrap();
     assert!(
         scene
             .room
-            .landing_controller(scene.controller, ProjectileToken::server_only(8102))
+            .landing_controller(controller_id, ProjectileToken::server_only(8102))
             .is_none()
     );
     scene.room.spawn_impact_deployable_with_normal(
@@ -290,7 +310,7 @@ fn live_or_retiring_controllers_cannot_create_a_second_actor() {
     assert!(scene.room.take_created().is_empty());
     scene
         .room
-        .deployable_mut(scene.controller)
+        .deployable_mut(controller_id)
         .unwrap()
         .retirement_requested = true;
     assert!(matches!(
@@ -338,7 +358,7 @@ fn remote_and_termination_listeners_keep_the_original_script_actor() {
         assert!(
             scene
                 .room
-                .deployable(scene.controller)
+                .deployable(scene.controller.unwrap())
                 .unwrap()
                 .projectile_controller_stopped
         );
@@ -365,7 +385,7 @@ fn terrain_rebound_keeps_the_native_flight_until_a_terminal_contact() {
         data["expected"]["wall_rebounds"],
         active.flight.terrain_rebounds()
     );
-    assert!(scene.room.deployable(scene.controller).is_some());
+    assert!(scene.room.deployable(scene.controller.unwrap()).is_some());
     assert!(scene.room.take_created().is_empty());
 }
 
@@ -378,10 +398,11 @@ fn prepared_minefield_lands_with_its_bound_profile_and_creator_rules() {
     let hero = 0x02e0_0000_0000_01ca;
     profile.definition = Some(definition);
     let mut scene = Launched::new(profile, Arc::clone(&graphs), hero);
+    let wire = scene.land();
     let initial = Proximity::from_definition(
         graphs.persistent_projectile(definition).unwrap(),
         Inputs {
-            entity: scene.controller,
+            entity: wire,
             creator: scene.owner.entity,
             frame: scene
                 .room
@@ -396,7 +417,6 @@ fn prepared_minefield_lands_with_its_bound_profile_and_creator_rules() {
         },
     )
     .expect("the native creator and its rules must resolve the landing profile");
-    let wire = scene.land();
     let dep = scene.room.deployable(wire).unwrap();
     let proximity = dep.proximity.as_ref().unwrap();
     assert_eq!(proximity.arm_ticks, 94);

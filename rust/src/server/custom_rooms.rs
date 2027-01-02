@@ -763,12 +763,7 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .map(|row| {
-                (
-                    row["kind"].as_str().unwrap(),
-                    row["text"].as_str().unwrap(),
-                )
-            })
+            .map(|row| (row["kind"].as_str().unwrap(), row["text"].as_str().unwrap()))
             .collect();
 
         let owner: SessionId = 1;
@@ -810,23 +805,27 @@ mod tests {
         // 2. Negative: error on last line leaves running configuration unchanged.
         let mut bad_last = lines.clone();
         bad_last.push(("unknown", "bad trailing line"));
-        assert!(room
-            .apply_native_rule_batch(owner, 2, &mut committed_batches, &bad_last)
-            .is_err());
+        assert!(
+            room.apply_native_rule_batch(owner, 2, &mut committed_batches, &bad_last)
+                .is_err()
+        );
         assert_eq!(room.workshop.as_ref().map(|p| p.rules.len()), before_ptr);
         assert!(!committed_batches.contains(&2));
 
         // 3. Negative/Boundary: unauthorized, duplicate, and over-limit batches never commit.
-        assert!(room
-            .apply_native_rule_batch(intruder, 3, &mut committed_batches, &lines)
-            .is_err());
-        assert!(room
-            .apply_native_rule_batch(owner, 1, &mut committed_batches, &lines)
-            .is_err());
+        assert!(
+            room.apply_native_rule_batch(intruder, 3, &mut committed_batches, &lines)
+                .is_err()
+        );
+        assert!(
+            room.apply_native_rule_batch(owner, 1, &mut committed_batches, &lines)
+                .is_err()
+        );
         let over_limit = vec![("comment", "// pad"); 65];
-        assert!(room
-            .apply_native_rule_batch(owner, 4, &mut committed_batches, &over_limit)
-            .is_err());
+        assert!(
+            room.apply_native_rule_batch(owner, 4, &mut committed_batches, &over_limit)
+                .is_err()
+        );
         assert_eq!(
             committed_batches.len(),
             expected["committed_batches_after_failures"]

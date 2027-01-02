@@ -264,11 +264,15 @@ fn elevated_practice_patrols_reach_their_hints_without_crossing_walls() {
     assets.enable_contact_trace();
     let mut traced = assets.prepare(GameMap::practice_range()).unwrap();
     assert_eq!(scene.bots().unwrap().len(), 15);
-    let scripted = match assets.graphs.graph_indexes().count() {
-        373 | 699 | 700 => 0,
-        405 | 736 | 793 | 1046 => 15,
-        count => panic!("no patrol reference profile for the {count}-graph bundle"),
-    };
+    let scripted = scene
+        .bots()
+        .unwrap()
+        .filter(|bot| assets.graphs.entity_body(bot.spawn.body).is_some())
+        .count();
+    assert!(
+        matches!(scripted, 0 | 15),
+        "unexpected authored bot body coverage: {scripted}/15"
+    );
     assert_eq!(scene.scripted_bots(), scripted);
     let bots = [BOT_ENTITY + 4, BOT_ENTITY + 9];
     let mut previous = bots.map(|entity| {

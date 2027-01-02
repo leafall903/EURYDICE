@@ -14,6 +14,22 @@ use super::{
 use bevy_ecs::world::World;
 use orpheus_core::{log_debug, log_info, log_warn};
 
+pub(super) fn record_retired_mine_wire(world: &mut World, wire: u32) {
+    if let Some(mut index) =
+        world.get_resource_mut::<crate::game_combat::ecs_resources::RoomActorsIndexResource>()
+    {
+        std::sync::Arc::make_mut(&mut index.retired_entity_ids).insert(wire);
+    }
+}
+
+pub(super) fn clear_retired_mine_wire(world: &mut World, wire: u32) {
+    if let Some(mut index) =
+        world.get_resource_mut::<crate::game_combat::ecs_resources::RoomActorsIndexResource>()
+    {
+        std::sync::Arc::make_mut(&mut index.retired_entity_ids).remove(&wire);
+    }
+}
+
 /// The authored end-state variable of a terminal kind: index 0 is the
 /// trigger flag, index 1 the destroyed flag. A one-slot contract (impact
 /// deployables) ends only destroyed.

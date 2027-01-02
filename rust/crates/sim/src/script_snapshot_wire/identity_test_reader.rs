@@ -687,23 +687,21 @@ mod action_view_tests {
                     values: Default::default(),
                 })
                 .collect();
-            let delta = encoder.queue_delta(&mut stream, &snap, kind, 16).unwrap().unwrap();
+            let delta = encoder
+                .queue_delta(&mut stream, &snap, kind, 16)
+                .unwrap()
+                .unwrap();
             reader
                 .read_delta_actions(delta.update.chunk.as_ref().unwrap(), owner, &graphs)
                 .unwrap()
         };
 
         let owner_actions = encode_and_read(View::Owner, DeltaKind::InitialOwner(1), true);
-        let observer_actions = encode_and_read(
-            View::Observer,
-            DeltaKind::Observer { resend: false },
-            false,
-        );
+        let observer_actions =
+            encode_and_read(View::Observer, DeltaKind::Observer { resend: false }, false);
 
-        let want_positions: Vec<u16> = serde_json::from_value(
-            expected["reconstructed_positions"].clone(),
-        )
-        .unwrap();
+        let want_positions: Vec<u16> =
+            serde_json::from_value(expected["reconstructed_positions"].clone()).unwrap();
         let want_owner_raw: Vec<u64> =
             serde_json::from_value(expected["owner_raw_indices"].clone()).unwrap();
         let want_observer_raw: Vec<u64> =
@@ -718,7 +716,10 @@ mod action_view_tests {
             want_positions
         );
         assert_eq!(
-            owner_actions.iter().map(|a| a.raw_index).collect::<Vec<_>>(),
+            owner_actions
+                .iter()
+                .map(|a| a.raw_index)
+                .collect::<Vec<_>>(),
             want_owner_raw
         );
         assert_eq!(

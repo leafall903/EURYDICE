@@ -27,9 +27,7 @@ use crate::{
     contact_world::ContactWorld,
     game_bots::{Bot, BotCatalog, BotWalk},
     game_combat::{ENCOUNTER_INSTANCE, EncounterRegistration, GateState, RoomSimulation},
-    game_content::{
-        GameMap, JunkensteinCard, PRACTICE_RANGE_MODE, SceneCollision,
-    },
+    game_content::{GameMap, JunkensteinCard, PRACTICE_RANGE_MODE, SceneCollision},
     game_controller::Controller,
     game_heroes::{Hero, HeroCatalog},
     game_hitscan::HurtVolumeCatalog,
@@ -740,6 +738,7 @@ impl SceneAssets {
                 .filter_map(|placement| placement.spec.placeable)
                 .collect();
         }
+        self.maps.hydrate_practice_capabilities(&mut map);
         let (junkenstein_gate, junkenstein_anchors) = if map.pve_encounter {
             let (gate, anchors) =
                 read_junkenstein_map(&self.junkenstein_map_world, &map, &self.graphs)?;

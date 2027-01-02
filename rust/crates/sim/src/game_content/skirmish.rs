@@ -152,6 +152,25 @@ impl MapCatalog {
         self.select_skirmish_map(&parse_map_selection(wanted))
     }
 
+    pub(crate) fn hydrate_practice_capabilities(&self, map: &mut GameMap) {
+        if map.mode_guid != PRACTICE_RANGE_MODE {
+            return;
+        }
+        let Some(entry) = self.entries.get(&map.map_guid) else {
+            return;
+        };
+        if map.practice_barriers.is_empty() {
+            map.practice_barriers = entry
+                .practice_room_placeables
+                .iter()
+                .filter_map(RawBarrier::entry)
+                .collect();
+        }
+        if map.hero_target_console.is_none() {
+            map.hero_target_console = entry.hero_target_console;
+        }
+    }
+
     /// The map imported Workshop modes play on. Found by identity: display names follow the
     /// language of the client install.
     pub fn workshop_map(&self) -> Option<GameMap> {

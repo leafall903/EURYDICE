@@ -15,8 +15,6 @@ use std::{
 
 use indexmap::IndexMap;
 
-#[cfg(any(test, feature = "inspector"))]
-use super::MAX_DEBUG_ACTORS;
 use super::{
     CareerRecorder, FaultRecord, INPUT_PER_PEER, INPUT_PER_TURN, MatchId, Room, RoomError,
     RoomStage, guard_room, leave_message,
@@ -37,6 +35,8 @@ use crate::{
 
 pub(super) const MAX_RECENT_FAULTS: usize = 64;
 
+#[cfg(any(test, feature = "inspector"))]
+mod debug;
 mod load;
 #[cfg(test)]
 mod load_tests;
@@ -395,7 +395,9 @@ impl ResidentRoom {
             let wait = due.saturating_sub(self.tables.start.elapsed());
             let idle_start = self.stage_metrics.as_ref().map(|_| self.stage_clock.now());
             let msg = rx.recv_timeout(wait);
-            if let (Some(m), Some(t)) = (&mut self.stage_metrics, idle_start) { m.record_idle(self.stage_clock.now().saturating_duration_since(t)); }
+            if let (Some(m), Some(t)) = (&mut self.stage_metrics, idle_start) {
+                m.record_idle(self.stage_clock.now().saturating_duration_since(t));
+            }
             match msg {
                 Ok(cmd) => self.handle_command(cmd),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -907,7 +909,9 @@ impl ResidentRoom {
                 if let (Some(timing), Some(start)) = (&mut self.timing, began) {
                     let elapsed = self.stage_clock.now().saturating_duration_since(start);
                     timing.simulation_us.record(elapsed);
-                    if let Some(m) = &mut self.stage_metrics { m.record_simulation(elapsed); }
+                    if let Some(m) = &mut self.stage_metrics {
+                        m.record_simulation(elapsed);
+                    }
                 }
                 if !self.alive {
                     return;
@@ -1127,8 +1131,12 @@ impl ResidentRoom {
             });
             if let (Some(timing), Some(start), Some(ok)) = (&mut self.timing, began, sent) {
                 let elapsed = self.stage_clock.now().saturating_duration_since(start);
-                if ok { timing.peer_frame_us.record(elapsed); }
-                if let Some(m) = &mut self.stage_metrics { m.record_delivery(ok, elapsed); }
+                if ok {
+                    timing.peer_frame_us.record(elapsed);
+                }
+                if let Some(m) = &mut self.stage_metrics {
+                    m.record_delivery(ok, elapsed);
+                }
             }
             if !self.alive {
                 return;
@@ -1140,19 +1148,33 @@ impl ResidentRoom {
 
     fn handle_command(&mut self, command: RoomCommand) {
         match command {
-            RoomCommand::Receive { received, now, queued_at } => {
-                if let (Some(m), Some(q)) = (&mut self.stage_metrics, queued_at) { m.record_queue_wait(self.stage_clock.now().saturating_duration_since(q)); }
+            RoomCommand::Receive {
+                received,
+                now,
+                queued_at,
+            } => {
+                if let (Some(m), Some(q)) = (&mut self.stage_metrics, queued_at) {
+                    m.record_queue_wait(self.stage_clock.now().saturating_duration_since(q));
+                }
                 self.dispatch_receive(received, now, queued_at);
             }
             RoomCommand::Expire { connection, reason } => {
-                orpheus_core::log_warn!("game_service", "game peer {connection:08X} expired: {reason:?}");
+                orpheus_core::log_warn!(
+                    "game_service",
+                    "game peer {connection:08X} expired: {reason:?}"
+                );
                 self.retire_member(connection);
             }
             RoomCommand::RetireMember { connection, reply } => {
                 self.retire_member(connection);
                 if reply.send(()).is_err() { /* disconnected */ }
             }
-            RoomCommand::SendHome { connection, now, reason, reply } => {
+            RoomCommand::SendHome {
+                connection,
+                now,
+                reason,
+                reply,
+            } => {
                 self.send_home(connection, now, reason);
                 if reply.send(()).is_err() { /* disconnected */ }
             }
@@ -1362,80 +1384,12 @@ impl ResidentRoom {
                 control_enabled,
                 reply,
             } => {
-                let id = self.id;
-                let room_clock_frame = self.clock.frame();
-                let timing = self.timing.clone();
-                let snapshot = self
-                    .run_stage(RoomStage::Debug, None, |room| {
-                        let Some(world) = &room.world else {
-                            return Ok(None);
-                        };
-                        let bots = world.scene.bot_actors()?;
-                        let truncated = bots.len() > MAX_DEBUG_ACTORS;
-                        let mut actors: Vec<_> = bots.take(MAX_DEBUG_ACTORS).collect();
-                        actors.sort_unstable_by_key(|actor| actor.entity);
-                        let simulation = world.scene.simulation();
-                        let physics = simulation.debug_physics()?;
-                        let navigation = simulation.debug_navigation()?;
-                        let (scripts, scripts_truncated) = simulation.debug_scripts()?;
-                        let workshop = simulation.workshop_status();
-                        #[cfg(feature = "lua-mods")]
-                        let lua_mods = simulation.mod_stack_status();
-                        #[cfg(not(feature = "lua-mods"))]
-                        let lua_mods = Vec::new();
-                        Ok(Some((
-                            game_debug::Room {
-                                id: format!("{:016X}{:016X}", id[0], id[1]),
-                                timing,
-                                map: format!("{:016X}", room.map.map_guid),
-                                name: room.map.name.clone(),
-                                actors,
-                                encounter: simulation.encounter_debug(),
-                                ai_generation: Some(world.patrol_generation),
-                                control: control_enabled.then(|| room.debug_control.status()),
-                                physics,
-                                navigation,
-                                scripts,
-                                scripts_truncated,
-                                workshop,
-                                lua_mods,
-                                pets: simulation.debug_pets(),
-                                barriers: simulation.debug_barriers(),
-                                recent_explosions: simulation.debug_explosions(),
-                                recent_defense_events: simulation.debug_defense_events(),
-                            },
-                            truncated,
-                            room_clock_frame,
-                        )))
-                    })
-                    .flatten();
+                let snapshot = self.debug_snapshot(control_enabled);
                 if reply.send(snapshot).is_err() { /* receiver disconnected */ }
             }
             #[cfg(feature = "inspector")]
             RoomCommand::DebugActors { reply } => {
-                let id = self.id;
-                let room_clock_frame = self.clock.frame();
-                let snapshot = self
-                    .run_stage(RoomStage::Debug, None, |room| {
-                        let Some(world) = &room.world else {
-                            return Ok(None);
-                        };
-                        let bots = world.scene.bot_actors()?;
-                        let truncated = bots.len() > MAX_DEBUG_ACTORS;
-                        let mut actors: Vec<_> = bots.take(MAX_DEBUG_ACTORS).collect();
-                        actors.sort_unstable_by_key(|actor| actor.entity);
-                        Ok(Some((
-                            game_debug::ActorsRoom {
-                                id: format!("{:016X}{:016X}", id[0], id[1]),
-                                map: format!("{:016X}", room.map.map_guid),
-                                sim_tick: room.sim_tick(room_clock_frame),
-                                actors,
-                            },
-                            truncated,
-                            room_clock_frame,
-                        )))
-                    })
-                    .flatten();
+                let snapshot = self.debug_actors();
                 if reply.send(snapshot).is_err() { /* receiver disconnected */ }
             }
             #[cfg(any(test, feature = "inspector"))]

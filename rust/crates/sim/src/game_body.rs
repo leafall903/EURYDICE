@@ -457,10 +457,9 @@ mod tests {
                 }
             }
         });
-        let graphs = crate::script_graph::GraphStore::from_json(
-            &serde_json::to_vec(&bundle).unwrap(),
-        )
-        .unwrap();
+        let graphs =
+            crate::script_graph::GraphStore::from_json(&serde_json::to_vec(&bundle).unwrap())
+                .unwrap();
         let body = graphs.bodies().get(&0x0400_0000_0000_0001).unwrap();
         let hero = Hero {
             guid: 0x02E0_0000_0000_006E,
