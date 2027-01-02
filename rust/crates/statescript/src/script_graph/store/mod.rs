@@ -764,6 +764,7 @@ pub struct EntityCreateComponents {
     pub has_contact_set: bool,
     pub has_pet: bool,
     pub has_skin_override: bool,
+    pub has_movement: bool,
 }
 
 impl EntityCreateComponents {
@@ -772,6 +773,7 @@ impl EntityCreateComponents {
     pub const BIT_CONTACT_SET: u8 = 1 << 2;
     pub const BIT_PET: u8 = 1 << 3;
     pub const BIT_SKIN_OVERRIDE: u8 = 1 << 4;
+    pub const BIT_MOVEMENT: u8 = 1 << 5;
 
     pub const fn from_bits(bits: u8) -> Self {
         Self {
@@ -780,6 +782,7 @@ impl EntityCreateComponents {
             has_contact_set: bits & Self::BIT_CONTACT_SET != 0,
             has_pet: bits & Self::BIT_PET != 0,
             has_skin_override: bits & Self::BIT_SKIN_OVERRIDE != 0,
+            has_movement: bits & Self::BIT_MOVEMENT != 0,
         }
     }
 
@@ -802,6 +805,11 @@ impl EntityCreateComponents {
             } else {
                 0
             })
+            | (if self.has_movement {
+                Self::BIT_MOVEMENT
+            } else {
+                0
+            })
     }
 
     pub fn from_component_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Self {
@@ -815,6 +823,9 @@ impl EntityCreateComponents {
                 crate::schema::classes::OWNER_WIRE_DESCRIPTOR => out.has_skin_override = true,
                 _ => {}
             }
+            if crate::clientcomp::builds(name, crate::clientcomp::MOVEMENT) {
+                out.has_movement = true;
+            }
         }
         out
     }
@@ -826,16 +837,18 @@ impl EntityCreateComponents {
             has_contact_set: self.has_contact_set || other.has_contact_set,
             has_pet: self.has_pet || other.has_pet,
             has_skin_override: self.has_skin_override || other.has_skin_override,
+            has_movement: self.has_movement || other.has_movement,
         }
     }
 
-    /// Entities carrying `STU_50BA775C` or `STUCharacterMoverComponent` require
+    /// Entities carrying `STU_50BA775C`, `STUCharacterMoverComponent`, or any
+    /// component transitively building movement state component `28` require
     /// `OP_CREATE` `WITH_MOVEMENT` (anchored to the current tick) so the retail
     /// client initializes their mover/physics timeline at the spawn transform
-    /// rather than world origin `(0, 0, 0)`. Entities without either component
-    /// must not receive `WITH_MOVEMENT` when unattached.
+    /// rather than world origin `(0, 0, 0)`. Entities without any mover
+    /// component must not receive `WITH_MOVEMENT` when unattached.
     pub const fn requires_create_movement(self) -> bool {
-        self.has_50ba775c || self.has_character_mover
+        self.has_50ba775c || self.has_character_mover || self.has_movement
     }
 
     /// Solid mover-driven deployables (`STUContactSetComponent` with

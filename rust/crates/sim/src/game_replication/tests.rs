@@ -26,6 +26,7 @@ use std::sync::{
 mod body_transfer;
 mod capture;
 mod capture_credit;
+mod clientcomp_gating;
 mod control;
 pub(crate) mod encounter_gate_loss;
 mod health_pack_placements;

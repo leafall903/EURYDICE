@@ -666,6 +666,44 @@ impl GraphStore {
         flags
     }
 
+    /// Returns the authored STU component class list for `definition`, if recorded.
+    pub fn entity_component_classes(&self, definition: u64) -> Option<&BTreeSet<String>> {
+        self.entities
+            .get(&definition)
+            .or_else(|| self.bodies.get(&definition))
+            .map(|body| &body.components)
+            .filter(|c| !c.is_empty())
+            .or_else(|| {
+                self.persistent_projectiles
+                    .get(&definition)
+                    .map(|p| &p.components)
+                    .filter(|c| !c.is_empty())
+            })
+            .or_else(|| {
+                self.enemy_body(definition)
+                    .map(|e| &e.components)
+                    .filter(|c| !c.is_empty())
+            })
+    }
+
+    /// Whether the retail client builds `definition` with movement component `28`.
+    /// Definitions without a recorded component list return `true` (OpenWatch `clientcomp.HasMovement`).
+    pub fn entity_has_movement(&self, definition: u64) -> bool {
+        match self.entity_component_classes(definition) {
+            Some(classes) => crate::clientcomp::has_movement(classes),
+            None => true,
+        }
+    }
+
+    /// Whether a server-created entity of `definition` carries wire component `index`,
+    /// including implicit `CREATE_ADDS` (`22` -> `25`, `26`, `97`).
+    pub fn entity_created_component(&self, definition: u64, index: u8) -> bool {
+        match self.entity_component_classes(definition) {
+            Some(classes) => crate::clientcomp::created(classes, index),
+            None => true,
+        }
+    }
+
     pub(crate) fn is_projected_message_topic(&self, id: u64) -> bool {
         self.projected_message_topics.contains(&id)
     }

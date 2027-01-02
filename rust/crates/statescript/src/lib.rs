@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::let_underscore_must_use)]
 
+pub mod clientcomp;
 pub mod compile;
 pub mod schema;
 pub mod script_codecs;

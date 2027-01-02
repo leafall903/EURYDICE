@@ -217,6 +217,11 @@ impl RoomSimulation {
             .collect::<io::Result<Vec<_>>>()?;
         updates.extend(self.ultimate_station_creates());
         updates.extend(self.initial_deployable_creates());
+        if let Some((graphs, _)) = self.config().script_graphs.as_ref() {
+            for update in &mut updates {
+                crate::game_replication::delivery::gate_create_movement(update, graphs);
+            }
+        }
         Ok(updates)
     }
 

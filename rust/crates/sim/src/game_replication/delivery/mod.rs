@@ -1345,3 +1345,20 @@ impl WorldDelivery {
         }
     }
 }
+
+/// Strip an embedded movement block from an `OP_CREATE` record when the
+/// retail client would not construct movement component `28` for the entity's
+/// definition (preventing client fatal error `0x40135`: "Missing movement
+/// component").
+///
+/// Definitions without an authored component list (e.g. hero bodies) are left
+/// untouched per [`crate::clientcomp::has_movement`].
+pub fn gate_create_movement(update: &mut EntityUpdate, graphs: &crate::script_graph::GraphStore) {
+    if let Some(Operation::Create(create)) = &mut update.operation {
+        if create.movement.is_some() && !graphs.entity_has_movement(create.definition) {
+            create.movement = None;
+            create.flags &= !crate::world::WITH_MOVEMENT;
+            create.frame_lead = None;
+        }
+    }
+}
