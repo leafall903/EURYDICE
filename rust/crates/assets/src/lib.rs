@@ -16,6 +16,7 @@ pub mod enriched;
 pub mod game_params;
 pub mod graphs;
 pub mod guid_names;
+pub mod hero_options;
 pub mod heroes;
 mod install;
 pub mod junkenstein;
@@ -276,6 +277,11 @@ pub const DERIVATIONS: &[Derivation] = &[
         name: "onfire",
         deps: &[],
         derive: onfire::derive,
+    },
+    Derivation {
+        name: "hero_options",
+        deps: &[],
+        derive: hero_options::derive,
     },
 ];
 
