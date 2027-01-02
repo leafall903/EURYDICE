@@ -288,6 +288,105 @@ fn unannounced_link_loss_still_retires_the_faulty_room() {
 }
 
 #[test]
+fn leaving_peer_link_removed_without_pending_flag_retires_only_that_peer() {
+    let case = contract();
+    let mut session = Session::new(case["input"]["peers"].as_u64().unwrap() as usize);
+    let leaving = session.clients[0].connection;
+    let survivor = session.clients[1].connection;
+    let tables = session.actor.tables.clone();
+    let (tx, rx) = mpsc::channel();
+    *tables.seat_lifecycle_sink.lock().unwrap() = Some(Arc::new(move |event| {
+        tx.send((event.connection, event.kind)).unwrap();
+    }));
+
+    session
+        .actor
+        .send_home(leaving, Duration::ZERO, "lobby released seat");
+    assert!(session.actor.leaving.contains(&leaving));
+    {
+        let mut links = tables.links.lock().unwrap();
+        assert!(links.revoke(leaving));
+        assert!(!links.retirement_pending(leaving));
+        assert!(links.sender(leaving).is_none());
+    }
+
+    session.actor.tick(Duration::from_millis(80), 1);
+    assert!(session.actor.alive);
+    assert!(!session.actor.order.contains_key(&leaving));
+    assert!(!session.actor.leaving.contains(&leaving));
+    assert!(session.actor.order.contains_key(&survivor));
+    assert!(!tables.routes.read().unwrap().contains_key(&leaving));
+    assert!(tables.routes.read().unwrap().contains_key(&survivor));
+    assert!(tables.recent_faults.lock().unwrap().is_empty());
+    assert_eq!(
+        rx.try_iter().collect::<Vec<_>>(),
+        [(leaving, SeatLifecycleKind::Disconnected)]
+    );
+    let packet = session.clients[1].receive();
+    assert_eq!(
+        case["expected"]["survivor_first_message"],
+        messages(&tables.schemas, &packet)[0].message.id
+    );
+    assert!(tables.links.lock().unwrap().sender(survivor).is_some());
+}
+
+#[test]
+fn state_runtime_skips_retiring_peer_and_faults_on_missing_active_link() {
+    use crate::game_service::{UdpSocket, tests::receive_request};
+
+    let socket = UdpSocket::bind(local()).unwrap();
+    let server_addr = socket.local_addr().unwrap();
+    let mut state = State::new(Arc::new(fixture()), PatrolScript::load().unwrap());
+    let tickets = state
+        .open_match(
+            MATCH,
+            GameMap::practice_range(),
+            (0..2).flat_map(|_| player()).collect(),
+            None,
+            Duration::ZERO,
+        )
+        .unwrap();
+    let mut clients: Vec<_> = tickets
+        .iter()
+        .map(|ticket| Client::new(server_addr, ticket))
+        .collect();
+    for client in &mut clients {
+        client.send(SYN, Vec::new());
+        receive_request(&mut state, &socket, Duration::ZERO);
+        let reply = client.receive();
+        assert!(client.window.accept(reply.seq));
+        client.send(ACK, Vec::new());
+        receive_request(&mut state, &socket, Duration::ZERO);
+    }
+    let retiring = clients[0].connection;
+    let active = clients[1].connection;
+
+    state
+        .send_home(retiring, Duration::ZERO, "lobby released seat")
+        .unwrap();
+    let expired = state.links.expire_for_rooms(LEAVE_GRACE);
+    assert_eq!(expired.len(), 1);
+    assert_eq!(expired[0].connection, retiring);
+    assert!(state.links.retirement_pending(retiring));
+    assert!(state.links.sender(retiring).is_none());
+
+    state.tick(&socket, LEAVE_GRACE, 1).unwrap();
+    assert!(state.rooms.contains_key(&MATCH));
+    assert!(state.order.contains_key(&active));
+    let _packet = clients[1].receive();
+
+    assert!(state.links.revoke(active));
+    assert!(!state.links.retirement_pending(active));
+    let error = state
+        .tick(&socket, LEAVE_GRACE + Duration::from_millis(16), 1)
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        super::super::WorkerError::Routing("scheduled peer has no active link")
+    ));
+}
+
+#[test]
 fn reported_exit_joins_without_shutdown_and_active_handles_stop_once() {
     let case: Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),

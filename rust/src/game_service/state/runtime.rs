@@ -597,6 +597,9 @@ impl State {
             // Sender borrows only this connection, never the routing map. It is
             // discarded and revoked along with the room on a caught panic.
             let Some(sender) = self.links.sender(connection) else {
+                if self.links.retirement_pending(connection) {
+                    continue;
+                }
                 return Err(WorkerError::Routing("scheduled peer has no active link"));
             };
             let Some(room) = self.rooms.get_mut(&id) else {

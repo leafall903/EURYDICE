@@ -5,7 +5,7 @@
 //! with `guard_room` (`catch_unwind`) fault isolation and atomic link/route cleanup.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     io,
     net::UdpSocket as StdUdpSocket,
     sync::{Arc, Mutex, RwLock, mpsc},
@@ -281,6 +281,7 @@ struct ResidentRoom {
     tables: SharedRouterTables,
     clock: GameClock,
     order: IndexMap<u32, ()>,
+    leaving: HashSet<u32>,
     next_input_peer: Option<u32>,
     alive: bool,
     timing: Option<Box<RoomTiming>>,
@@ -311,6 +312,7 @@ impl ResidentRoom {
             tables,
             clock: GameClock::default(),
             order: IndexMap::new(),
+            leaving: HashSet::new(),
             next_input_peer: None,
             alive: true,
         }
@@ -480,6 +482,7 @@ impl ResidentRoom {
     fn retire_all_links(&mut self) {
         self.revoke_links(None);
         self.order.clear();
+        self.leaving.clear();
         self.next_input_peer = None;
         self.room.members.clear();
     }
@@ -564,6 +567,7 @@ impl ResidentRoom {
             );
             self.revoke_links(Some(connection));
             self.remove_order(connection);
+            self.leaving.remove(&connection);
             if self.room.members.is_empty() {
                 self.alive = false;
             }
@@ -578,6 +582,7 @@ impl ResidentRoom {
             .ok()
             .is_some_and(|mut links| links.begin_leaving(connection, now));
         if begin {
+            self.leaving.insert(connection);
             orpheus_core::log_warn!(
                 "game_service",
                 "game peer {connection:08X} sent home: {reason}"
@@ -1037,6 +1042,8 @@ impl ResidentRoom {
             let links = Arc::clone(&self.tables.links);
             let tx_socket = Arc::clone(&self.tables.tx_socket);
             let schemas = Arc::clone(&self.tables.schemas);
+            let is_leaving = self.leaving.contains(&connection);
+            let mut retire_leaving = false;
             let began = self.timing.as_ref().map(|_| self.stage_clock.now());
             let sent = self.run_stage(RoomStage::Send, Some(connection), |room| {
                 room.with_peer(connection, |room, peer, _| {
@@ -1102,10 +1109,14 @@ impl ResidentRoom {
                                     RoomError::Invariant("link table lock poisoned")
                                 })?;
                                 let Some(mut sender) = guard.sender(connection) else {
-                                    // The router can retire the link mid-tick. Do not
-                                    // commit a frame or detach the peer ahead of the
-                                    // queued terminal command (which may carry an ACK).
+                                    // The router can retire the link mid-tick, or a leaving peer's
+                                    // link may be gone before the room drains retirement. Do not
+                                    // commit a frame or fire a room-fatal invariant on survivors.
                                     if guard.retirement_pending(connection) {
+                                        return Err(FrameSendError::Retiring);
+                                    }
+                                    if is_leaving {
+                                        retire_leaving = true;
                                         return Err(FrameSendError::Retiring);
                                     }
                                     return Err(FrameSendError::Fault(RoomError::Invariant(
@@ -1137,6 +1148,9 @@ impl ResidentRoom {
                 if let Some(m) = &mut self.stage_metrics {
                     m.record_delivery(ok, elapsed);
                 }
+            }
+            if retire_leaving {
+                self.retire_member(connection);
             }
             if !self.alive {
                 return;
