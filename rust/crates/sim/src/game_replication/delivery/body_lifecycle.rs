@@ -919,6 +919,14 @@ impl WorldDelivery {
             .map_err(invalid)?;
         self.controller_allow_select = allow;
         self.push(Record::script(chunk, !self.select_open));
+        // Mirror `allow` into controller component 74 field 6 (`in_spawn_room`) so
+        // the client's "Press H to Change Hero" prompt and `0x288B` hero-select gate
+        // track spawn-room entry/exit alongside the script sync variable.
+        // Provenance: OpenWatch internal/game/match/controllergraph.go (InSpawnRoom).
+        self.push(Record {
+            update: crate::match_scene::player_in_spawn_room_update(self.owner, allow),
+            delivery: Delivery::Baseline,
+        });
         self.remove_stale();
         Ok(())
     }

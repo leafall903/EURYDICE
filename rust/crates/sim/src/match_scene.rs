@@ -224,6 +224,31 @@ pub fn player_seat_update(
     })
 }
 
+/// Update controller component 74 field 6 (`in_spawn_room`), the byte read by
+/// both the client HUD ("Press H to Change Hero") and hero-select graph `0x288B`.
+///
+/// Provenance: `OpenWatch internal/game/match/controllergraph.go` (`InSpawnRoom`).
+pub fn player_in_spawn_room_update(entity: u32, in_spawn_room: bool) -> EntityUpdate {
+    use ComponentValue::*;
+    EntityUpdate {
+        entity,
+        operation: Some(Operation::Update(vec![fields(
+            74,
+            vec![
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(U8(u8::from(in_spawn_room))),
+                None,
+            ],
+        )])),
+        ..Default::default()
+    }
+}
+
 pub fn mode_create(mode: u64, preset: u64) -> EntityUpdate {
     create(
         GAME_MODE_ENTITY,
@@ -1322,6 +1347,32 @@ mod tests {
             assert!(
                 instances[0].states.len() >= 2,
                 "expected 06DF + phase message active for {mode:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn player_in_spawn_room_update_sets_component_74_field_6_only() {
+        for (inside, expected) in [(true, 1u8), (false, 0u8)] {
+            let update = player_in_spawn_room_update(0x0001_0001, inside);
+            assert_eq!(update.entity, 0x0001_0001);
+            let Some(Operation::Update(comps)) = update.operation else {
+                panic!("expected Operation::Update");
+            };
+            assert_eq!(comps.len(), 1);
+            assert_eq!(comps[0].index, 74);
+            assert_eq!(
+                comps[0].fields,
+                vec![
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(ComponentValue::U8(expected)),
+                    None,
+                ]
             );
         }
     }

@@ -150,12 +150,31 @@ pub fn unrotate_vec(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
 }
 
 pub(crate) fn placement_movement(position: [f64; 3], rotation: [f64; 4]) -> crate::world::Movement {
+    placement_movement_scaled(position, rotation, None)
+}
+
+/// Build the initial movement state of a placed map object, including its
+/// uniform scale in `speed_scale` (the client draws movement-driven pieces
+/// from the state's scale float, not the placeable's create transform).
+///
+/// Provenance: `OpenWatch internal/game/match/statics.go` (`placedRecord`)
+/// and `docs/MAP-OBJECTS.md`.
+pub(crate) fn placement_movement_scaled(
+    position: [f64; 3],
+    rotation: [f64; 4],
+    scale: Option<[f64; 3]>,
+) -> crate::world::Movement {
     let [x, y, z] = rotate_vec(rotation, [0.0, 0.0, 1.0]);
     let units = 65536.0 / std::f64::consts::TAU;
+    let speed_scale = match scale {
+        Some([sx, sy, sz]) if sx.is_finite() && sx > 0.0 && sx == sy && sx == sz => sx as f32,
+        _ => 1.0,
+    };
     crate::world::Movement {
         position,
         yaw: i32::from((x.atan2(z) * units).round_ties_even() as i32 as i16),
         body_pitch: ((-y).atan2(x.hypot(z)) * units).round_ties_even() as i32,
+        speed_scale,
         ..Default::default()
     }
 }

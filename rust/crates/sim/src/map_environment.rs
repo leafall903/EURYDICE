@@ -309,6 +309,12 @@ pub struct SpawnRoomVisual {
     pub graph: u32,
     pub hidden: [bool; 2],
     pub(crate) modes: Option<Vec<String>>,
+    #[serde(default)]
+    pub position: Option<[f64; 3]>,
+    #[serde(default)]
+    pub rotation: Option<[f64; 4]>,
+    #[serde(default)]
+    pub scale: Option<[f64; 3]>,
 }
 
 impl SpawnRoomVisual {
@@ -316,6 +322,19 @@ impl SpawnRoomVisual {
         self.modes
             .as_ref()
             .is_none_or(|modes| modes.iter().any(|value| parse_guid(value) == Some(mode)))
+    }
+
+    /// Initial movement record carrying authored position, rotation, and
+    /// uniform scale so barrier films and signs render at their placed pose.
+    ///
+    /// Provenance: `OpenWatch docs/MAP-OBJECTS.md` & `internal/game/match/statics.go`
+    /// (`placedMovement` / `placedRecord`).
+    pub(crate) fn initial_movement(&self) -> Option<crate::world::Movement> {
+        let position = self.position?;
+        let rotation = self.rotation.unwrap_or([0.0, 0.0, 0.0, 1.0]);
+        Some(crate::room_primitives::placement_movement_scaled(
+            position, rotation, self.scale,
+        ))
     }
 }
 
@@ -1216,5 +1235,36 @@ mod hero_room_tests {
         // Non-finite input is never reported barred.
         let (_out, barred) = env.barred_query([f64::NAN, 0.0, 0.0], [0.0, -20.0, 0.0]);
         assert!(!barred);
+    }
+
+    #[test]
+    fn spawn_room_visual_initial_movement_carries_uniform_scale() {
+        let uniform = SpawnRoomVisual {
+            placeable: 17,
+            graph: 0x00F6,
+            hidden: [false, true],
+            modes: None,
+            position: Some([12.5, 3.0, -8.25]),
+            rotation: Some([0.0, 0.0, 0.0, 1.0]),
+            scale: Some([0.625, 0.625, 0.625]),
+        };
+        let mv = uniform.initial_movement().unwrap();
+        assert_eq!(mv.position, [12.5, 3.0, -8.25]);
+        assert!((mv.speed_scale - 0.625).abs() < 1e-6);
+
+        let non_uniform = SpawnRoomVisual {
+            scale: Some([0.5, 1.0, 0.5]),
+            ..uniform.clone()
+        };
+        let mv = non_uniform.initial_movement().unwrap();
+        assert!((mv.speed_scale - 1.0).abs() < 1e-6);
+
+        let no_pose = SpawnRoomVisual {
+            position: None,
+            rotation: None,
+            scale: None,
+            ..uniform
+        };
+        assert!(no_pose.initial_movement().is_none());
     }
 }

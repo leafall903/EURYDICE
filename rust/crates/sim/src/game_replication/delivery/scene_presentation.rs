@@ -33,7 +33,10 @@ impl WorldDelivery {
             }
             let snapshot =
                 crate::pvp_mode::presentation::spawn_room_visual(encoder.graphs, visual)?;
-            self.queue_objective(&encoder, snapshot, None)?;
+            // Send the authored placed movement (position, rotation, and uniform scale)
+            // so movement-driven barrier films do not render at the origin or at scale 1.0.
+            // Provenance: OpenWatch docs/MAP-OBJECTS.md & match/statics.go (placedMovement).
+            self.queue_objective(&encoder, snapshot, visual.initial_movement())?;
         }
         Ok(())
     }

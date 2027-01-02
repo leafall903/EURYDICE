@@ -64,7 +64,14 @@ fn spawn_room_visuals_deliver_placement_snapshot_and_team_retraction() {
                 format!("0x{map_guid:016X}"): {
                     "lethal_volumes": [],
                     "spawn_room_visuals": [
-                        { "placeable": 17, "graph": sign_graph, "hidden": [false, true] }
+                        {
+                            "placeable": 17,
+                            "graph": sign_graph,
+                            "hidden": [false, true],
+                            "position": [10.0, 2.0, -4.0],
+                            "rotation": [0.0, 0.0, 0.0, 1.0],
+                            "scale": [0.625, 0.625, 0.625]
+                        }
                     ]
                 }
             }
@@ -152,10 +159,16 @@ fn spawn_room_visuals_deliver_placement_snapshot_and_team_retraction() {
         .queue_custom_mode_presentation(&scene, FIRST_TICK, 0, Duration::ZERO)
         .unwrap();
     assert!(world.objective_views.contains_key(&entity));
-    assert_eq!(
-        snapshot_records(&world).len(),
-        1,
-        "snapshot queued after placement ack"
+    let snaps = snapshot_records(&world);
+    assert_eq!(snaps.len(), 1, "snapshot queued after placement ack");
+    let mv = snaps[0]
+        .update
+        .movement
+        .expect("spawn-room visual must carry initial placed movement");
+    assert_eq!(mv.position, [10.0, 2.0, -4.0]);
+    assert!(
+        (mv.speed_scale - 0.625).abs() < 1e-6,
+        "spawn-room visual must carry uniform scale in Movement.speed_scale"
     );
 
     world

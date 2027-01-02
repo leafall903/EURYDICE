@@ -293,6 +293,14 @@ fn read_map_first_entity(install: &Install, map_guid: u64) -> u32 {
     lights.saturating_add(areas)
 }
 
+/// Derive static spawn-room visual placements (barrier films and restricted signs)
+/// from `0x0B` entity placeables. Each emitted record carries its authored
+/// `position`, `rotation`, and `scale` so the server can send a `Movement`
+/// record with uniform `speed_scale` on creation instead of leaving the object
+/// at the origin or at scale 1.0.
+///
+/// Provenance: `OpenWatch docs/MAP-OBJECTS.md` & `internal/game/match/statics.go`
+/// (`placedMovement` / `placedRecord`).
 fn derive_spawn_room_visuals(
     first_entity: u32,
     placeables: &[PlaceableRecord],
@@ -334,11 +342,25 @@ fn derive_spawn_room_visuals(
         if hidden0 && hidden1 {
             continue;
         }
-        visuals.push(json!({
+        let mut entry = json!({
             "placeable": placeable,
             "graph": graph,
             "hidden": [hidden0, hidden1],
-        }));
+        });
+        if rec.position.iter().all(|v| v.is_finite())
+            && rec.rotation.iter().all(|v| v.is_finite())
+            && rec.scale.iter().all(|v| v.is_finite())
+        {
+            if let Some(obj) = entry.as_object_mut() {
+                obj.insert(
+                    "position".into(),
+                    json!(rec.position.map(|v| r3(f64::from(v)))),
+                );
+                obj.insert("rotation".into(), json!(rec.rotation.map(f64::from)));
+                obj.insert("scale".into(), json!(rec.scale.map(|v| r3(f64::from(v)))));
+            }
+        }
+        visuals.push(entry);
     }
     visuals
 }
@@ -1397,5 +1419,49 @@ mod tests {
         )
         .unwrap();
         assert_eq!(entry["barred_height"], json!(-10.0));
+    }
+
+    #[test]
+    fn derive_spawn_room_visuals_emits_transform_and_scale() {
+        let def = 0x0400_0000_0000_8001;
+        let mut def_graphs = HashMap::new();
+        def_graphs.insert(
+            def,
+            vec![0x0580_0000_0000_0000 | u64::from(ROOM_SIGN_GRAPH)],
+        );
+        let placeables = vec![
+            PlaceableRecord {
+                uuid: [1; 16],
+                definition: def,
+                client_id: 0,
+                position: [12.5, 3.25, -8.75],
+                scale: [0.625, 0.625, 0.625],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                rail_start: None,
+                rail_curve: None,
+                graph_floats: HashMap::new(),
+                graph_bools: HashMap::new(),
+            },
+            PlaceableRecord {
+                uuid: [2; 16],
+                definition: def,
+                client_id: 7,
+                position: [1.0, 2.0, 3.0],
+                scale: [1.0, 1.0, 1.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                rail_start: None,
+                rail_curve: None,
+                graph_floats: HashMap::new(),
+                graph_bools: HashMap::new(),
+            },
+        ];
+        let visuals = derive_spawn_room_visuals(100, &placeables, &def_graphs);
+        assert_eq!(visuals.len(), 1);
+        assert_eq!(visuals[0]["placeable"], json!(100));
+        assert_eq!(visuals[0]["graph"], json!(ROOM_SIGN_GRAPH));
+        assert_eq!(visuals[0]["hidden"], json!([false, false]));
+        assert_eq!(visuals[0]["position"], json!([12.5, 3.25, -8.75]));
+        assert_eq!(visuals[0]["rotation"], json!([0.0, 0.0, 0.0, 1.0]));
+        assert_eq!(visuals[0]["scale"], json!([0.625, 0.625, 0.625]));
     }
 }
