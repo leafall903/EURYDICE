@@ -58,6 +58,14 @@ pub struct CorrectionHistory {
     impulse_correction: Option<(u32, u32)>,
     measured_rtt_us: Option<u32>,
     ack_lead_frames: u32,
+    /// First frame of the active Attach hold (`HeldOn`), if any.
+    held_from: Option<u32>,
+    /// Most recent frame recorded while `HeldOn` is active.
+    held_at: Option<u32>,
+    /// Frozen `air_ticks` value captured while a facing Attach hold (`HeldOn`) is active.
+    ///
+    /// OpenWatch provenance: `internal/game/mover/parent.go` (`HeldOn`).
+    held_air_ticks: Option<u32>,
 }
 
 impl CorrectionHistory {
@@ -70,6 +78,9 @@ impl CorrectionHistory {
             impulse_correction: None,
             measured_rtt_us: None,
             ack_lead_frames: MIN_ACK_LEAD,
+            held_from: None,
+            held_at: None,
+            held_air_ticks: None,
         }
     }
 
@@ -99,6 +110,87 @@ impl CorrectionHistory {
             let tail_us = self.motion_tail_us(frame_us);
             self.motion_correction_window(frame, frame_us, tail_us, true);
         }
+    }
+
+    /// Open a correction window for air-tick drift unless `HeldOn` is currently freezing it.
+    ///
+    /// OpenWatch provenance: `internal/game/mover/parent.go` (`HeldOn`). During delayed
+    /// acknowledgments while held on an Attach parent with facing active, the client skips
+    /// counting air ticks; freezing drift here prevents spurious correction windows while
+    /// preserving EURYDICE's RTT-scaled `BodyLifetime` bounds once released.
+    pub fn record_air_tick_divergence(
+        &mut self,
+        frame: u32,
+        frame_us: u32,
+        server_air_ticks: u32,
+        client_air_ticks: u32,
+    ) {
+        if self.held_air_ticks.is_some() {
+            return;
+        }
+        if server_air_ticks != client_air_ticks {
+            let tail_us = self.motion_tail_us(frame_us);
+            self.motion_correction_window(frame, frame_us, tail_us, true);
+        }
+    }
+
+    /// Engage an Attach hold (`HeldOn`) for the most recently recorded pose.
+    ///
+    /// Records the parent frame `(parent, sub)` with zero velocity at `local`. When `faced`
+    /// is true, freezes `air_ticks` to the prior contiguous frame's value so delayed client
+    /// acknowledgments do not accumulate spurious air-tick drift.
+    ///
+    /// OpenWatch provenance: `internal/game/mover/parent.go` (`HeldOn`).
+    pub fn set_held_on(&mut self, parent: u32, sub: u32, local: [f64; 3], faced: bool) {
+        let Some(last) = self.poses.back_mut() else {
+            return;
+        };
+        let Some(frame) = last.frame else {
+            return;
+        };
+        let prev_state = self
+            .poses
+            .len()
+            .checked_sub(2)
+            .and_then(|idx| self.poses.get(idx))
+            .and_then(|prev| Some((prev.frame?, prev.air_ticks)));
+        let follows =
+            prev_state.is_some_and(|(prev_frame, _)| prev_frame.saturating_add(1) == frame);
+        let held_air_ticks = if faced {
+            let frozen = prev_state
+                .filter(|_| follows)
+                .map_or(last.air_ticks, |(_, prev_air_ticks)| prev_air_ticks);
+            last.air_ticks = frozen;
+            Some(frozen)
+        } else {
+            None
+        };
+        last.parent = Some((parent, sub));
+        last.position = local;
+        last.velocity = [0.0; 3];
+        self.held_air_ticks = held_air_ticks;
+        if !follows || self.held_at != Some(frame.saturating_sub(1)) {
+            self.held_from = Some(frame);
+        }
+        self.held_at = Some(frame);
+    }
+
+    /// Clear the active `HeldOn` hold so air-tick progression and drift detection resume cleanly.
+    pub fn release_held_on(&mut self) {
+        self.held_from = None;
+        self.held_at = None;
+        self.held_air_ticks = None;
+    }
+
+    /// Return the first frame of the active `HeldOn` hold if the newest pose is held.
+    pub fn held_from(&self) -> Option<u32> {
+        let newest = self.poses.back()?.frame?;
+        (self.held_at == Some(newest)).then_some(self.held_from?)
+    }
+
+    /// Whether `HeldOn` is currently freezing air-tick drift.
+    pub fn is_held_air_ticks_frozen(&self) -> bool {
+        self.held_air_ticks.is_some()
     }
 
     /// Commands consumed before this body was created do not belong in its replay window.
@@ -160,7 +252,7 @@ impl CorrectionHistory {
 
     /// Save each simulated pose, including recovered poses in a command gap.
     /// Only increasing, explicit command frames belong to this lifetime.
-    pub fn record(&mut self, pose: Movement) -> bool {
+    pub fn record(&mut self, mut pose: Movement) -> bool {
         let Some(frame) = pose.frame else {
             return false;
         };
@@ -172,6 +264,12 @@ impl CorrectionHistory {
                 .is_some_and(|last| frame <= last)
         {
             return false;
+        }
+        if let Some(frozen_air_ticks) = self.held_air_ticks {
+            pose.air_ticks = frozen_air_ticks;
+            if self.held_at.is_some_and(|at| at.saturating_add(1) == frame) {
+                self.held_at = Some(frame);
+            }
         }
         if self.poses.len() == HISTORY {
             self.poses.pop_front();
@@ -269,5 +367,112 @@ impl CorrectionHistory {
             self.impulse_correction = None;
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pose_at(frame: u32, air_ticks: u32) -> Movement {
+        Movement {
+            frame: Some(frame),
+            air_ticks,
+            ..Movement::default()
+        }
+    }
+
+    #[test]
+    fn held_on_freezes_air_ticks_during_delayed_acks_and_resumes_on_release() {
+        let mut history = CorrectionHistory::new(42, 7);
+        history.set_measured_rtt_us(128_000, 16_000);
+        assert!(history.record(pose_at(10, 5)));
+        assert!(history.record(pose_at(11, 6)));
+
+        history.set_held_on(900, 3, [1.0, 2.0, 3.0], true);
+        assert_eq!(history.held_from(), Some(11));
+        assert!(history.is_held_air_ticks_frozen());
+        let held_pose = history.poses.back().copied().unwrap();
+        assert_eq!(held_pose.parent, Some((900, 3)));
+        assert_eq!(held_pose.position, [1.0, 2.0, 3.0]);
+        assert_eq!(held_pose.velocity, [0.0; 3]);
+        assert_eq!(held_pose.air_ticks, 5);
+
+        // During delayed acks, air ticks stay frozen and spurious air-tick drift opens no window.
+        assert!(history.record(pose_at(12, 7)));
+        assert!(history.record(pose_at(13, 8)));
+        assert_eq!(history.poses.back().unwrap().air_ticks, 5);
+        assert_eq!(history.held_from(), Some(11));
+        history.record_air_tick_divergence(13, 16_000, 8, 5);
+        assert_eq!(history.impulse_correction(), None);
+        assert_eq!(history.candidate_with_mode(13, true, false).is_none(), true);
+
+        // Releasing HeldOn resumes normal air-tick progression and RTT-scaled correction windows.
+        history.release_held_on();
+        assert_eq!(history.held_from(), None);
+        assert!(!history.is_held_air_ticks_frozen());
+        assert!(history.record(pose_at(14, 9)));
+        assert_eq!(history.poses.back().unwrap().air_ticks, 9);
+        history.record_air_tick_divergence(14, 16_000, 9, 5);
+        assert_eq!(history.impulse_correction(), Some((14, 29)));
+        assert_eq!(
+            history
+                .candidate_with_mode(14, true, false)
+                .unwrap()
+                .frame(),
+            14
+        );
+    }
+
+    #[test]
+    fn held_on_without_facing_does_not_freeze_air_ticks() {
+        let mut history = CorrectionHistory::new(42, 7);
+        assert!(history.record(pose_at(20, 3)));
+        assert!(history.record(pose_at(21, 4)));
+
+        history.set_held_on(77, 0, [0.0, 1.0, 0.0], false);
+        assert_eq!(history.held_from(), Some(21));
+        assert!(!history.is_held_air_ticks_frozen());
+        assert_eq!(history.poses.back().unwrap().air_ticks, 4);
+        assert!(history.record(pose_at(22, 5)));
+        assert_eq!(history.poses.back().unwrap().air_ticks, 5);
+    }
+
+    #[test]
+    fn held_on_non_contiguous_frame_resets_held_from() {
+        let mut history = CorrectionHistory::new(42, 7);
+        assert!(history.record(pose_at(30, 1)));
+        assert!(history.record(pose_at(31, 2)));
+        history.set_held_on(50, 1, [0.0; 3], true);
+        assert_eq!(history.held_from(), Some(31));
+
+        // Gap in command frames drops contiguous hold continuity.
+        assert!(history.record(pose_at(35, 6)));
+        assert_eq!(history.held_from(), None);
+        history.set_held_on(50, 1, [0.0; 3], true);
+        assert_eq!(history.held_from(), Some(35));
+    }
+
+    #[test]
+    fn held_on_preserves_rtt_ack_lead_and_body_lifetime_bounds() {
+        let mut history = CorrectionHistory::new(99, 3);
+        history.set_measured_rtt_us(160_000, 16_000);
+        assert!(history.record(pose_at(100, 2)));
+        assert!(history.record(pose_at(101, 3)));
+        history.set_held_on(12, 4, [0.5, 0.0, -0.5], true);
+
+        let ack = history.command_ack(101, Some(150), None);
+        assert_eq!(ack, 111);
+        assert_eq!(history.ack_lead(), 10);
+
+        let wrong_body = Correction {
+            body: BodyLifetime {
+                entity: 99,
+                generation: 2,
+            },
+            frame: 101,
+            pose: pose_at(101, 2),
+        };
+        assert!(!history.sent(&wrong_body));
     }
 }

@@ -2,7 +2,72 @@
 
 use super::*;
 
+/// Maps a live `ContactWorld` shape index to a moving-platform parent `(entity, sub_node)`.
+///
+/// OpenWatch provenance: `internal/game/mover/parent.go` (`Carrier`).
+pub type PlatformCarrierLookup = Arc<dyn Fn(u32) -> Option<(u32, u32)> + Send + Sync>;
+
 impl Mover {
+    /// Register or clear the moving-platform carrier lookup used by `relink_now`.
+    pub fn set_platform_carrier_lookup(&mut self, lookup: Option<PlatformCarrierLookup>) {
+        self.platform_carrier_lookup = lookup;
+    }
+
+    /// Return the contact-world shape index of the platform currently supporting this mover.
+    pub fn platform_shape(&self) -> Option<u32> {
+        self.platform_shape
+    }
+
+    /// Immediately relink parent space at the mover's current position with no detach wait.
+    ///
+    /// Called after `apply_teleport` / `apply_relocation` so teleporting onto, off, or
+    /// between moving platforms updates `pose.parent`, `platform_shape`, `standing_on`, and
+    /// clears stale `room_carry_remainder` on the exact same tick.
+    ///
+    /// OpenWatch provenance: `internal/game/mover/parent.go` (`scriptMoved` / `relinkNow`).
+    /// Retains EURYDICE's thin `SKIN`-radius slope-lift teleport snap in `apply_teleport`.
+    pub fn relink_now(&mut self, rays: &TriangleIndex, dt: f64) -> Result<bool, PointSetSize> {
+        let settings = MoverSettings {
+            gravity_scale: self.pose.gravity,
+            ..*self.effective_base()
+        };
+        let world = Arc::clone(self.body.world());
+        // Pass no stale `landing_recovery` or `previous_support` so the probe evaluates
+        // strictly the post-teleport / post-relocation surface.
+        let probe = self.probe.probe_body(
+            rays,
+            &world,
+            &self.body,
+            &settings,
+            ProbePose {
+                feet: self.pose.position,
+                velocity: self.pose.velocity,
+                spring: self.posture.spring_offset(),
+                crouched: self.posture.crouched(),
+                airborne: self.posture.ground() != Ground::Standing,
+            },
+            dt,
+            self.category,
+            None,
+            None,
+        )?;
+        self.standing_on = probe.landing_recovery.or(probe.ground);
+        let prev_shape = self.platform_shape;
+        let next_shape = probe.supporting_shape;
+        let next_parent = next_shape.and_then(|shape| {
+            self.platform_carrier_lookup
+                .as_ref()
+                .and_then(|lookup| lookup(shape))
+        });
+        let changed = prev_shape != next_shape || self.pose.parent != next_parent;
+        if changed {
+            self.platform_shape = next_shape;
+            self.pose.parent = next_parent;
+            self.room_carry_remainder = [0.0; 3];
+        }
+        Ok(changed)
+    }
+
     pub fn set_yaw_lock(&mut self, yaw: Option<i32>) {
         self.yaw_lock = yaw;
     }

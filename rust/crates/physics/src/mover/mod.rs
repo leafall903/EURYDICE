@@ -49,6 +49,8 @@ pub struct Mover {
     landing_recovery: Option<GroundHit>,
     /// The surface under a standing mover, without any recovery adjustment.
     standing_on: Option<GroundHit>,
+    platform_shape: Option<u32>,
+    platform_carrier_lookup: Option<room_contacts::PlatformCarrierLookup>,
     modifiers: ModifierTimeline,
     cinematic_aim: Option<[i32; 2]>,
     yaw_steer: Option<orpheus_statescript::script_init::YawSteerConfig>,
@@ -116,6 +118,8 @@ impl Mover {
             posture: Posture::new(&base),
             landing_recovery: None,
             standing_on: None,
+            platform_shape: None,
+            platform_carrier_lookup: None,
             modifiers: ModifierTimeline::default(),
             cinematic_aim: None,
             yaw_steer: None,
@@ -822,6 +826,9 @@ impl Mover {
                         scripted_motion_changed |= changed;
                         if changed {
                             self.landing_recovery = None;
+                            // Immediate post-relocation platform relink (no detach wait).
+                            self.relink_now(rays, dt)
+                                .map_err(HullContactError::PointSetSize)?;
                         }
                     }
                     ScriptedMotion::Teleport(relocation) => {
@@ -833,6 +840,9 @@ impl Mover {
                         scripted_motion_changed |= changed;
                         if changed {
                             self.landing_recovery = None;
+                            // Immediate post-teleport platform relink (no detach wait).
+                            self.relink_now(rays, dt)
+                                .map_err(HullContactError::PointSetSize)?;
                         }
                     }
                 }

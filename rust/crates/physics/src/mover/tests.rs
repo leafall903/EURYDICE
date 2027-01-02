@@ -4364,3 +4364,243 @@ fn high_land_limit_stays_airborne_on_ascent_and_lands_on_descent() {
         mover.pose().position[1]
     );
 }
+
+fn platform_slab_mesh(
+    x_min: f32,
+    x_max: f32,
+    y: f32,
+    z_min: f32,
+    z_max: f32,
+    category: u16,
+) -> Arc<crate::contact_mesh::ContactMesh> {
+    use crate::{
+        collision_cache::{Mesh, Triangle},
+        contact_mesh::ContactMesh,
+    };
+    Arc::new(
+        ContactMesh::new(
+            Mesh {
+                vertices: vec![
+                    [x_min, y, z_min],
+                    [x_min, y, z_max],
+                    [x_max, y, z_max],
+                    [x_max, y, z_min],
+                ],
+                triangles: vec![
+                    Triangle {
+                        corners: [0, 1, 2],
+                        wings: [-1; 3],
+                        mask: category,
+                        surface: 0,
+                    },
+                    Triangle {
+                        corners: [0, 2, 3],
+                        wings: [-1; 3],
+                        mask: category,
+                        surface: 0,
+                    },
+                ],
+            },
+            [1.0; 3],
+            category,
+        )
+        .unwrap(),
+    )
+}
+
+#[test]
+fn teleport_onto_and_off_moving_platform_relinks_parent_same_tick() {
+    use crate::{
+        collision_index::SceneTriangle,
+        contact_world::{StaticGeometry, StaticShape},
+    };
+    let category = 0x18;
+    // Static floor at y = 0.0; moving platform slab (shape 0) at x in [8, 12], z in [-2, 2], y = 0.0.
+    let tris = [
+        [[-20.0, 0.0, -20.0], [-20.0, 0.0, 20.0], [20.0, 0.0, -20.0]],
+        [[-20.0, 0.0, 20.0], [20.0, 0.0, 20.0], [20.0, 0.0, -20.0]],
+    ];
+    let rays = TriangleIndex::new(
+        tris.iter()
+            .copied()
+            .map(|points| SceneTriangle {
+                points,
+                mask: category,
+                surface: 0,
+            })
+            .collect(),
+    );
+    let platform = platform_slab_mesh(8.0, 12.0, 0.5, -2.0, 2.0, category);
+    let world = Arc::new(
+        ContactWorld::new(vec![
+            StaticShape::new(StaticGeometry::Mesh(platform), None).unwrap(),
+        ])
+        .unwrap(),
+    );
+    let mut mover = Mover::new(
+        MoverSettings::default(),
+        world,
+        [0.0, 0.0, 0.0],
+        0,
+        category,
+    )
+    .unwrap();
+    mover.set_platform_carrier_lookup(Some(Arc::new(|shape| match shape {
+        0 => Some((0x8000_0100, 7)),
+        _ => None,
+    })));
+    assert_eq!(mover.platform_shape(), None);
+    assert_eq!(mover.pose().parent, None);
+
+    // Teleport onto the moving platform (shape 0) and confirm same-tick parent relink.
+    let to_platform = orpheus_statescript::script_init::Relocation::new([10.0, 0.5, 0.0]).unwrap();
+    mover.queue_scripted_motion(1, ScriptedMotion::Teleport(to_platform));
+    mover
+        .step(
+            &rays,
+            Command {
+                frame: 1,
+                ..Command::default()
+            },
+            0.016,
+            |_, _| {},
+        )
+        .unwrap();
+    assert_eq!(mover.platform_shape(), Some(0));
+    assert_eq!(mover.pose().parent, Some((0x8000_0100, 7)));
+
+    // Seed a stale carry remainder and teleport back onto static ground: must detach on same tick.
+    mover.room_carry_remainder = [0.25, 0.0, -0.1];
+    let to_static = orpheus_statescript::script_init::Relocation::new([0.0, 0.0, 0.0]).unwrap();
+    mover.queue_scripted_motion(2, ScriptedMotion::Teleport(to_static));
+    mover
+        .step(
+            &rays,
+            Command {
+                frame: 2,
+                ..Command::default()
+            },
+            0.016,
+            |_, _| {},
+        )
+        .unwrap();
+    assert_eq!(mover.platform_shape(), None);
+    assert_eq!(mover.pose().parent, None);
+    assert_eq!(mover.room_carry_remainder, [0.0; 3]);
+}
+
+#[test]
+fn relocation_off_moving_platform_clears_parent_and_carry_remainder_same_tick() {
+    use crate::{
+        collision_index::SceneTriangle,
+        contact_world::{StaticGeometry, StaticShape},
+    };
+    let category = 0x18;
+    let tris = [
+        [[-20.0, 0.0, -20.0], [-20.0, 0.0, 20.0], [20.0, 0.0, -20.0]],
+        [[-20.0, 0.0, 20.0], [20.0, 0.0, 20.0], [20.0, 0.0, -20.0]],
+    ];
+    let rays = TriangleIndex::new(
+        tris.iter()
+            .copied()
+            .map(|points| SceneTriangle {
+                points,
+                mask: category,
+                surface: 0,
+            })
+            .collect(),
+    );
+    let platform = platform_slab_mesh(-2.0, 2.0, 0.5, -2.0, 2.0, category);
+    let world = Arc::new(
+        ContactWorld::new(vec![
+            StaticShape::new(StaticGeometry::Mesh(platform), None).unwrap(),
+        ])
+        .unwrap(),
+    );
+    let mut mover = Mover::new(
+        MoverSettings::default(),
+        world,
+        [0.0, 0.5, 0.0],
+        0,
+        category,
+    )
+    .unwrap();
+    mover.set_platform_carrier_lookup(Some(Arc::new(|shape| {
+        (shape == 0).then_some((0x8000_0200, 1))
+    })));
+    assert!(mover.relink_now(&rays, 0.016).unwrap());
+    assert_eq!(mover.platform_shape(), Some(0));
+    assert_eq!(mover.pose().parent, Some((0x8000_0200, 1)));
+
+    mover.room_carry_remainder = [0.15, 0.0, 0.2];
+    let off_platform = orpheus_statescript::script_init::Relocation::new([6.0, 0.0, 0.0]).unwrap();
+    mover.queue_scripted_motion(1, ScriptedMotion::Relocate(off_platform));
+    mover
+        .step(
+            &rays,
+            Command {
+                frame: 1,
+                ..Command::default()
+            },
+            0.016,
+            |_, _| {},
+        )
+        .unwrap();
+    assert_eq!(mover.platform_shape(), None);
+    assert_eq!(mover.pose().parent, None);
+    assert_eq!(mover.room_carry_remainder, [0.0; 3]);
+}
+
+#[test]
+fn teleport_between_two_moving_platforms_switches_parent_same_tick() {
+    use crate::{
+        collision_index::SceneTriangle,
+        contact_world::{StaticGeometry, StaticShape},
+    };
+    let category = 0x18;
+    let rays = TriangleIndex::new(vec![SceneTriangle {
+        points: [[-20.0, 0.0, -20.0], [-20.0, 0.0, 20.0], [20.0, 0.0, -20.0]],
+        mask: category,
+        surface: 0,
+    }]);
+    let platform_a = platform_slab_mesh(-2.0, 2.0, 0.5, -2.0, 2.0, category);
+    let platform_b = platform_slab_mesh(8.0, 12.0, 0.5, -2.0, 2.0, category);
+    let world = Arc::new(
+        ContactWorld::new(vec![
+            StaticShape::new(StaticGeometry::Mesh(platform_a), None).unwrap(),
+            StaticShape::new(StaticGeometry::Mesh(platform_b), None).unwrap(),
+        ])
+        .unwrap(),
+    );
+    let mut mover = Mover::new(
+        MoverSettings::default(),
+        world,
+        [0.0, 0.5, 0.0],
+        0,
+        category,
+    )
+    .unwrap();
+    mover.set_platform_carrier_lookup(Some(Arc::new(|shape| match shape {
+        0 => Some((0x8000_0301, 2)),
+        1 => Some((0x8000_0302, 5)),
+        _ => None,
+    })));
+    assert!(mover.relink_now(&rays, 0.016).unwrap());
+    assert_eq!(mover.pose().parent, Some((0x8000_0301, 2)));
+
+    let to_b = orpheus_statescript::script_init::Relocation::new([10.0, 0.5, 0.0]).unwrap();
+    mover.queue_scripted_motion(1, ScriptedMotion::Teleport(to_b));
+    mover
+        .step(
+            &rays,
+            Command {
+                frame: 1,
+                ..Command::default()
+            },
+            0.016,
+            |_, _| {},
+        )
+        .unwrap();
+    assert_eq!(mover.platform_shape(), Some(1));
+    assert_eq!(mover.pose().parent, Some((0x8000_0302, 5)));
+}
