@@ -752,12 +752,73 @@ impl PetSpawn {
     }
 }
 
+/// One authored axis-aligned box in a deflector's eye-local space
+/// (`x` right, `y` up, `z` forward along aim).
+///
+/// Provenance: mirrors OpenWatch `nodes.DeflectBox` (`m_boxes` corner pairs,
+/// after commit `c6a7e5c6`).
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DeflectBox {
+    pub min: [f64; 3],
+    pub max: [f64; 3],
+}
+
+impl DeflectBox {
+    pub fn from_corners(a: [f64; 3], b: [f64; 3]) -> Self {
+        Self {
+            min: [a[0].min(b[0]), a[1].min(b[1]), a[2].min(b[2])],
+            max: [a[0].max(b[0]), a[1].max(b[1]), a[2].max(b[2])],
+        }
+    }
+}
+
+/// Projectile target-tag filter from a deflect state's `m_filter`.
+///
+/// Provenance: mirrors OpenWatch `nodes.DeflectFilter` (`m_acceptTargetTags`,
+/// `m_requireTargetTags`, `m_rejectTargetTags`, after commit `c6a7e5c6`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeflectFilter {
+    /// At least one of these tags must be present when non-empty.
+    pub any: Vec<u64>,
+    /// All of these tags must be present.
+    pub all: Vec<u64>,
+    /// None of these tags may be present.
+    pub none: Vec<u64>,
+}
+
+impl DeflectFilter {
+    /// Reports whether the filter admits a projectile carrying `tags`.
+    pub fn admits(&self, tags: &[u64]) -> bool {
+        if !self.any.is_empty() && !self.any.iter().any(|tag| tags.contains(tag)) {
+            return false;
+        }
+        if !self.all.iter().all(|tag| tags.contains(tag)) {
+            return false;
+        }
+        !self.none.iter().any(|tag| tags.contains(tag))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.any.is_empty() && self.all.is_empty() && self.none.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct DeflectState {
     pub reflect: bool,
     pub half_angle_deg: f64,
     pub range: f64,
     pub width: f64,
+    /// Authored eye-local OBB boxes from `m_boxes` (`m_cornerA`/`m_cornerB`).
+    /// Empty when a caller does not supply box geometry.
+    pub boxes: Vec<DeflectBox>,
+    /// Authored projectile target-tag filter from `m_filter`.
+    pub filter: DeflectFilter,
+    /// Whether the state authored `m_lineOfSightFilter` and must cast a map
+    /// LOS ray from the deflector eye to the take point before deflecting.
+    pub sight: bool,
+    /// Asset GUID of `m_lineOfSightFilter` (`0` when unset or unresolvable).
+    pub sight_filter: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

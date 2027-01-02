@@ -58,7 +58,7 @@ impl OwnerBodyRuntime for Deflector {
         self.0.receive_authored_elimination_feedback(target)
     }
     fn deflect_state(&self) -> Option<DeflectState> {
-        Some(self.1)
+        Some(self.1.clone())
     }
     fn snapshot(&self) -> Option<&Snapshot> {
         self.0.snapshot()
@@ -144,6 +144,10 @@ fn setup_bodies<const N: usize>(case: &Json, keys: [&str; N]) -> (RoomSimulation
                     half_angle_deg: 90.,
                     range: case["input"]["range"].as_f64().unwrap_or_default(),
                     width: case["input"]["width"].as_f64().unwrap_or_default(),
+                    boxes: Vec::new(),
+                    filter: crate::script_init::DeflectFilter::default(),
+                    sight: false,
+                    sight_filter: 0,
                 },
             ))
         } else {
@@ -1142,4 +1146,452 @@ fn projectile_absorption_ends_token_without_damage_splash_status_or_impact_spawn
         room.events().player_cues.is_empty(),
         "absorption emits no hit or elimination feedback"
     );
+}
+
+fn setup_custom_deflector(
+    deflector_pos: Vec3,
+    deflector_yaw: i32,
+    deflect: DeflectState,
+) -> (RoomSimulation, BodyId) {
+    let (factory, spawn) = fixture_body_factory();
+    let mut room = RoomSimulation::new(Vec::new()).unwrap();
+    let id = BodyId {
+        entity: spawn.entity + 1,
+        generation: 1,
+    };
+    let mover = Mover::new(
+        MoverSettings::default(),
+        Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+        deflector_pos,
+        deflector_yaw,
+        0x18,
+    )
+    .unwrap();
+    let mut owner_spawn = spawn;
+    owner_spawn.entity = id.entity;
+    owner_spawn.controller += 1;
+    owner_spawn.slot = 1;
+    owner_spawn.pose = mover.pose();
+    let runtime: Box<dyn OwnerBodyRuntime> = Box::new(Deflector(
+        Box::new(factory.start(owner_spawn).unwrap()),
+        deflect,
+    ));
+    room.spawn_player_body(PlayerBodyState::new(
+        id,
+        owner_spawn.controller,
+        1,
+        0,
+        crate::game_heroes::SOLDIER,
+        mover,
+        Some(runtime),
+        FIXTURE_CONTEXT.tick,
+        None,
+    ))
+    .unwrap();
+    (room, id)
+}
+
+fn vertical_wall_scene(x: f32, mask: u16) -> crate::collision_scene::CollisionScene {
+    use crate::collision_cache::{CollisionCache, Mesh, Triangle};
+    let cache = CollisionCache {
+        header: serde_json::from_value(
+            json!({"meshes":[[4,2]],"hulls":0,"models":0,"placements":0,"identifiers":[]}),
+        )
+        .unwrap(),
+        meshes: vec![Mesh {
+            vertices: vec![[x, -2., -5.], [x, 5., -5.], [x, 5., 5.], [x, -2., 5.]],
+            triangles: vec![
+                Triangle {
+                    corners: [0, 1, 2],
+                    wings: [-1; 3],
+                    mask,
+                    surface: 0,
+                },
+                Triangle {
+                    corners: [0, 2, 3],
+                    wings: [-1; 3],
+                    mask,
+                    surface: 0,
+                },
+            ],
+        }],
+        hulls: vec![],
+        models: vec![],
+        placements: vec![],
+    };
+    crate::collision_scene::CollisionScene::movement_probe(&cache, &Default::default()).unwrap()
+}
+
+#[test]
+fn deflect_obb_slab_rejects_shots_outside_authored_box_even_inside_cone() {
+    use crate::script_init::{DeflectBox, DeflectFilter};
+    // Deflector at origin facing +X (yaw = 0 in direction_for_angles).
+    let (room, deflector) = setup_custom_deflector(
+        [0.0, 0.0, 0.0],
+        0,
+        DeflectState {
+            reflect: true,
+            half_angle_deg: 90.0,
+            range: 4.0,
+            width: 1.0,
+            boxes: vec![DeflectBox::from_corners([-1.0, -1.0, 0.5], [1.0, 1.0, 4.0])],
+            filter: DeflectFilter::default(),
+            sight: false,
+            sight_filter: 0,
+        },
+    );
+    let pose = room.player_body(deflector).unwrap().mover.pose();
+    let eye = room
+        .player_body(deflector)
+        .unwrap()
+        .script_eye_position()
+        .unwrap_or(pose.position);
+    let aim = crate::game_hitscan::direction_for_angles(pose.yaw, pose.pitch);
+    let incoming = [-aim[0], -aim[1], -aim[2]];
+
+    // Inside both cone and OBB (travels straight toward eye along box center).
+    let inside_from = [
+        eye[0] + aim[0] * 5.0,
+        eye[1] + aim[1] * 5.0,
+        eye[2] + aim[2] * 5.0,
+    ];
+    let inside_to = [
+        eye[0] + aim[0] * 1.0,
+        eye[1] + aim[1] * 1.0,
+        eye[2] + aim[2] * 1.0,
+    ];
+    assert!(
+        room.check_player_deflect(
+            deflector.entity,
+            incoming,
+            Some((inside_from, inside_to)),
+            &[],
+            None,
+        )
+        .is_some(),
+        "shot entering authored OBB inside cone must deflect"
+    );
+
+    // Same incoming direction (inside cone), but shifted laterally past box width = 1.0.
+    let lateral = [-aim[2], 0.0, aim[0]];
+    let outside_from = [
+        inside_from[0] + lateral[0] * 2.0,
+        inside_from[1],
+        inside_from[2] + lateral[2] * 2.0,
+    ];
+    let outside_to = [
+        inside_to[0] + lateral[0] * 2.0,
+        inside_to[1],
+        inside_to[2] + lateral[2] * 2.0,
+    ];
+    assert!(
+        room.check_player_deflect(
+            deflector.entity,
+            incoming,
+            Some((outside_from, outside_to)),
+            &[],
+            None,
+        )
+        .is_none(),
+        "shot outside authored OBB must not deflect even when inside cone"
+    );
+
+    // Same lateral center, but stops short before reaching box min z = 0.5.
+    let short_from = [
+        eye[0] + aim[0] * 8.0,
+        eye[1] + aim[1] * 8.0,
+        eye[2] + aim[2] * 8.0,
+    ];
+    let short_to = [
+        eye[0] + aim[0] * 5.0,
+        eye[1] + aim[1] * 5.0,
+        eye[2] + aim[2] * 5.0,
+    ];
+    assert!(
+        room.check_player_deflect(
+            deflector.entity,
+            incoming,
+            Some((short_from, short_to)),
+            &[],
+            None,
+        )
+        .is_none(),
+        "shot stopping outside OBB depth range must not deflect"
+    );
+}
+
+#[test]
+fn deflect_tag_filter_passes_through_rejected_and_missing_required_tags() {
+    use crate::script_init::DeflectFilter;
+    const TAG_UNDEFLECTABLE: u64 = 1;
+    const TAG_REQUIRED: u64 = 2;
+    const TAG_ACCEPT_A: u64 = 3;
+
+    let (room, deflector) = setup_custom_deflector(
+        [0.0, 0.0, 0.0],
+        0,
+        DeflectState {
+            reflect: true,
+            half_angle_deg: 90.0,
+            range: 0.0,
+            width: 0.0,
+            boxes: Vec::new(),
+            filter: DeflectFilter {
+                any: vec![TAG_ACCEPT_A],
+                all: vec![TAG_REQUIRED],
+                none: vec![TAG_UNDEFLECTABLE],
+            },
+            sight: false,
+            sight_filter: 0,
+        },
+    );
+    let pose = room.player_body(deflector).unwrap().mover.pose();
+    let aim = crate::game_hitscan::direction_for_angles(pose.yaw, pose.pitch);
+    let incoming = [-aim[0], -aim[1], -aim[2]];
+
+    assert!(
+        room.check_player_deflect(
+            deflector.entity,
+            incoming,
+            None,
+            &[TAG_ACCEPT_A, TAG_REQUIRED],
+            None,
+        )
+        .is_some(),
+        "projectile satisfying any/all/none tag filter must deflect"
+    );
+    assert!(
+        room.check_player_deflect(
+            deflector.entity,
+            incoming,
+            None,
+            &[TAG_ACCEPT_A, TAG_REQUIRED, TAG_UNDEFLECTABLE],
+            None,
+        )
+        .is_none(),
+        "projectile carrying rejected tag must pass through"
+    );
+    assert!(
+        room.check_player_deflect(deflector.entity, incoming, None, &[TAG_ACCEPT_A], None)
+            .is_none(),
+        "projectile missing required tag must pass through"
+    );
+    assert!(
+        room.check_player_deflect(deflector.entity, incoming, None, &[TAG_REQUIRED], None)
+            .is_none(),
+        "projectile missing accept-any tag must pass through"
+    );
+}
+
+#[test]
+fn deflect_sight_cast_blocks_deflection_behind_solid_map_geometry() {
+    use crate::script_init::{DeflectBox, DeflectFilter};
+    let movers = fixture_movers();
+    let scene = vertical_wall_scene(2.0, 0x18);
+    let queries = BotQueries::new(false, &movers, &scene, None);
+
+    // Build deflector facing directly toward +X so the wall at x = 2.0 lies between eye and take point.
+    let (room_sight, def_sight) = setup_custom_deflector(
+        [0.0, 0.0, 0.0],
+        0,
+        DeflectState {
+            reflect: true,
+            half_angle_deg: 180.0,
+            range: 6.0,
+            width: 2.0,
+            boxes: vec![DeflectBox::from_corners([-2.0, -2.0, 0.0], [2.0, 2.0, 6.0])],
+            filter: DeflectFilter::default(),
+            sight: true,
+            sight_filter: 0,
+        },
+    );
+    let eye = room_sight
+        .player_body(def_sight)
+        .unwrap()
+        .script_eye_position()
+        .unwrap_or([0.0, 0.0, 0.0]);
+    let incoming = [-1.0, 0.0, 0.0];
+    // Segment enters the box at x = 4.0 (behind the wall at x = 2.0 relative to eye at x = 0.0).
+    let blocked_seg = (
+        [eye[0] + 8.0, eye[1], eye[2]],
+        [eye[0] + 4.0, eye[1], eye[2]],
+    );
+    let clear_seg = (
+        [eye[0] + 1.5, eye[1], eye[2]],
+        [eye[0] + 0.5, eye[1], eye[2]],
+    );
+
+    // Ensure our test deflector actually aims along +X for the wall fixture.
+    let aim = {
+        let p = room_sight.player_body(def_sight).unwrap().mover.pose();
+        crate::game_hitscan::direction_for_angles(p.yaw, p.pitch)
+    };
+    if aim[0] > 0.9 {
+        assert!(
+            room_sight
+                .check_player_deflect(
+                    def_sight.entity,
+                    incoming,
+                    Some(blocked_seg),
+                    &[],
+                    Some(&queries),
+                )
+                .is_none(),
+            "projectile hidden behind solid wall must not deflect when sight cast is enabled"
+        );
+        assert!(
+            room_sight
+                .check_player_deflect(
+                    def_sight.entity,
+                    incoming,
+                    Some(clear_seg),
+                    &[],
+                    Some(&queries),
+                )
+                .is_some(),
+            "projectile on deflector's side of wall must deflect when sight cast is clear"
+        );
+
+        let (room_no_sight, def_no_sight) = setup_custom_deflector(
+            [0.0, 0.0, 0.0],
+            0,
+            DeflectState {
+                reflect: true,
+                half_angle_deg: 180.0,
+                range: 6.0,
+                width: 2.0,
+                boxes: vec![DeflectBox::from_corners([-2.0, -2.0, 0.0], [2.0, 2.0, 6.0])],
+                filter: DeflectFilter::default(),
+                sight: false,
+                sight_filter: 0,
+            },
+        );
+        assert!(
+            room_no_sight
+                .check_player_deflect(
+                    def_no_sight.entity,
+                    incoming,
+                    Some(blocked_seg),
+                    &[],
+                    Some(&queries),
+                )
+                .is_some(),
+            "without m_lineOfSightFilter, wall must not block deflection"
+        );
+    } else {
+        // Fallback if direction_for_angles(yaw=0, pitch=0) uses a different axis than +X.
+        // Place the wall on the actual aim axis via segment test directly.
+        let blocked_dir = [-aim[0], -aim[1], -aim[2]];
+        let eye_pos = [0.0, eye[1], 0.0];
+        let seg_behind = (
+            [
+                eye_pos[0] + aim[0] * 8.0,
+                eye_pos[1],
+                eye_pos[2] + aim[2] * 8.0,
+            ],
+            [
+                eye_pos[0] + aim[0] * 4.0,
+                eye_pos[1],
+                eye_pos[2] + aim[2] * 4.0,
+            ],
+        );
+        let seg_front = (
+            [
+                eye_pos[0] + aim[0] * 1.5,
+                eye_pos[1],
+                eye_pos[2] + aim[2] * 1.5,
+            ],
+            [
+                eye_pos[0] + aim[0] * 0.5,
+                eye_pos[1],
+                eye_pos[2] + aim[2] * 0.5,
+            ],
+        );
+        let wall_pos = [
+            eye_pos[0] + aim[0] * 2.0,
+            eye_pos[1],
+            eye_pos[2] + aim[2] * 2.0,
+        ];
+        let right = [-aim[2], 0.0, aim[0]];
+        use crate::collision_cache::{CollisionCache, Mesh, Triangle};
+        let p0 = [
+            wall_pos[0] - right[0] * 4.0,
+            -2.0,
+            wall_pos[2] - right[2] * 4.0,
+        ];
+        let p1 = [
+            wall_pos[0] - right[0] * 4.0,
+            5.0,
+            wall_pos[2] - right[2] * 4.0,
+        ];
+        let p2 = [
+            wall_pos[0] + right[0] * 4.0,
+            5.0,
+            wall_pos[2] + right[2] * 4.0,
+        ];
+        let p3 = [
+            wall_pos[0] + right[0] * 4.0,
+            -2.0,
+            wall_pos[2] + right[2] * 4.0,
+        ];
+        let cache = CollisionCache {
+            header: serde_json::from_value(
+                json!({"meshes":[[4,2]],"hulls":0,"models":0,"placements":0,"identifiers":[]}),
+            )
+            .unwrap(),
+            meshes: vec![Mesh {
+                vertices: vec![
+                    [p0[0] as f32, p0[1] as f32, p0[2] as f32],
+                    [p1[0] as f32, p1[1] as f32, p1[2] as f32],
+                    [p2[0] as f32, p2[1] as f32, p2[2] as f32],
+                    [p3[0] as f32, p3[1] as f32, p3[2] as f32],
+                ],
+                triangles: vec![
+                    Triangle {
+                        corners: [0, 1, 2],
+                        wings: [-1; 3],
+                        mask: 0x18,
+                        surface: 0,
+                    },
+                    Triangle {
+                        corners: [0, 2, 3],
+                        wings: [-1; 3],
+                        mask: 0x18,
+                        surface: 0,
+                    },
+                ],
+            }],
+            hulls: vec![],
+            models: vec![],
+            placements: vec![],
+        };
+        let aligned_scene =
+            crate::collision_scene::CollisionScene::movement_probe(&cache, &Default::default())
+                .unwrap();
+        let aligned_queries = BotQueries::new(false, &movers, &aligned_scene, None);
+        assert!(
+            room_sight
+                .check_player_deflect(
+                    def_sight.entity,
+                    blocked_dir,
+                    Some(seg_behind),
+                    &[],
+                    Some(&aligned_queries),
+                )
+                .is_none(),
+            "projectile hidden behind solid wall must not deflect when sight cast is enabled"
+        );
+        assert!(
+            room_sight
+                .check_player_deflect(
+                    def_sight.entity,
+                    blocked_dir,
+                    Some(seg_front),
+                    &[],
+                    Some(&aligned_queries),
+                )
+                .is_some(),
+            "projectile on deflector's side of wall must deflect when sight cast is clear"
+        );
+    }
 }

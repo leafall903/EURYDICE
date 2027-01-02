@@ -6,6 +6,96 @@ pub(super) enum RayDefense {
     Absorber(u32),
 }
 
+/// Eye-local OBB slab test for a deflector's authored `m_boxes`.
+///
+/// Transforms `from` and `to` into the deflector's eye-local frame
+/// (`x` right, `y` up, `z` forward along `aim`) and returns the earliest entry
+/// fraction `t` in `[0, 1]` across `boxes`.
+///
+/// Provenance: ported from OpenWatch `combat.DeflectBoxInSight` /
+/// `segmentEntersBox` (after commit `c6a7e5c6`).
+pub(super) fn deflect_segment_enter(
+    eye: Vec3,
+    aim: Vec3,
+    boxes: &[crate::script_init::DeflectBox],
+    from: Vec3,
+    to: Vec3,
+) -> Option<f64> {
+    let f_len = crate::static_ray::norm(aim);
+    if f_len <= 1e-9 {
+        return None;
+    }
+    let forward = [aim[0] / f_len, aim[1] / f_len, aim[2] / f_len];
+    let world_up = [0.0, 1.0, 0.0];
+    // right = cross(world_up, forward), matching OpenWatch deflect.go.
+    let rx = world_up[1] * forward[2] - world_up[2] * forward[1];
+    let ry = world_up[2] * forward[0] - world_up[0] * forward[2];
+    let rz = world_up[0] * forward[1] - world_up[1] * forward[0];
+    let r_len = rx.hypot(ry).hypot(rz);
+    let right = if r_len > 1e-9 {
+        [rx / r_len, ry / r_len, rz / r_len]
+    } else {
+        [1.0, 0.0, 0.0]
+    };
+    // up = cross(forward, right)
+    let up = [
+        forward[1] * right[2] - forward[2] * right[1],
+        forward[2] * right[0] - forward[0] * right[2],
+        forward[0] * right[1] - forward[1] * right[0],
+    ];
+    let dot = |a: Vec3, b: Vec3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let local = |p: Vec3| {
+        let d = [p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]];
+        [dot(d, right), dot(d, up), dot(d, forward)]
+    };
+    let a = local(from);
+    let b = local(to);
+    let mut nearest: Option<f64> = None;
+    for box_def in boxes {
+        let lo = [
+            box_def.min[0].min(box_def.max[0]),
+            box_def.min[1].min(box_def.max[1]),
+            box_def.min[2].min(box_def.max[2]),
+        ];
+        let hi = [
+            box_def.min[0].max(box_def.max[0]),
+            box_def.min[1].max(box_def.max[1]),
+            box_def.min[2].max(box_def.max[2]),
+        ];
+        if let Some(enter) = segment_enters_aabb(a, b, lo, hi) {
+            if nearest.is_none_or(|best| enter < best) {
+                nearest = Some(enter);
+            }
+        }
+    }
+    nearest
+}
+
+fn segment_enters_aabb(a: Vec3, b: Vec3, lo: Vec3, hi: Vec3) -> Option<f64> {
+    let mut enter = 0.0_f64;
+    let mut leave = 1.0_f64;
+    for axis in 0..3 {
+        let d = b[axis] - a[axis];
+        if d.abs() < 1e-12 {
+            if a[axis] < lo[axis] || a[axis] > hi[axis] {
+                return None;
+            }
+            continue;
+        }
+        let mut t0 = (lo[axis] - a[axis]) / d;
+        let mut t1 = (hi[axis] - a[axis]) / d;
+        if t0 > t1 {
+            std::mem::swap(&mut t0, &mut t1);
+        }
+        enter = enter.max(t0);
+        leave = leave.min(t1);
+        if enter > leave {
+            return None;
+        }
+    }
+    Some(enter)
+}
+
 impl RoomSimulation {
     pub fn queue_defender_message(&mut self, message: DefenderMessage) -> bool {
         if self.events().defender_messages.len() >= crate::script_init::MAX_INIT_WORK {
@@ -254,10 +344,80 @@ impl RoomSimulation {
         }
     }
 
+    /// Collect projectile tags for deflect filter evaluation from both the
+    /// settled hit tags and the projectile entity definition's authored
+    /// `target_tags`.
+    pub(super) fn projectile_deflect_tags(&self, definition: u64, hit_tags: &[u64]) -> Vec<u64> {
+        let mut tags = hit_tags.to_vec();
+        if definition != 0 {
+            if let Some(def_tags) = self
+                .script_graphs()
+                .and_then(|graphs| {
+                    graphs
+                        .entity_body(definition)
+                        .or_else(|| graphs.bodies().get(&definition))
+                })
+                .and_then(|body| body.target_tags.as_deref())
+            {
+                for &tag in def_tags {
+                    if !tags.contains(&tag) {
+                        tags.push(tag);
+                    }
+                }
+            }
+        }
+        tags
+    }
+
+    /// Map line-of-sight check between the deflector's eye and the projectile
+    /// take point, reusing `rayfilter::hull_categories` for authored sight
+    /// filter assets.
+    ///
+    /// Provenance: mirrors OpenWatch `combat.DeflectSight.blocked` (after
+    /// commit `c6a7e5c6`).
+    fn deflect_sight_blocked(
+        &self,
+        queries: &BotQueries<'_>,
+        deflect: &crate::script_init::DeflectState,
+        eye: Vec3,
+        take: Vec3,
+    ) -> bool {
+        if !deflect.sight {
+            return false;
+        }
+        let d = [take[0] - eye[0], take[1] - eye[1], take[2] - eye[2]];
+        let length = crate::static_ray::norm(d);
+        if length < 1e-6 {
+            return false;
+        }
+        let dir = [d[0] / length, d[1] / length, d[2] / length];
+        let category = (deflect.sight_filter != 0)
+            .then(|| {
+                self.script_graphs()
+                    .and_then(|graphs| graphs.static_ray_category(deflect.sight_filter))
+                    .map(crate::rayfilter::hull_categories)
+            })
+            .flatten();
+        matches!(
+            queries.combat_wall_filtered(eye, dir, length, category),
+            Ok(Some(_))
+        )
+    }
+
+    /// Check whether `target_wire` can deflect an incoming projectile, enforcing
+    /// tag filter (`m_filter`), incoming cone, eye-local OBB slab test
+    /// (`m_boxes`), and map LOS sight cast (`m_lineOfSightFilter`).
+    ///
+    /// Provenance: combines EURYDICE `redirect()` handover /
+    /// `contact_interceptors` ordering with OpenWatch `combat.DeflectBoxInSight`
+    /// and `segmentEntersBox` (after commit `c6a7e5c6`).
     pub(super) fn check_player_deflect(
         &self,
         target_wire: u32,
         incoming_dir: Vec3,
+        segment: Option<(Vec3, Vec3)>,
+        projectile_tags: &[u64],
+        queries: Option<&BotQueries<'_>>,
     ) -> Option<(bool, Vec3, Vec3)> {
         let &entity = self.actors_index().players_by_wire.get(&target_wire)?;
         let player = self.world.get::<PlayerBodyState>(entity)?;
@@ -265,8 +425,13 @@ impl RoomSimulation {
             return None;
         }
         let deflect = player.runtime.as_deref()?.deflect_state()?;
+        // 1. Tag filter (m_filter: any / all / none).
+        if !deflect.filter.admits(projectile_tags) {
+            return None;
+        }
         let pose = player.mover.pose();
         let aim = crate::game_hitscan::direction_for_angles(pose.yaw, pose.pitch);
+        // 2. Incoming cone test.
         let in_len = crate::static_ray::norm(incoming_dir);
         if in_len > 1e-5 {
             // Incoming projectile travels toward defender, so `-incoming_dir` points back at shooter.
@@ -279,6 +444,27 @@ impl RoomSimulation {
             }
         }
         let eye = player.script_eye_position().unwrap_or(pose.position);
+        // 3. Eye-local OBB slab test (when authored m_boxes are present).
+        let take_point = if let Some((from, to)) = segment {
+            if !deflect.boxes.is_empty() {
+                let enter = deflect_segment_enter(eye, aim, &deflect.boxes, from, to)?;
+                [
+                    from[0] + (to[0] - from[0]) * enter,
+                    from[1] + (to[1] - from[1]) * enter,
+                    from[2] + (to[2] - from[2]) * enter,
+                ]
+            } else {
+                to
+            }
+        } else {
+            pose.position
+        };
+        // 4. Map line-of-sight cast from deflector eye to take point.
+        if let Some(queries) = queries {
+            if self.deflect_sight_blocked(queries, &deflect, eye, take_point) {
+                return None;
+            }
+        }
         Some((deflect.reflect, eye, aim))
     }
 

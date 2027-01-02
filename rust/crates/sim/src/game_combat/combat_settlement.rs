@@ -1011,7 +1011,7 @@ impl RoomSimulation {
         let mut impulses = Vec::new();
         let mut candidates = Vec::with_capacity(targets.len());
         for handle in pending {
-            let (seed_source, seed_team, incoming, policy) = {
+            let (seed_source, seed_team, proj_from, incoming, policy, proj_def, proj_hit_tags) = {
                 let seed = self
                     .world
                     .get::<EnemyProjectile>(handle)
@@ -1023,8 +1023,11 @@ impl RoomSimulation {
                 (
                     source,
                     team,
+                    seed.flight.position(),
                     seed.flight.velocity(),
                     seed.flight.target_policy(),
+                    seed.flight.definition(),
+                    seed.flight.barrier_impact().1,
                 )
             };
             let shooter_pose = self
@@ -1041,12 +1044,25 @@ impl RoomSimulation {
             candidates.extend(targets.iter().filter_map(|target| {
                 target.hostile_to(seed_source, seed_team, queries.free_for_all())
             }));
+            let step_dt = crate::game_clock::TICK_PERIOD.as_secs_f64();
+            let proj_to = [
+                proj_from[0] + incoming[0] * step_dt,
+                proj_from[1] + incoming[1] * step_dt,
+                proj_from[2] + incoming[2] * step_dt,
+            ];
+            let proj_tags = self.projectile_deflect_tags(proj_def, proj_hit_tags.as_slice());
             let interceptors: Vec<u32> = candidates
                 .iter()
                 .filter_map(|(wire, _)| {
-                    self.check_player_deflect(*wire, incoming)
-                        .is_some()
-                        .then_some(*wire)
+                    self.check_player_deflect(
+                        *wire,
+                        incoming,
+                        Some((proj_from, proj_to)),
+                        &proj_tags,
+                        Some(queries),
+                    )
+                    .is_some()
+                    .then_some(*wire)
                 })
                 .collect();
             let amp_surfaces = self.amplification_surfaces(
@@ -1111,8 +1127,14 @@ impl RoomSimulation {
                 }
                 if let Some((deflector, (reflect, _eye, aim))) =
                     intercepted_actor.and_then(|wire| {
-                        self.check_player_deflect(wire, incoming)
-                            .map(|state| (wire, state))
+                        self.check_player_deflect(
+                            wire,
+                            incoming,
+                            Some((proj_from, end.point)),
+                            &proj_tags,
+                            Some(queries),
+                        )
+                        .map(|state| (wire, state))
                     })
                 {
                     let team = self.actor_team(deflector).unwrap_or(seed_team);

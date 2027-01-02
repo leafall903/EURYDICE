@@ -841,7 +841,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         if self.vitals_comp().vitals.death().is_some() {
             return None;
         }
-        self.tags_mods().deflect.values().last().copied()
+        self.tags_mods().deflect.values().last().cloned()
     }
 
     fn combat_modifiers(&self) -> (f64, f64, f64, f64, bool) {

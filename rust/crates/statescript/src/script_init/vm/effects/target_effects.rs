@@ -499,8 +499,11 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             a
         };
         let (mut range, mut width) = (0.0_f64, 0.0_f64);
+        let mut deflect_boxes = Vec::new();
         if let Some(boxes) = node.field("m_boxes").and_then(|v| v.as_array()) {
             for b in boxes {
+                let mut corner_a = None;
+                let mut corner_b = None;
                 for (k, is_max) in [
                     (crate::schema::fields::EFFECT_FIELD_CBA118B2, false),
                     (crate::schema::fields::EFFECT_FIELD_AEF67365, true),
@@ -511,6 +514,13 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                                 width = width.max(v[0].abs()).max(v[1].abs());
                                 if is_max || v[2] > 0.0 {
                                     range = range.max(v[2]);
+                                }
+                                if v.iter().all(|axis| axis.is_finite()) {
+                                    if is_max {
+                                        corner_b = Some(v);
+                                    } else {
+                                        corner_a = Some(v);
+                                    }
                                 }
                             }
                             other => {
@@ -527,8 +537,30 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                         }
                     }
                 }
+                if let (Some(a), Some(b)) = (corner_a, corner_b) {
+                    deflect_boxes.push(crate::script_init::DeflectBox::from_corners(a, b));
+                }
             }
         }
+        // Provenance: OpenWatch nodes/deflect.go (after commit c6a7e5c6) —
+        // m_filter tag lists and m_lineOfSightFilter asset GUID.
+        let filter = self.parse_deflect_filter(id, node, field(&node.fields, "m_filter"));
+        let sight_cfg = field(&node.fields, "m_lineOfSightFilter");
+        let (sight, sight_filter) = if sight_cfg.is_null() {
+            (false, 0)
+        } else {
+            let guid = asset_guid(sight_cfg)
+                .or_else(|| asset_guid(field(sight_cfg, "m_filter")))
+                .or_else(|| {
+                    self.evaluate(id, node, sight_cfg, None)
+                        .and_then(|v| match v {
+                            Value::Asset(g) => Some(g),
+                            _ => None,
+                        })
+                })
+                .unwrap_or(0);
+            (true, guid)
+        };
         if let Some(state) = self.state_mut(key) {
             state.kind = StateKind::DeflectProjectiles {
                 reflect,
@@ -545,11 +577,61 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                     half_angle_deg,
                     range,
                     width,
+                    boxes: deflect_boxes,
+                    filter,
+                    sight,
+                    sight_filter,
                 }),
             )
         }) {
             self.report(site, Issue::UnsupportedField("deflect state service"));
         }
         Ok(())
+    }
+
+    fn parse_deflect_filter(
+        &mut self,
+        id: u16,
+        node: &Node,
+        cfg: &Json,
+    ) -> crate::script_init::DeflectFilter {
+        if cfg.is_null() {
+            return crate::script_init::DeflectFilter::default();
+        }
+        crate::script_init::DeflectFilter {
+            any: self.parse_deflect_tag_list(id, node, field(cfg, "m_acceptTargetTags")),
+            all: self.parse_deflect_tag_list(id, node, field(cfg, "m_requireTargetTags")),
+            none: self.parse_deflect_tag_list(id, node, field(cfg, "m_rejectTargetTags")),
+        }
+    }
+
+    fn parse_deflect_tag_list(&mut self, id: u16, node: &Node, cfg: &Json) -> Vec<u64> {
+        if cfg.is_null() {
+            return Vec::new();
+        }
+        if let Some(guid) = crate::script_expr::target_tag_config(cfg).filter(|&g| g != 0) {
+            return vec![guid];
+        }
+        if cfg.get("$").and_then(Json::as_str) == Some("STUConfigVarTargetTag") {
+            if let Some(guid) = asset_guid(field(cfg, "m_targetTag")) {
+                return vec![guid];
+            }
+            return Vec::new();
+        }
+        let mut tags = Vec::new();
+        match self.evaluate(id, node, cfg, None) {
+            Some(Value::Asset(guid)) if guid != 0 => tags.push(guid),
+            Some(Value::Array(items)) => {
+                for item in items {
+                    if let Value::Asset(guid) = item {
+                        if guid != 0 {
+                            tags.push(guid);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        tags
     }
 }
