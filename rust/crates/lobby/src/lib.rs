@@ -31,6 +31,8 @@ pub(crate) mod world {
 
 pub mod accounts;
 pub mod battle_tag_query;
+pub mod chat_commands;
+pub mod chat_wordlists;
 pub mod collection;
 pub mod lobby_arcade;
 pub mod lobby_celebrations;

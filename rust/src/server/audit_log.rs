@@ -1016,6 +1016,19 @@ fn sweep_temp_files(path: &Path) {
     }
 }
 
+impl orpheus_lobby::chat_commands::AuditSink for AuditLog {
+    fn record(
+        &self,
+        actor: &str,
+        act: &str,
+        fields: &BTreeMap<String, String>,
+    ) -> Result<(), String> {
+        self.append(actor, act, fields)
+            .map(|_| ())
+            .map_err(|err| err.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
