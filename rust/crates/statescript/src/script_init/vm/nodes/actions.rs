@@ -210,6 +210,19 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                         {
                             if target_entity == site.entity {
                                 self.write(source_key(id, out_var), val)?;
+                            } else if !field(&node.fields, "m_index").is_null()
+                                || !field(&node.fields, "m_key").is_null()
+                            {
+                                // Reject indexed/keyed writes targeting another entity's variable
+                                // rather than falling back to a scalar write. Mirrors OpenWatch
+                                // Team (2026), internal/game/script/nodes/entityvar.go,
+                                // writeEntityVar (LicenseRef-OpenWatch-Snapshot-1.0).
+                                self.report(
+                                    site,
+                                    Issue::UnsupportedField(
+                                        "foreign entity indexed or keyed variable write",
+                                    ),
+                                );
                             } else if out_var.scope == crate::script_expr::Scope::Entity
                                 && !self.world.entities_mut().is_some_and(|__w| {
                                     __w.write_foreign_entity_variable(
@@ -633,6 +646,9 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         }
         let index = field(fields, "m_index");
         let key = field(fields, "m_key");
+        let has_foreign_entity_var = !field(field(fields, "m_out_Var"), "m_entity").is_null()
+            || (matches!(destination.variable.scope, script_expr::Scope::Entity)
+                && !field(fields, "m_entity").is_null());
         if indexed && !key.is_null() {
             if !index.is_null() {
                 self.report(site, Issue::UnsupportedField("SetVar map key"));
@@ -641,9 +657,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             // A linked provider or foreign entity requires its own read/write
             // transaction. Never publish a local shadow of its effective value.
             if destination.variable.id == 0
-                || !field(field(fields, "m_out_Var"), "m_entity").is_null()
-                || (matches!(destination.variable.scope, script_expr::Scope::Entity)
-                    && !field(fields, "m_entity").is_null())
+                || has_foreign_entity_var
                 || self
                     .machine
                     .links
@@ -738,6 +752,14 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             return Ok(true);
         }
         if indexed && !index.is_null() {
+            // Reject indexed array writes targeting a foreign entity variable rather than
+            // publishing a local shadow. Mirrors OpenWatch Team (2026),
+            // internal/game/script/nodes/entityvar.go, writeEntityVar
+            // (LicenseRef-OpenWatch-Snapshot-1.0).
+            if destination.variable.id == 0 || has_foreign_entity_var {
+                self.report(site, Issue::UnsupportedField("SetVar array destination"));
+                return Ok(false);
+            }
             let index = if index.is_object() {
                 let Some(value) = self.evaluate(id, node, index, None) else {
                     return Ok(false);
@@ -1195,5 +1217,66 @@ mod keyed_write_tests {
         let vars = &c.machine.snapshot.instances[&1].variables;
         assert_eq!(vars[&10], before);
         assert!(!vars.contains_key(&11));
+    }
+
+    #[test]
+    fn foreign_entity_indexed_and_keyed_set_var_writes_are_rejected() {
+        // Keyed map write with foreign entity on m_out_Var is rejected without mutating state.
+        let mut out_var_with_entity = var(10, false);
+        out_var_with_entity["m_entity"] = var(52, false);
+        let keyed_fields = json!({
+            "m_out_Var": out_var_with_entity,
+            "m_key": 5,
+            "m_value": 19,
+        });
+        let initial_map = Value::Map(vec![(Value::Integer(5), Value::Integer(1))]);
+        let mut c = mounted(keyed_fields, initial_map.clone());
+        let rev = c.snapshot().unwrap().instances[&1].revision;
+        assert!(!c.run_host_action(1, 2, &mut EmptyWorld).unwrap());
+        let snap = c.snapshot().unwrap();
+        assert_eq!(snap.instances[&1].revision, rev);
+        assert_eq!(snap.instances[&1].variables[&10], initial_map);
+        assert_eq!(
+            snap.diagnostics[0].issue,
+            Issue::UnsupportedField("SetVar map destination")
+        );
+
+        // Indexed array write with foreign m_entity on entity-scoped var is rejected.
+        let initial_array = Value::Array(vec![Value::Integer(1), Value::Integer(2)]);
+        let indexed_fields = json!({
+            "m_out_Var": var(10, true),
+            "m_entity": var(52, false),
+            "m_index": 0,
+            "m_value": 99,
+        });
+        let mut c = mounted(indexed_fields, initial_array.clone());
+        let rev = c.snapshot().unwrap().instances[&1].revision;
+        assert!(!c.run_host_action(1, 2, &mut EmptyWorld).unwrap());
+        let snap = c.snapshot().unwrap();
+        assert_eq!(snap.instances[&1].revision, rev);
+        assert_eq!(snap.instances[&1].variables[&10], initial_array);
+        assert_eq!(
+            snap.diagnostics[0].issue,
+            Issue::UnsupportedField("SetVar array destination")
+        );
+
+        // Indexed array write with foreign m_entity embedded on m_out_Var is also rejected.
+        let mut out_var_with_entity = var(10, false);
+        out_var_with_entity["m_entity"] = var(52, false);
+        let indexed_fields = json!({
+            "m_out_Var": out_var_with_entity,
+            "m_index": 1,
+            "m_value": 77,
+        });
+        let mut c = mounted(indexed_fields, initial_array.clone());
+        let rev = c.snapshot().unwrap().instances[&1].revision;
+        assert!(!c.run_host_action(1, 2, &mut EmptyWorld).unwrap());
+        let snap = c.snapshot().unwrap();
+        assert_eq!(snap.instances[&1].revision, rev);
+        assert_eq!(snap.instances[&1].variables[&10], initial_array);
+        assert_eq!(
+            snap.diagnostics[0].issue,
+            Issue::UnsupportedField("SetVar array destination")
+        );
     }
 }

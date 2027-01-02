@@ -534,6 +534,25 @@ pub fn find_path_with_volumes(
     find_path(scene, contacts, agent, start, goal, options)
 }
 
+/// Reports whether `point` resolves to a walkable tactical volume on an authored main island
+/// (`m_mainIslandIDs`).
+pub fn is_on_main_island(
+    volumes: Option<&crate::tactical_volumes::TacticalVolumeGraph>,
+    point: Vec3,
+) -> bool {
+    volumes.is_some_and(|graph| graph.is_on_main_island(point))
+}
+
+/// Score a candidate world position against joined `0x0B5` tactical visibility edges
+/// and optional `m_mainIslandIDs` filtering.
+pub fn score_tactical_visibility(
+    volumes: Option<&crate::tactical_volumes::TacticalVolumeGraph>,
+    point: Vec3,
+    goal: &crate::tactical_volumes::TacticalVisibilityGoal,
+) -> Option<f64> {
+    volumes?.score_visibility_goal(point, goal)
+}
+
 /// Find a bounded, collision-checked static path between `start` and `goal`.
 pub fn find_path(
     scene: &CollisionScene,
