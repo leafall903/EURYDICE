@@ -8,6 +8,10 @@ use orpheus_core::parse_guid;
 
 const MAX_LETHAL_VOLUMES: usize = 256;
 
+/// Default barred query floor when a map omits or invalidates `barred_height`.
+/// Provenance: `OpenWatch internal/game/barred/barred.go` (`barred.Height`).
+pub const DEFAULT_BARRED_HEIGHT: f64 = -10_000.0;
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(untagged)]
 enum LethalVolume {
@@ -78,6 +82,69 @@ impl LethalVolume {
             }
         }
     }
+
+    /// Segment entry parameter `t` in `[0.0, 1.0]` where `from..to` first enters this volume.
+    /// Provenance: `OpenWatch internal/game/mapobjs/volumes.go` (`Volume.Entry`).
+    fn entry_point(&self, from: [f64; 3], to: [f64; 3]) -> Option<[f64; 3]> {
+        let t = match self {
+            Self::Aabb(b) => segment_aabb_entry(from, to, b.min, b.max)?,
+            Self::Obb(o) => {
+                let norm = o.rotation.iter().map(|v| v * v).sum::<f64>().sqrt();
+                if !norm.is_finite() || norm <= 1e-12 {
+                    return None;
+                }
+                let qx = -o.rotation[0] / norm;
+                let qy = -o.rotation[1] / norm;
+                let qz = -o.rotation[2] / norm;
+                let qw = o.rotation[3] / norm;
+                let to_local = |p: [f64; 3]| {
+                    let dx = p[0] - o.center[0];
+                    let dy = p[1] - o.center[1];
+                    let dz = p[2] - o.center[2];
+                    let tx = 2.0 * (qy * dz - qz * dy);
+                    let ty = 2.0 * (qz * dx - qx * dz);
+                    let tz = 2.0 * (qx * dy - qy * dx);
+                    [
+                        dx + qw * tx + (qy * tz - qz * ty),
+                        dy + qw * ty + (qz * tx - qx * tz),
+                        dz + qw * tz + (qx * ty - qy * tx),
+                    ]
+                };
+                let min = [-o.half_extents[0], -o.half_extents[1], -o.half_extents[2]];
+                segment_aabb_entry(to_local(from), to_local(to), min, o.half_extents)?
+            }
+        };
+        Some([
+            from[0] + (to[0] - from[0]) * t,
+            from[1] + (to[1] - from[1]) * t,
+            from[2] + (to[2] - from[2]) * t,
+        ])
+    }
+}
+
+fn segment_aabb_entry(from: [f64; 3], to: [f64; 3], min: [f64; 3], max: [f64; 3]) -> Option<f64> {
+    let mut t_min = 0.0_f64;
+    let mut t_max = 1.0_f64;
+    for axis in 0..3 {
+        let d = to[axis] - from[axis];
+        if d.abs() <= 1e-12 {
+            if from[axis] < min[axis] || from[axis] > max[axis] {
+                return None;
+            }
+        } else {
+            let mut t0 = (min[axis] - from[axis]) / d;
+            let mut t1 = (max[axis] - from[axis]) / d;
+            if t0 > t1 {
+                std::mem::swap(&mut t0, &mut t1);
+            }
+            t_min = t_min.max(t0);
+            t_max = t_max.min(t1);
+            if t_min > t_max {
+                return None;
+            }
+        }
+    }
+    Some(t_min)
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -161,6 +228,7 @@ pub struct MapEnvironment {
     pub(crate) spawn_room_visuals: Vec<SpawnRoomVisual>,
     hero_rooms: Vec<HeroRoom>,
     fall_height: Option<f64>,
+    pub barred_height: Option<f64>,
     lethal_volumes: Vec<LethalVolume>,
     player_respawns: HashMap<u64, Duration>,
     health_packs: Vec<HealthPackSpec>,
@@ -254,7 +322,11 @@ impl SpawnRoomVisual {
 impl MapEnvironment {
     /// Lifecycle rules may still be configured in a room without hazards.
     pub fn is_empty(&self) -> bool {
-        self.fall_height.is_none() && self.lethal_volumes.is_empty()
+        self.fall_height.is_none()
+            && self
+                .barred_height
+                .is_none_or(|h| h <= DEFAULT_BARRED_HEIGHT)
+            && self.lethal_volumes.is_empty()
     }
 
     pub fn allows_hero_change(
@@ -308,6 +380,65 @@ impl MapEnvironment {
                     .iter()
                     .any(|volume| volume.contains(feet)))
     }
+
+    /// Effective barred query floor (`DEFAULT_BARRED_HEIGHT` when unset or non-finite).
+    /// Provenance: `OpenWatch internal/game/barred/barred.go` (`barred.Height`).
+    pub fn effective_barred_height(&self) -> f64 {
+        self.barred_height
+            .filter(|height| height.is_finite())
+            .unwrap_or(DEFAULT_BARRED_HEIGHT)
+    }
+
+    /// Reports whether `center` lies strictly below an authored `barred_height` plane.
+    /// Maps that omit `barred_height` or set it at/below `DEFAULT_BARRED_HEIGHT` never kill.
+    /// Provenance: `OpenWatch internal/game/match/killvolumes.go` (`underBarredHeight`).
+    pub fn under_barred_height(&self, center: [f64; 3]) -> bool {
+        center.into_iter().all(f64::is_finite)
+            && self
+                .barred_height
+                .is_some_and(|height| height > DEFAULT_BARRED_HEIGHT && center[1] < height)
+    }
+
+    /// Queries whether segment `from..to` reaches the map's `barred_height` plane or any
+    /// enabled barring volume. Returns `(out, barred)` where `out` is the segment end or
+    /// the highest entry point when barred.
+    /// Provenance: `OpenWatch internal/game/barred/barred.go` (`Query`).
+    pub fn barred_query(&self, from: [f64; 3], to: [f64; 3]) -> ([f64; 3], bool) {
+        if !from.into_iter().all(f64::is_finite) || !to.into_iter().all(f64::is_finite) {
+            return (to, false);
+        }
+        let height = self.effective_barred_height();
+        if from[1] < height {
+            return (from, true);
+        }
+        if to[1] < height {
+            let d = to[1] - from[1];
+            let out = if d != 0.0 {
+                let t = (height - from[1]) / d;
+                [
+                    from[0] + (to[0] - from[0]) * t,
+                    height,
+                    from[2] + (to[2] - from[2]) * t,
+                ]
+            } else {
+                to
+            };
+            return (out, true);
+        }
+        let mut highest_entry: Option<[f64; 3]> = None;
+        for volume in &self.lethal_volumes {
+            if let Some(entry) = volume.entry_point(from, to) {
+                if highest_entry.is_none_or(|best| entry[1] > best[1]) {
+                    highest_entry = Some(entry);
+                }
+            }
+        }
+        if let Some(entry) = highest_entry {
+            let out = if entry[1] > to[1] { entry } else { to };
+            return (out, true);
+        }
+        (to, false)
+    }
 }
 
 #[derive(Deserialize)]
@@ -324,6 +455,8 @@ struct MapEnvironmentData {
     hero_rooms: Vec<HeroRoom>,
     #[serde(default)]
     fall_height: Option<f64>,
+    #[serde(default)]
+    barred_height: Option<f64>,
     #[serde(default)]
     ultimate_station: Option<UltimateStation>,
     #[serde(default)]
@@ -370,6 +503,9 @@ impl EnvironmentCatalog {
                 .ok_or_else(|| invalid(format!("invalid environment map GUID {key:?}")))?;
             if data.fall_height.is_some_and(|height| !height.is_finite()) {
                 return Err(invalid(format!("nonfinite fall height for map {key:?}")));
+            }
+            if data.barred_height.is_some_and(|height| !height.is_finite()) {
+                return Err(invalid(format!("nonfinite barred height for map {key:?}")));
             }
             if data.lethal_volumes.len() > MAX_LETHAL_VOLUMES {
                 return Err(invalid(format!(
@@ -467,6 +603,7 @@ impl EnvironmentCatalog {
                 ultimate_station: data.ultimate_station,
                 spawn_room_visuals: data.spawn_room_visuals,
                 fall_height: data.fall_height,
+                barred_height: data.barred_height,
                 lethal_volumes: data.lethal_volumes,
                 player_respawns,
                 health_packs: data.health_packs,
@@ -1010,5 +1147,74 @@ mod hero_room_tests {
             env.player_respawn_delay(0x0230_0000_0000_0016),
             Some(Duration::from_millis(8000))
         );
+    }
+
+    #[test]
+    fn barred_height_defaults_to_none_for_legacy_packs_and_rejects_nonfinite() {
+        let legacy = serde_json::json!({
+            "version": 1,
+            "maps": {
+                "0x08000000000000D4": {
+                    "lethal_volumes": []
+                }
+            }
+        });
+        let env = EnvironmentCatalog::from_json(&legacy.to_string())
+            .unwrap()
+            .for_map(0x0800_0000_0000_00D4);
+        assert_eq!(env.barred_height, None);
+        assert_eq!(env.effective_barred_height(), DEFAULT_BARRED_HEIGHT);
+        assert!(!env.under_barred_height([0.0, -50.0, 0.0]));
+
+        let invalid =
+            r#"{"version":1,"maps":{"0x01":{"lethal_volumes":[],"barred_height":1e999}}}"#;
+        assert_eq!(
+            EnvironmentCatalog::from_json(invalid).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
+    fn barred_query_detects_plane_crossing_and_volume_entry() {
+        let doc = serde_json::json!({
+            "version": 1,
+            "maps": {
+                "0x08000000000000D4": {
+                    "barred_height": -12.0,
+                    "lethal_volumes": [
+                        {"min": [10.0, -5.0, -2.0], "max": [14.0, -1.0, 2.0]}
+                    ]
+                }
+            }
+        });
+        let env = EnvironmentCatalog::from_json(&doc.to_string())
+            .unwrap()
+            .for_map(0x0800_0000_0000_00D4);
+        assert!(!env.is_empty());
+
+        // Segment staying clear above barred_height and outside volumes.
+        let (out, barred) = env.barred_query([0.0, 2.0, 0.0], [0.0, -11.5, 0.0]);
+        assert!(!barred);
+        assert_eq!(out, [0.0, -11.5, 0.0]);
+
+        // Segment crossing below barred_height clips at y = -12.0.
+        let (out, barred) = env.barred_query([0.0, -8.0, 0.0], [4.0, -16.0, 0.0]);
+        assert!(barred);
+        assert!((out[0] - 2.0).abs() < 1e-9);
+        assert!((out[1] - (-12.0)).abs() < 1e-9);
+        assert!((out[2] - 0.0).abs() < 1e-9);
+
+        // Segment starting below barred_height returns `from`.
+        let (out, barred) = env.barred_query([1.0, -15.0, 0.0], [1.0, 0.0, 0.0]);
+        assert!(barred);
+        assert_eq!(out, [1.0, -15.0, 0.0]);
+
+        // Segment entering a barring volume while above barred_height reports barred.
+        let (_out, barred) = env.barred_query([12.0, 4.0, 0.0], [12.0, -3.0, 0.0]);
+        assert!(barred);
+
+        // Non-finite input is never reported barred.
+        let (_out, barred) = env.barred_query([f64::NAN, 0.0, 0.0], [0.0, -20.0, 0.0]);
+        assert!(!barred);
     }
 }

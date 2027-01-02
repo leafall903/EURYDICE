@@ -318,7 +318,11 @@ impl RoomSimulation {
             let state = state?;
             if !state.bot.dead
                 && state.vitals.death().is_none()
-                && self.config().environment.lethal_at(state.bot.position)
+                && (self.config().environment.lethal_at(state.bot.position)
+                    || self
+                        .config()
+                        .environment
+                        .under_barred_height(state.bot.position))
             {
                 victims.push(state.bot.entity);
             }
@@ -334,12 +338,16 @@ impl RoomSimulation {
                     actual: state.id.entity,
                 });
             }
+            let pos = state.mover.pose().position;
+            let (capsule_height, _radius) = state.mover.capsule();
+            let capsule_center = [pos[0], pos[1] + capsule_height * 0.5, pos[2]];
             if state.alive()
                 && state.vitals().is_some()
-                && self
-                    .config()
-                    .environment
-                    .lethal_at(state.mover.pose().position)
+                && (self.config().environment.lethal_at(pos)
+                    || self
+                        .config()
+                        .environment
+                        .under_barred_height(capsule_center))
             {
                 victims.push(wire);
             }

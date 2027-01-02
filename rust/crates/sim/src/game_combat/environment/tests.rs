@@ -336,3 +336,105 @@ fn room_healing_eligibility_contract_is_map_independent_and_respects_status_and_
         );
     }
 }
+
+#[test]
+fn actor_dropping_below_barred_height_triggers_boundary_death() {
+    let barred_height = -10.0;
+    let map = 0x0800_0000_0000_00D4_u64;
+    let catalog = EnvironmentCatalog::from_json(
+        &json!({
+            "version": 1,
+            "maps": {
+                (format!("0x{map:016X}")): {
+                    "barred_height": barred_height,
+                    "lethal_volumes": []
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let environment = catalog.for_map(map);
+    let ground = fixture_ground();
+    let movers = MoverCatalog::with_entries([
+        (
+            crate::mover_settings::SOLDIER_BODY,
+            crate::mover_settings::MoverSettings::default(),
+        ),
+        (
+            0x0400_0000_0000_1403,
+            crate::mover_settings::MoverSettings::default(),
+        ),
+        (
+            0x0000_0000_0000_0002,
+            crate::mover_settings::MoverSettings::default(),
+        ),
+    ]);
+    let queries = BotQueries::new(false, &movers, &ground, None);
+    let pools = HealthPools {
+        health: 200.0,
+        armour: 0.0,
+        shields: 0.0,
+    };
+    let (hero, factory) = environment_player(pools);
+    let mut room = RoomSimulation::new(Vec::new()).unwrap();
+    room.set_environment(environment);
+
+    let owner = 0xa000_0200;
+    let wire = 0xa000_0201;
+    let id = BodyId {
+        entity: wire,
+        generation: 1,
+    };
+    let mover = environment_mover([0.0, barred_height - 0.1, 0.0]);
+    let (capsule_height, _radius) = mover.capsule();
+    assert!(capsule_height > 0.2);
+
+    let spawn = OwnerBodySpawn {
+        controller: owner,
+        entity: wire,
+        skin: 0,
+        body_filter: team_bit(0).unwrap(),
+        slot: 0,
+        frame: 1,
+        pose: Movement::default(),
+        eye_position: None,
+        quanta: RETAIL_QUANTA,
+    };
+    room.spawn_player_body(PlayerBodyState::new(
+        id,
+        owner,
+        0,
+        0,
+        hero.guid,
+        mover,
+        Some(Box::new(factory.start(spawn).unwrap())),
+        1,
+        None,
+    ))
+    .unwrap();
+
+    // Feet are slightly below barred_height, but capsule center is still above it -> alive.
+    let safe_now = Duration::from_millis(16);
+    assert!(room.finish_tick(&queries, 1, safe_now).unwrap().is_empty());
+    assert!(room.player_body(id).unwrap().alive());
+    assert!(room.take_player_deaths().is_empty());
+
+    // Drop capsule center strictly below barred_height -> boundary death fires.
+    let kill_y = barred_height - capsule_height * 0.5 - 0.1;
+    room.player_body_mut(id).unwrap().mover = environment_mover([0.0, kill_y, 0.0]);
+    let kill_now = Duration::from_millis(32);
+    assert!(room.finish_tick(&queries, 2, kill_now).unwrap().is_empty());
+    let player = room.player_body(id).unwrap();
+    assert!(!player.alive());
+    let death = player.vitals().unwrap().death().unwrap();
+    assert_eq!(death.killer, 0);
+    assert_eq!(death.frame, 2);
+    assert_eq!(death.time, kill_now.as_secs_f64());
+    assert_eq!(player.vitals().unwrap().total(), 0.0);
+    let deaths = room.take_player_deaths();
+    assert_eq!(deaths.len(), 1);
+    assert_eq!(deaths[0].body, id);
+    assert_eq!(deaths[0].owner, owner);
+    assert_eq!(deaths[0].source, 0);
+}

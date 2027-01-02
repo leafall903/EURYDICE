@@ -18,6 +18,11 @@ use super::{
 use crate::{Install, Output, Result, guid_hex};
 
 const MAP_HEADER_TYPE: u16 = 0x09F;
+const MAP_ASSET_TYPE: u16 = 0x002;
+const MAP_BARRED_HEIGHT_OFFSET: usize = 0x204;
+/// Default barred query floor when a map asset omits or invalidates `barred_height`.
+/// Provenance: `OpenWatch internal/game/barred/barred.go` (`barred.Height`).
+pub const DEFAULT_BARRED_HEIGHT: f64 = -10_000.0;
 const GAMEMODE_TYPE: u16 = 0x0C5;
 const LIGHT_KIND: u8 = 7;
 const AREA_KIND: u8 = 8;
@@ -893,9 +898,26 @@ fn derive_moving_platforms(
     out
 }
 
+/// Parse the map record's barred height float at `+0x204` of its `002` asset.
+/// Returns `None` if the buffer is too short or the value is non-finite.
+/// Provenance: `OpenWatch internal/game/barred/barred.go`.
+pub(super) fn parse_map_barred_height(data: &[u8]) -> Option<f64> {
+    let bytes = data.get(MAP_BARRED_HEIGHT_OFFSET..MAP_BARRED_HEIGHT_OFFSET + 4)?;
+    let raw = f32::from_le_bytes(bytes.try_into().ok()?);
+    let height = f64::from(raw);
+    height.is_finite().then_some(height)
+}
+
+fn read_map_barred_height(install: &Install, map_guid: u64) -> Option<f64> {
+    let asset_guid = crate::guid_from_parts(MAP_ASSET_TYPE, map_guid & 0xFFFF_FFFF);
+    let bytes = install.game().read(asset_guid).ok()?;
+    parse_map_barred_height(&bytes)
+}
+
 fn build_map_entry(
     placeables: &[PlaceableRecord],
     lethal_obbs: Vec<JsonValue>,
+    barred_height: Option<f64>,
     player_respawns: Vec<JsonValue>,
     moving_platforms: Vec<JsonValue>,
     spawn_room_visuals: Vec<JsonValue>,
@@ -954,6 +976,7 @@ fn build_map_entry(
     if packs.is_empty()
         && pads.is_empty()
         && lethal_obbs.is_empty()
+        && barred_height.is_none()
         && player_respawns.is_empty()
         && moving_platforms.is_empty()
         && spawn_room_visuals.is_empty()
@@ -963,6 +986,9 @@ fn build_map_entry(
 
     let mut map_obj = JsonMap::new();
     map_obj.insert("lethal_volumes".into(), JsonValue::Array(lethal_obbs));
+    if let Some(height) = barred_height.filter(|h| h.is_finite()) {
+        map_obj.insert("barred_height".into(), json!(r3(height)));
+    }
     if !player_respawns.is_empty() {
         map_obj.insert("player_respawns".into(), JsonValue::Array(player_respawns));
     }
@@ -1084,6 +1110,13 @@ pub(super) fn derive_map_environment(install: &Install) -> Result<Output> {
                 }
             }
 
+            let mut barred_height = read_map_barred_height(install, header.map_guid);
+            if barred_height.is_none() && header.base_map != 0 {
+                if let Some(base_header) = headers_by_map.get(&header.base_map) {
+                    barred_height = read_map_barred_height(install, base_header.map_guid);
+                }
+            }
+
             let mut player_respawns: Vec<JsonValue> = Vec::new();
             for &mode_idx in &header.modes {
                 if let Some(&delay_ms) = mode_respawn_ms.get(&mode_idx) {
@@ -1100,6 +1133,7 @@ pub(super) fn derive_map_environment(install: &Install) -> Result<Output> {
             build_map_entry(
                 &placeables,
                 lethal_obbs,
+                barred_height,
                 player_respawns,
                 moving_platforms,
                 spawn_room_visuals,
@@ -1151,6 +1185,7 @@ mod tests {
         let entry = build_map_entry(
             &placeables,
             Vec::new(),
+            None,
             Vec::new(),
             Vec::new(),
             Vec::new(),
@@ -1205,6 +1240,7 @@ mod tests {
         let entry = build_map_entry(
             &placeables,
             Vec::new(),
+            None,
             Vec::new(),
             Vec::new(),
             Vec::new(),
@@ -1337,5 +1373,33 @@ mod tests {
         let _stress_ascii = "__LOCALE_STRESS_001__";
         let _stress_unicode = "测试_テスト_테스__001__";
         assert_eq!(collect_rail_waypoints(&placeables, wp0_id), vec![1]);
+    }
+
+    #[test]
+    fn parse_map_barred_height_handles_valid_short_and_nonfinite_buffers() {
+        assert_eq!(parse_map_barred_height(&[0u8; 0x207]), None);
+
+        let mut buf = vec![0u8; 0x208];
+        buf[0x204..0x208].copy_from_slice(&(-12.5_f32).to_le_bytes());
+        assert_eq!(parse_map_barred_height(&buf), Some(-12.5));
+
+        buf[0x204..0x208].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert_eq!(parse_map_barred_height(&buf), None);
+
+        buf[0x204..0x208].copy_from_slice(&f32::NEG_INFINITY.to_le_bytes());
+        assert_eq!(parse_map_barred_height(&buf), None);
+
+        let entry = build_map_entry(
+            &[],
+            Vec::new(),
+            Some(-10.0),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            &HashMap::new(),
+        )
+        .unwrap();
+        assert_eq!(entry["barred_height"], json!(-10.0));
+        assert_eq!(DEFAULT_BARRED_HEIGHT, -10_000.0);
     }
 }
