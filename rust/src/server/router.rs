@@ -31,6 +31,7 @@ pub enum Crcode {
     LeaderboardOut = 0x1f8a_43dd,
     StoreQuery = 0x5217_e4cd,
     WorkshopCodes = 0x1ca9_b786,
+    LettersOut = 0x1d80_bd86,
 }
 
 #[cfg(debug_assertions)]
@@ -129,6 +130,10 @@ pub enum Opcode {
     ReqGroupSlots = make_opcode(Crcode::GroupFinder, 52203),
     ReqGroupWatch = make_opcode(Crcode::GroupFinder, 52204),
     ReqGroupUnwatch = make_opcode(Crcode::GroupFinder, 52205),
+
+    ReqLetterRead = make_opcode(Crcode::LettersOut, 43100),
+    ReqAvoidPlayer = make_opcode(Crcode::SocialOut, 22208),
+    ReqUnavoidPlayer = make_opcode(Crcode::SocialOut, 22209),
 }
 const fn make_opcode(crc: Crcode, id: u32) -> u64 {
     ((crc as u64) << 32) | (id as u64)

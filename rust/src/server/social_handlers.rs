@@ -447,7 +447,30 @@ fn handle_whisper(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(), io
     let text = read_str_field(&m.2, 0xa0)
         .or_else(|| read_str_field(&m.2, 0x90))
         .unwrap_or_default();
-    ctx.session.send(&whisper_ack_27116(token))?;
+    if target_lo != 0 {
+        let target_name = ctx
+            .lobby
+            .accounts
+            .by_id(target_lo)
+            .ok()
+            .flatten()
+            .map(|acc| acc.name.clone())
+            .unwrap_or_default();
+        let allowed = {
+            let profile = ctx.login.account.profile();
+            orpheus_lobby::accounts::sanctions::can_whisper_target(
+                &profile.sanctions,
+                &profile.friends,
+                &target_name,
+                now_secs() as i64,
+            )
+        };
+        if !allowed {
+            super::moderation::send_silence_notice(ctx.session)?;
+            return Ok(());
+        }
+    }
+    let _ = ctx.session.send(&whisper_ack_27116(token))?;
     if target_lo != 0 {
         let sender = account_id_from_lo(ctx.login.identity.account_lo);
         let _ = push_to_peer(ctx.lobby, target_lo, whisper_received_27117(sender, &text));

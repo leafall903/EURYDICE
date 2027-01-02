@@ -181,6 +181,33 @@ pub(super) fn post_login_messages(
     }
     out.extend(greetings);
 
+    // 4. Push silence flag (20811), restriction slots (41604/41605), unread letters (43000),
+    // and active avoid list (20821). Voice switches stay enabled while silenced.
+    let now_unix = wall_time as i64;
+    let current_season = {
+        let profile = login.account.profile();
+        lobby.ranked.season(&profile)
+    };
+    let (sanction_msgs, avoid_msg, expired_dirty) = {
+        let mut profile = login.account.profile();
+        let expired_silence = profile.sanctions.drop_expired_silence(now_unix);
+        let expired_avoid = profile.avoid_state.drop_ended_avoids(now_unix);
+        let mut msgs = vec![profile.sanctions.silence_flag_20811(now_unix)];
+        msgs.extend(
+            profile
+                .sanctions
+                .restriction_messages(now_unix, current_season),
+        );
+        msgs.push(profile.sanctions.letters_43000(now_unix));
+        let avoid_list = profile.avoid_state.avoided_list_20821(now_unix);
+        (msgs, avoid_list, expired_silence || expired_avoid)
+    };
+    if expired_dirty {
+        login.account.save()?;
+    }
+    out.extend(sanction_msgs);
+    out.push(avoid_msg);
+
     let _ = me_lo;
     Ok(out)
 }

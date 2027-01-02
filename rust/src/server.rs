@@ -24,6 +24,7 @@ pub mod handler;
 mod host_console;
 mod launcher;
 mod login_flow;
+pub mod moderation;
 mod queue_handlers;
 mod router;
 mod social;
@@ -1067,6 +1068,11 @@ impl Lobby {
                 session.send(&lobby_chat::members(channel.clone(), members))?;
             }
             ChatRequest::Post { text, flags } => {
+                if moderation::silence_blocks_chat(&lease.account, channel) {
+                    drop(active);
+                    moderation::send_silence_notice(session)?;
+                    return Ok(true);
+                }
                 queue_chat(
                     peers,
                     lobby_chat::post(channel.clone(), sender.member.clone(), text, flags),
@@ -1164,6 +1170,9 @@ impl Lobby {
             .duration_since(UNIX_EPOCH)
             .map_err(io::Error::other)?
             .as_secs();
+        if moderation::reject_if_sanctioned(&mut session, &login.account, wall_time)? {
+            return Ok(());
+        }
         let (menu, members_may_invite, events) = {
             let mut profile = login.account.profile();
             profile.last_online = wall_time as i64;

@@ -1,6 +1,9 @@
 //! Party-atomic queue matchmaker and VERSUS (`53001` / `53002`) builders.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use crate::{
     accounts::Profile,
@@ -58,12 +61,27 @@ pub struct MatchedRoster {
     pub teams: Vec<Vec<AssignedPlayer>>,
 }
 
-/// Build a matched roster respecting party atomicity, team sizes, and role slots.
+/// Build a matched roster respecting party atomicity, team sizes, role slots, and avoid lists.
 pub fn build_roster(
     tickets: &[QueueTicket],
     team_sizes: &[u8],
     role_slots: &BTreeMap<u8, u8>,
     free_for_all: bool,
+) -> Option<MatchedRoster> {
+    let now_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    build_roster_at(tickets, team_sizes, role_slots, free_for_all, now_unix)
+}
+
+/// Build a matched roster at an explicit Unix timestamp (seconds) so avoid expirations
+/// can be evaluated deterministically.
+pub fn build_roster_at(
+    tickets: &[QueueTicket],
+    team_sizes: &[u8],
+    role_slots: &BTreeMap<u8, u8>,
+    free_for_all: bool,
+    now_unix: i64,
 ) -> Option<MatchedRoster> {
     let mut ordered = tickets.to_vec();
     ordered.sort_by_key(|t| (t.enqueued_at_ms, t.ticket_id));
@@ -118,6 +136,7 @@ pub fn build_roster(
         0,
         &targets,
         role_slots,
+        now_unix,
         &mut team_buckets,
         &mut team_counts,
         &mut steps,
@@ -153,11 +172,38 @@ pub fn build_roster(
     })
 }
 
+fn team_has_avoid_conflict(
+    bucket: &[&QueueTicket],
+    candidate: &QueueTicket,
+    now_unix: i64,
+) -> bool {
+    for existing_ticket in bucket {
+        for existing in &existing_ticket.players {
+            for incoming in &candidate.players {
+                if existing
+                    .profile
+                    .avoid_state
+                    .is_avoiding(incoming.account_lo, now_unix)
+                    || incoming
+                        .profile
+                        .avoid_state
+                        .is_avoiding(existing.account_lo, now_unix)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
 fn assign_teams<'a>(
     tickets: &'a [QueueTicket],
     index: usize,
     targets: &[usize],
     role_slots: &BTreeMap<u8, u8>,
+    now_unix: i64,
     buckets: &mut [Vec<&'a QueueTicket>],
     counts: &mut [usize],
     steps: &mut usize,
@@ -190,6 +236,9 @@ fn assign_teams<'a>(
         {
             continue;
         }
+        if team_has_avoid_conflict(&buckets[team_idx], ticket, now_unix) {
+            continue;
+        }
         buckets[team_idx].push(ticket);
         counts[team_idx] += size;
         if assign_teams(
@@ -197,6 +246,7 @@ fn assign_teams<'a>(
             index + 1,
             targets,
             role_slots,
+            now_unix,
             buckets,
             counts,
             steps,
@@ -213,6 +263,7 @@ fn assign_teams<'a>(
         index + 1,
         targets,
         role_slots,
+        now_unix,
         buckets,
         counts,
         steps,
@@ -401,5 +452,59 @@ mod tests {
         let msgs = versus_messages([9, 10], &roster, 1_800_000_000);
         assert_eq!(msgs[0].1, VERSUS_MATCH_FOUND);
         assert_eq!(msgs[1].1, VERSUS_TEAM_LIST);
+    }
+
+    #[test]
+    fn matchmaker_never_places_avoided_player_on_avoiders_team() {
+        use crate::accounts::account_id_for;
+        let now = 1_700_000_000i64;
+        let name_a = "AvoiderA";
+        let name_b = "AvoidedB";
+        let name_c = "NeutralC";
+        let name_d = "NeutralD";
+        let id_a = account_id_for(name_a);
+        let id_b = account_id_for(name_b);
+        let id_c = account_id_for(name_c);
+        let id_d = account_id_for(name_d);
+
+        let mut p_a = test_player(id_a, [1, 1], Vec::new());
+        p_a.profile.player_name = name_a.into();
+        p_a.profile.avoid_state.add_avoid(name_b, now);
+
+        let mut p_b = test_player(id_b, [2, 2], Vec::new());
+        p_b.profile.player_name = name_b.into();
+
+        let mut p_c = test_player(id_c, [3, 3], Vec::new());
+        p_c.profile.player_name = name_c.into();
+
+        let mut p_d = test_player(id_d, [4, 4], Vec::new());
+        p_d.profile.player_name = name_d.into();
+
+        let mk = |ticket_id, p: TicketPlayer| QueueTicket {
+            ticket_id,
+            party_id: p.party_id,
+            card_guid: 0x0630_0000_0000_00ed,
+            queue_key: Fields::new(),
+            players: vec![p],
+            enqueued_at_ms: ticket_id,
+        };
+        let tickets = vec![mk(1, p_a), mk(2, p_b), mk(3, p_c), mk(4, p_d)];
+        let roster =
+            build_roster_at(&tickets, &[2, 2], &BTreeMap::new(), false, now).expect("roster");
+        for team in &roster.teams {
+            let ids: Vec<u32> = team.iter().map(|m| m.player.account_lo).collect();
+            assert!(
+                !(ids.contains(&id_a) && ids.contains(&id_b)),
+                "avoided player must never share avoider's team: {ids:?}"
+            );
+        }
+
+        // Single-team roster with only A and B cannot match while avoid is active.
+        assert!(build_roster_at(&tickets[..2], &[2], &BTreeMap::new(), false, now).is_none());
+        // After 7 days, avoid expires and A and B can share a team again.
+        let after_expiry = now + crate::accounts::avoid::AVOID_DURATION_SECS + 1;
+        assert!(
+            build_roster_at(&tickets[..2], &[2], &BTreeMap::new(), false, after_expiry).is_some()
+        );
     }
 }

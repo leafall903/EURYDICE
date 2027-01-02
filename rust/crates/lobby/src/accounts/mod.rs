@@ -154,6 +154,10 @@ pub struct Profile {
     /// achievement settlement receipts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub challenge_receipts: Vec<AchievementSettlementReceipt>,
+    #[serde(default, skip_serializing_if = "sanctions::SanctionState::is_empty")]
+    pub sanctions: sanctions::SanctionState,
+    #[serde(default, skip_serializing_if = "avoid::AvoidState::is_empty")]
+    pub avoid_state: avoid::AvoidState,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
@@ -232,6 +236,8 @@ impl Default for Profile {
             custom_share_codes: std::collections::BTreeMap::new(),
             achievement_receipts: Vec::new(),
             challenge_receipts: Vec::new(),
+            sanctions: sanctions::SanctionState::default(),
+            avoid_state: avoid::AvoidState::default(),
         }
     }
 }
@@ -1428,6 +1434,8 @@ fn creation_seconds(metadata: &fs::Metadata) -> i64 {
 
 mod achievement_settlement;
 pub use achievement_settlement::AchievementGrantRequest;
+pub mod avoid;
+pub mod sanctions;
 mod share_codes;
 #[cfg(test)]
 mod tests;
