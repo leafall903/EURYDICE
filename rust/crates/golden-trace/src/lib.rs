@@ -6,6 +6,7 @@
 
 mod reader;
 pub mod scene;
+pub mod scene_compare;
 mod schema;
 mod state;
 
