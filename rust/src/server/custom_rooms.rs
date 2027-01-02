@@ -61,6 +61,26 @@ impl Room {
             simulation.attach_workshop_program(program.clone());
         }
     }
+
+    #[cfg(test)]
+    fn apply_native_rule_batch(
+        &mut self,
+        actor: SessionId,
+        batch_id: u64,
+        committed_batches: &mut std::collections::BTreeSet<u64>,
+        lines: &[(&str, &str)],
+    ) -> Result<(), String> {
+        let authorized = self.lobby.owner == actor && self.game.is_none();
+        let (id, program) = crate::game_combat::RoomSimulation::stage_native_rule_batch(
+            authorized,
+            batch_id,
+            committed_batches,
+            lines,
+        )?;
+        committed_batches.insert(id);
+        self.workshop = Some(program);
+        Ok(())
+    }
 }
 
 struct RoomGame {
@@ -728,5 +748,90 @@ mod tests {
                 row["accepted"].as_bool().unwrap()
             );
         }
+    }
+
+    #[test]
+    fn workshop_native_batch_contract_commits_atomically_and_matches_text_entry() {
+        use crate::game_combat::RoomSimulation;
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/behavior/workshop-native-batch-v1.json"
+        ))
+        .expect("parse workshop-native-batch-v1.json");
+        let expected = &fixture["expected"];
+        let text_source = fixture["program_text"].as_str().unwrap();
+        let lines: Vec<(&str, &str)> = fixture["batch_lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["kind"].as_str().unwrap(),
+                    row["text"].as_str().unwrap(),
+                )
+            })
+            .collect();
+
+        let owner: SessionId = 1;
+        let intruder: SessionId = 2;
+        let mut room = Room {
+            lobby: CustomRoom::new(
+                [1, 1],
+                "Test Room",
+                owner,
+                Member {
+                    card: Fields::new(),
+                    party: [0, 0],
+                    position: (0, 0),
+                },
+            ),
+            workshop: None,
+            game: None,
+        };
+        let mut committed_batches = std::collections::BTreeSet::new();
+
+        // 1. Positive: valid batch commits and matches text entry on first frame.
+        room.apply_native_rule_batch(owner, 1, &mut committed_batches, &lines)
+            .unwrap();
+        let mut sim_batch = RoomSimulation::new(Vec::new()).unwrap();
+        room.attach_workshop(&mut sim_batch);
+        let mut sim_text = RoomSimulation::new(Vec::new()).unwrap();
+        sim_text.attach_workshop_program(orpheus_workshop::parse_workshop(text_source).unwrap());
+        assert_eq!(
+            sim_batch.has_workshop_program(),
+            expected["batch_has_program"].as_bool().unwrap()
+        );
+        assert_eq!(
+            sim_batch.has_workshop_program(),
+            sim_text.has_workshop_program()
+        );
+
+        let before_ptr = room.workshop.as_ref().map(|p| p.rules.len());
+
+        // 2. Negative: error on last line leaves running configuration unchanged.
+        let mut bad_last = lines.clone();
+        bad_last.push(("unknown", "bad trailing line"));
+        assert!(room
+            .apply_native_rule_batch(owner, 2, &mut committed_batches, &bad_last)
+            .is_err());
+        assert_eq!(room.workshop.as_ref().map(|p| p.rules.len()), before_ptr);
+        assert!(!committed_batches.contains(&2));
+
+        // 3. Negative/Boundary: unauthorized, duplicate, and over-limit batches never commit.
+        assert!(room
+            .apply_native_rule_batch(intruder, 3, &mut committed_batches, &lines)
+            .is_err());
+        assert!(room
+            .apply_native_rule_batch(owner, 1, &mut committed_batches, &lines)
+            .is_err());
+        let over_limit = vec![("comment", "// pad"); 65];
+        assert!(room
+            .apply_native_rule_batch(owner, 4, &mut committed_batches, &over_limit)
+            .is_err());
+        assert_eq!(
+            committed_batches.len(),
+            expected["committed_batches_after_failures"]
+                .as_u64()
+                .unwrap() as usize
+        );
     }
 }
