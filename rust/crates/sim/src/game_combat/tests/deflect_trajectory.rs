@@ -322,6 +322,7 @@ fn hitscan_starting_inside_matrix_keeps_zero_contact_reach() {
             .hitscan(
                 &queries,
                 PosedHitscan {
+                    ray_category: None,
                     source: ids[0].entity,
                     origin: ray.origin,
                     direction: ray.direction,
@@ -635,6 +636,7 @@ fn deflect_hitscan_resolves_the_aimed_third_actor_and_obeys_walls() {
             .hitscan(
                 &queries,
                 PosedHitscan {
+                    ray_category: None,
                     source: ids[0].entity,
                     origin,
                     direction: [0., 0., 1.],

@@ -263,6 +263,7 @@ impl super::RoomSimulation {
         Some(pending)
     }
 
+    #[cfg(test)]
     pub(crate) fn remove_pending_duplicate_revert_with_hp(
         &mut self,
         owner: u32,
@@ -271,6 +272,7 @@ impl super::RoomSimulation {
             .map(|p| (p.original_body, p.revert_floor_hp))
     }
 
+    #[cfg(test)]
     pub(crate) fn remove_pending_duplicate_revert(&mut self, owner: u32) -> Option<u64> {
         self.remove_pending_duplicate_revert_with_hp(owner)
             .map(|(body, _)| body)

@@ -296,7 +296,7 @@ impl WorldMovement for VelocityOpsHost {
     fn authored_position(&mut self, _: u32) -> Option<[f64; 3]> {
         None
     }
-    fn authored_forward(&mut self, _: u32) -> Option<[f64; 3]> {
+    fn authored_forward(&self, _: u32) -> Option<[f64; 3]> {
         None
     }
     fn set_wall_contact_state(&mut self, _: Site, _: bool) -> Option<WallContactState> {
@@ -375,7 +375,7 @@ fn run_velocity_ops_case(rows: Json, accepts: bool) -> (Snapshot, VelocityOpsHos
         graph: index,
         node: Some(pos),
     };
-    (component.snapshot().unwrap(), host, site)
+    (component.snapshot().unwrap().clone(), host, site)
 }
 
 #[test]

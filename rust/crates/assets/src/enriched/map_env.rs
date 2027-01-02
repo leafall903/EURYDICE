@@ -20,9 +20,6 @@ use crate::{Install, Output, Result, guid_hex};
 const MAP_HEADER_TYPE: u16 = 0x09F;
 const MAP_ASSET_TYPE: u16 = 0x002;
 const MAP_BARRED_HEIGHT_OFFSET: usize = 0x204;
-/// Default barred query floor when a map asset omits or invalidates `barred_height`.
-/// Provenance: `OpenWatch internal/game/barred/barred.go` (`barred.Height`).
-pub const DEFAULT_BARRED_HEIGHT: f64 = -10_000.0;
 const GAMEMODE_TYPE: u16 = 0x0C5;
 const LIGHT_KIND: u8 = 7;
 const AREA_KIND: u8 = 8;
@@ -1400,6 +1397,5 @@ mod tests {
         )
         .unwrap();
         assert_eq!(entry["barred_height"], json!(-10.0));
-        assert_eq!(DEFAULT_BARRED_HEIGHT, -10_000.0);
     }
 }

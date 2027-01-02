@@ -134,18 +134,19 @@ fn boundary_death_clears_all_duplicate_and_revert_locks() {
         generation: 1,
     };
     let vitals = crate::vitals::Vitals::new(250.0, 0.0, 0.0);
-    room.spawn_player_body(PlayerBodyState::new(
+    let mut player_state = PlayerBodyState::new(
         body,
         owner,
         0,
         0,
         0,
         test_mover([0.0, -50.0, 0.0]),
-        Some(vitals),
+        None,
         10,
         None,
-    ))
-    .unwrap();
+    );
+    player_state.set_test_halted_vitals(vitals);
+    room.spawn_player_body(player_state).unwrap();
 
     // Seed both an active duplicate and multiple pending revert entries for this owner.
     room.world.spawn(super::DuplicateStateComponent {

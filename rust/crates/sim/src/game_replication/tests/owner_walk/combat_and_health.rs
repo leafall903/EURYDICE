@@ -416,6 +416,7 @@ fn prepared_venom_mine_terminal_delivers_without_loss_or_double_action() {
         room.hitscan(
             &queries,
             crate::game_combat::PosedHitscan {
+                ray_category: None,
                 source: hostile,
                 origin: [hx, hy, hz - 1.0],
                 direction: [0.0, 0.0, 1.0],

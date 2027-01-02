@@ -480,6 +480,7 @@ fn assert_native_received_damage(
             .hitscan(
                 &queries,
                 PosedHitscan {
+                    ray_category: None,
                     source: source.entity,
                     origin,
                     direction: [1.0, 0.0, 0.0],
@@ -936,6 +937,7 @@ fn confirmed_headshot_cue_reaches_only_the_shooter_connection() {
             .hitscan(
                 &queries,
                 PosedHitscan {
+                    ray_category: None,
                     source: shooter.entity,
                     origin: [0.0, ray.height, 2.0],
                     direction: [1.0, 0.0, 0.0],
@@ -1074,6 +1076,7 @@ fn assert_multikill_announcer_cues(voice: crate::combat_voice::CombatVoiceCatalo
             .hitscan(
                 &queries,
                 PosedHitscan {
+                    ray_category: None,
                     source: shooter.entity,
                     origin: [0.0, pos[1] + 1.0, pos[2]],
                     direction: [1.0, 0.0, 0.0],
@@ -1241,6 +1244,7 @@ fn bot_hurt_and_death_voice_cues_honor_cooldown_and_bypass_on_elimination() {
             .hitscan(
                 &queries,
                 PosedHitscan {
+                    ray_category: None,
                     source: shooter.entity,
                     origin: [0.0, target_pos[1] + height, target_pos[2]],
                     direction: [1.0, 0.0, 0.0],
@@ -1369,6 +1373,7 @@ fn player_hurt_voice_cue_emits_from_victim_on_hit() {
         .hitscan(
             &queries,
             PosedHitscan {
+                ray_category: None,
                 source: shooter.entity,
                 origin: [victim_pos[0] - 4.0, victim_pos[1] + 1.0, victim_pos[2]],
                 direction: [1.0, 0.0, 0.0],

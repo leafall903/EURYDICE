@@ -64,6 +64,7 @@ fn hero_target_settles_the_first_region_even_when_the_ray_reaches_another_bone()
             .hitscan(
                 &queries,
                 PosedHitscan {
+                    ray_category: None,
                     source: 0xa000_0101,
                     origin: serde_json::from_value(input["origin"].clone()).unwrap(),
                     direction: [0.0, 0.0, 1.0],

@@ -608,6 +608,7 @@ fn exercise_final_blow_effect(projectile: bool) {
                 .hitscan(
                     &queries,
                     PosedHitscan {
+                        ray_category: None,
                         source: id.entity,
                         command: Command {
                             frame: tick,

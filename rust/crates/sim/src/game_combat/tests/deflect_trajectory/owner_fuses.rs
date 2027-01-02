@@ -85,6 +85,7 @@ fn fire(room: &mut RoomSimulation, case: &Json, owner: BodyId, blocked: bool, ta
     room.hitscan(
         &queries,
         PosedHitscan {
+            ray_category: None,
             source: owner.entity,
             origin: ray.origin,
             direction: ray.direction,

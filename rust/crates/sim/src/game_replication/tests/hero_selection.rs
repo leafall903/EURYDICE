@@ -771,6 +771,7 @@ fn queued_hitscan_settles_before_a_hero_or_skin_replacement() {
             scene.owner_body_factory = Some(Arc::new(move |_, spawn, _| {
                 let mut runtime = synthetic_owner(spawn.entity, spawn.frame, Arc::default());
                 runtime.queued_hitscan = Some(PosedHitscan {
+                    ray_category: None,
                     source: spawn.entity,
                     origin: [0.0, 1.0, 0.0],
                     direction: [1.0, 0.0, 0.0],
@@ -978,6 +979,7 @@ fn successful_hitscan_survives_owner_vm_fault_before_body_replacement() {
             let mut runtime = synthetic_owner(spawn.entity, spawn.frame, Arc::default());
             if hero.guid == first {
                 let shot = PosedHitscan {
+                    ray_category: None,
                     source: spawn.entity,
                     origin: [0.0, 1.0, 0.0],
                     direction: [1.0, 0.0, 0.0],

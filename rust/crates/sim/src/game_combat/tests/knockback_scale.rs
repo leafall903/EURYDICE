@@ -117,6 +117,7 @@ fn hitscan_queues_source_strength_and_preserves_damage_under_resistance() {
             .hitscan(
                 &queries,
                 PosedHitscan {
+                    ray_category: None,
                     source: 0xa000_0101,
                     origin: [0.0, 1.0, 0.0],
                     direction: [1.0, 0.0, 0.0],

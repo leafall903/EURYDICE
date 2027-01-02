@@ -158,6 +158,7 @@ fn fire_at_bot_at(
     room.hitscan(
         &queries,
         PosedHitscan {
+            ray_category: None,
             source: shooter.world.owner() | 1,
             origin: [0.0, 0.8, 0.0],
             direction: [1.0, 0.0, 0.0],

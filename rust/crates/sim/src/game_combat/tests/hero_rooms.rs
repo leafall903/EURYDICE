@@ -330,6 +330,7 @@ impl Scenario {
         let tick = self.start + offset;
         self.resolve_ray(
             PosedHitscan {
+                ray_category: None,
                 source: self.id.entity,
                 origin,
                 direction: FORWARD,

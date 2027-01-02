@@ -192,6 +192,7 @@ fn hitscan_pierces_and_breaks_breakable_placement_then_clears_projectile_sweeps(
     breakables.clear();
     assert!(!breakables.is_broken(placement));
     let shot = PosedHitscan {
+        ray_category: None,
         source: owner.entity,
         origin: [0.0, 1.0, 0.0],
         direction: [0.0, 0.0, 1.0],
@@ -390,6 +391,7 @@ fn live_room_interactive_props_authored_blast_breakables_and_pvp_objective() {
 
     // 1. Hitscan ray shoots the basketball prop -> imparts velocity.
     let shot = PosedHitscan {
+        ray_category: None,
         source: owner.entity,
         origin: [0.0, 1.0, 0.0],
         direction: [0.0, 0.0, 1.0],

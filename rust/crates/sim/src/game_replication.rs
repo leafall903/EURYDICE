@@ -147,6 +147,7 @@ pub trait OwnerBodyRuntime: Send + Sync {
         Ok(None)
     }
     fn set_room_activity(&mut self, _activity: OwnerRoomActivity) {}
+    fn reset_input_latches(&mut self) {}
     fn receive_respawn(&mut self) -> Result<usize, InitFault> {
         Ok(0)
     }

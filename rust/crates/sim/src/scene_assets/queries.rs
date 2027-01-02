@@ -1050,7 +1050,7 @@ mod tests {
             eye: 1.6,
         };
         let end = flight
-            .advance_combat(1, &[(7, target.into())], None, |o, d, reach, radius| {
+            .advance_combat(1, &[(7, target)], None, |o, d, reach, radius| {
                 queries.projectile_wall(o, d, reach, radius)
             })
             .unwrap()

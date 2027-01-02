@@ -293,6 +293,7 @@ fn owner_and_observer_share_one_authoritative_room_body() {
         .hitscan(
             &queries,
             PosedHitscan {
+                ray_category: None,
                 source: shooter_id.entity,
                 origin: [moved_pose.position[0] - 4.0, 1.0, moved_pose.position[2]],
                 direction: [1.0, 0.0, 0.0],
@@ -562,6 +563,7 @@ fn death_and_respawn_preserve_friendly_passthrough_and_hostile_blocking() {
         sim.hitscan(
             &queries,
             PosedHitscan {
+                ray_category: None,
                 source: shooter_id.entity,
                 origin: [0.0, 1.0, 0.0],
                 direction: [1.0, 0.0, 0.0],

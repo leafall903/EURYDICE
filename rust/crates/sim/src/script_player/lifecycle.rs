@@ -355,6 +355,9 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
     fn clear_recall_history(&mut self) {
         Self::clear_recall_history(self);
     }
+    fn reset_input_latches(&mut self) {
+        Self::reset_input_latches(self);
+    }
     fn temporary_control(&mut self) -> Option<crate::game_replication::TemporaryControl> {
         if self.vitals().is_some_and(|v| v.death().is_some()) {
             return None;

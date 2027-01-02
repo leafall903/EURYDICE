@@ -316,6 +316,7 @@ fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {
     bots.finish_tick(&queries, context.tick, context.now)
         .unwrap();
     let mut shot = PosedHitscan {
+        ray_category: None,
         source: 0xa000_0101,
         origin: [x - 8.0, head_y, z],
         direction: [1.0, 0.0, 0.0],
@@ -520,6 +521,7 @@ fn debug_physics_records_hitscan_rays_and_enforces_ring_cap() {
     assert!(room.debug_physics().unwrap().is_none());
 
     let make_shot = |tick: u32, origin: [f64; 3], direction: [f64; 3], reach: f64| PosedHitscan {
+        ray_category: None,
         source: 0xa000_0101,
         origin,
         direction,

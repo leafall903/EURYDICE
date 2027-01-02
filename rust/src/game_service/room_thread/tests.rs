@@ -413,8 +413,11 @@ fn reported_exit_joins_without_shutdown_and_active_handles_stop_once() {
         let (tx, rx) = mpsc::channel();
         let (recorded_tx, recorded_rx) = mpsc::channel();
         let (finished, completion) = mpsc::channel();
-        let worker_rx = if active_worker { Some(rx) } else { None };
-        let keep_rx = if active_worker { None } else { Some(rx) };
+        let (worker_rx, keep_rx) = if active_worker {
+            (Some(rx), None)
+        } else {
+            (None, Some(rx))
+        };
         let worker = thread::spawn(move || {
             finished.send(thread::current().id()).unwrap();
             if let Some(rx) = worker_rx {

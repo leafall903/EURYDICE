@@ -142,6 +142,7 @@ fn hostile_hitscan_delivers_settled_damage_to_pet_and_landed_receivers() {
         let (mut room, wire) = receiver_room(input, pet);
         for team in [0, 1] {
             let shot = PosedHitscan {
+                ray_category: None,
                 source: SOURCE,
                 origin: ORIGIN,
                 direction: DIRECTION,

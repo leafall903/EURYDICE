@@ -41,6 +41,7 @@ fn prepared_venom_mine_without_target_geometry_is_not_hit_by_hitscan() {
             .hitscan(
                 &queries,
                 PosedHitscan {
+                    ray_category: None,
                     source: OWNER + 1,
                     origin,
                     direction,
@@ -175,6 +176,7 @@ fn prepared_venom_mine_hostile_hitscan_destroys_it_without_poison_and_replaces_s
         .hitscan(
             &queries,
             PosedHitscan {
+                ray_category: None,
                 source: hostile,
                 origin: [x, y, z - 1.0],
                 direction: [0.0, 0.0, 1.0],

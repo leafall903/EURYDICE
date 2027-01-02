@@ -185,6 +185,7 @@ fn surfaces<'a, 'scene>(queries: &'a BotQueries<'scene>) -> ProjectileWalls<'a, 
         team: 0,
         ffa: false,
         selected: None,
+        category: None,
     }
 }
 
