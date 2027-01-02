@@ -2,7 +2,8 @@ use super::*;
 use crate::{
     game_combat::{PosedHitscan, ShotContext, tests::fixture_ground},
     game_hitscan::HitDefinition,
-    mover_settings::MoverCatalog,
+    game_replication::BodyId,
+    mover_settings::{MoverCatalog, MoverSettings},
     projectile_flight::{Blast, ProjectileBallistics, ProjectileFlight},
     scene_assets::BotQueries,
 };
@@ -300,7 +301,8 @@ fn spawn_test_player(
         crate::game_combat::PlayerBodyState::new(id, entity, 0, team, 1, mover, None, 100, None);
     state.body_template = body_template;
     state.set_fixture_vitals(Vitals::new(health, 0.0, 0.0));
-    room.spawn_player_body(state).unwrap()
+    room.spawn_player_body(state).unwrap();
+    id
 }
 
 #[test]

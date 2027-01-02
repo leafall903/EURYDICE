@@ -963,6 +963,7 @@ impl RoomSimulation {
         dealt
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(in crate::game_combat) fn settle_projectile_barrier(
         &mut self,
