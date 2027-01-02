@@ -17,6 +17,7 @@ mod casts;
 mod matrix_amplification;
 mod minefield;
 mod reinhardt_recovery;
+mod replay;
 mod startup;
 mod transport;
 

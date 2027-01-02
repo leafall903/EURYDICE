@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "case_id": "room-schedule.deterministic-replay.v1",
+  "target_build": 104319,
+  "bundle_key": "synthetic-room-schedule-v1",
+  "model": "game-clock-and-link-window-v1",
+  "seed": 6840189933560139785,
+  "initial_tick": 1000,
+  "send_every": 3,
+  "quanta_us": 16000,
+  "input_digest": "a463c70e16e85f63",
+  "source": {
+    "openwatch_snapshot": "OpenWatch-ref (read-only snapshot)",
+    "openwatch_paths": [
+      "internal/game/match/recordingreplay_test.go (replayRecording, feed, TestARecordingReplays, TestARecordedMissionReplaysToTheTickAtAnySendRate)"
+    ],
+    "eurydice_paths": [
+      "rust/src/game_service/tests/same_schedule.rs",
+      "rust/crates/sim/src/game_clock.rs",
+      "rust/crates/wire/src/game_link.rs"
+    ],
+    "basis": "Deterministic input replay contract comparing two independent fresh rooms using EURYDICE GameClock, State ingress, and ReceiveWindow."
+  },
+  "evidence": "synthetic-deterministic-replay",
+  "client_acceptance": "pending",
+  "inputs": [
+    { "frame": 1000, "seq": 0, "kind": "reliable_loaded", "marker": 0 },
+    { "frame": 1000, "seq": 1, "kind": "ping", "marker": 101 },
+    { "frame": 1001, "seq": 2, "kind": "ping", "marker": 202 },
+    { "frame": 1001, "seq": 3, "kind": "ping", "marker": 203 },
+    { "frame": 1002, "seq": 4, "kind": "resend_ping", "marker": 202 },
+    { "frame": 1003, "seq": 5, "kind": "late_ack", "marker": 0 },
+    { "frame": 1004, "seq": 6, "kind": "ping", "marker": 304 },
+    { "frame": 1005, "seq": 7, "kind": "ping", "marker": 305 },
+    { "frame": 1006, "seq": 8, "kind": "ping", "marker": 306 }
+  ],
+  "expected": {
+    "consumption_count": 9,
+    "room_ticks": 7,
+    "accepted_ping_markers": [101, 202, 203, 202, 304, 305, 306],
+    "require_identical_runs": true,
+    "forbid_world_reuse": true
+  }
+}
