@@ -445,8 +445,26 @@ pub struct Bot {
     workshop_control: Option<Box<WorkshopBotControl>>,
 }
 
+mod follower;
+mod hero_brain;
+mod hero_tactics;
 mod movement;
 mod workshop_control;
+pub use follower::{
+    AllySnapshot, CHARGE_HEAL_BELOW, CHARGE_LEASH, ChargeSnapshot, FOLLOW_ARRIVE, FollowerGoal,
+    FollowerMode, FollowerTracker, OwnerRef,
+};
+pub use hero_brain::{
+    AiControllerIdentity, AiControllerIntent, AiControllerState, AiDifficulty, BotAimState,
+    BotPlan, BotSkill, CustomAiDiff, CustomAiSpec, HeroAiController, PlanContext, TacticPress,
+    TeamActorSample, TeamSense, choose_plan, diff_custom_ai_roster, lead_point, on_target,
+};
+pub use hero_tactics::{
+    AimTarget, AttackStyle, BUTTON_ABILITY1, BUTTON_ABILITY2, BUTTON_CROUCH, BUTTON_FIRE,
+    BUTTON_INTERACT, BUTTON_JUMP, BUTTON_MELEE, BUTTON_SECONDARY, BUTTON_ULTIMATE, BotClass,
+    ComboStep, HeroTacticsProfile, HeroTacticsTable, MoveKind, MoveSpec, SteerSpec, Tactic,
+    TacticCondition, TacticContext,
+};
 pub use workshop_control::{WorkshopBotControl, WorkshopFacingControl, WorkshopThrottleControl};
 #[cfg(test)]
 mod tests;
