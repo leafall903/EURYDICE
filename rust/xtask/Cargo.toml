@@ -10,4 +10,8 @@ publish = false
 workspace = true
 
 [dependencies]
+getrandom = "0.3"
+hmac = "0.12"
 orpheus-core = { path = "../crates/core" }
+orpheus-wire = { path = "../crates/wire" }
+sha2 = "0.10"

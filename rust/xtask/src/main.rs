@@ -15,10 +15,12 @@
 //! - `cargo xtask fuzz-spatial [--maps ...] [--heroes ...] [--out DIR]`
 //! - `cargo xtask gap-census [--out DIR] [--hooks hooks.csv] [LOG|DIR ...]`
 //! - `cargo xtask gap-census --floors PINNED.json [--actual ACTUAL.json] [--check-ratchet CANDIDATE.json]`
+//! - `cargo xtask smoke-lobby --addr HOST:PORT [--schemas PATH] [--groups CRC,...] [--login-crc CRC --login-id ID] [--wait-ms MS]`
 
 #![forbid(unsafe_code)]
 
 mod gap_census;
+mod smoke_lobby;
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -63,6 +65,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "fuzz-spatial" => run_fuzz_spatial(&args[1..]),
         "cov" => cov::run(&args[1..]),
         "gap-census" => gap_census::run(&args[1..]),
+        "smoke-lobby" => smoke_lobby::run_cli(&args[1..]),
         other => Err(format!("unknown xtask command '{other}'; run with --help")),
     }
 }
@@ -86,7 +89,8 @@ fn print_help() {
          \tcargo xtask fuzz-spatial [--maps ...] [--heroes ...] [--out DIR] [--max-per-cat N] [--full]\n\
          \tcargo xtask cov <covdump|fieldcov|statecov|wscov> [args...]\n\
          \tcargo xtask gap-census [--out DIR] [--hooks hooks.csv] [LOG|DIR ...]\n\
-         \tcargo xtask gap-census --floors PINNED.json [--actual ACTUAL.json] [--check-ratchet CANDIDATE.json]"
+         \tcargo xtask gap-census --floors PINNED.json [--actual ACTUAL.json] [--check-ratchet CANDIDATE.json]\n\
+         \tcargo xtask smoke-lobby --addr HOST:PORT [--schemas PATH] [--groups CRC,...] [--login-crc CRC --login-id ID] [--wait-ms MS]"
     );
 }
 
