@@ -74,6 +74,41 @@ pub fn body_create(input: BodyCreate<'_>, view: BodyView<'_>, pools: &PoolCatalo
     body_create_with_pet_owner(input, view, pools, None)
 }
 
+/// Build a body creation record along with verified per-player control-setting
+/// variables before first graph execution, failing without side effects if the
+/// target entity ID is zero.
+pub fn body_create_with_pet_owner_and_settings(
+    input: BodyCreate<'_>,
+    view: BodyView<'_>,
+    pools: &PoolCatalog,
+    pet_owner: Option<u32>,
+    body: Option<&crate::script_graph::Body>,
+    settings: Option<&crate::script_init::ControlSettingsOverrides>,
+) -> Result<(EntityUpdate, crate::script_wire::Variables, Vec<String>), &'static str> {
+    if input.entity == 0 {
+        return Err("invalid zero body entity");
+    }
+    let health = input.vitals.map_or_else(
+        || {
+            pools
+                .hero_pools(input.hero.guid)
+                .map_or_else(Vitals::empty, crate::game_pools::HealthPools::vitals)
+        },
+        Clone::clone,
+    );
+    let (vars, diagnostics) = match body {
+        Some(body) => crate::script_init::player_entity_variables_with_overrides(
+            body,
+            health.total(),
+            health.maximum(),
+            settings,
+        ),
+        None => (crate::script_wire::Variables::new(), Vec::new()),
+    };
+    let update = body_create_with_pet_owner(input, view, pools, pet_owner);
+    Ok((update, vars, diagnostics))
+}
+
 pub fn body_create_with_pet_owner(
     input: BodyCreate<'_>,
     view: BodyView<'_>,
@@ -387,6 +422,236 @@ mod tests {
         assert_eq!(
             format!("{:x}", digest.finalize()),
             "d307ad8c6f86b8e05c30a717afc32b29e2e15022d410f4e5b4572abd1a8f84ab"
+        );
+    }
+
+    #[test]
+    fn body_control_settings_contract_isolates_players_generations_and_failures() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../fixtures/behavior/body-control-settings-v1.json"
+        ))
+        .expect("parse body-control-settings-v1.json");
+        let bool_id = fixture["boolean_setting_id"].as_u64().unwrap() as u32;
+        let num_id = fixture["numeric_setting_id"].as_u64().unwrap() as u32;
+        let unknown_id = fixture["unknown_setting_id"].as_u64().unwrap() as u32;
+        let expected = &fixture["expected"];
+
+        let bundle = serde_json::json!({
+            "version": 1,
+            "missing": [],
+            "graphs": [{
+                "index": 1, "items": 0, "nodes": [], "states": [], "entries": [], "remote": [],
+                "sync_vars": [], "containers": {}, "unknown_nodes": [], "fields": {},
+                "header": {"m_nodesBitCount": 4, "m_statesBitCount": 4,
+                    "m_remoteSyncNodesBitCount": 4, "m_syncVarsBitCount": 4}
+            }],
+            "bodies": {
+                "0x0400000000000001": {
+                    "hero": "0x02E000000000006E",
+                    "name": "TestBody",
+                    "graphs": [],
+                    "manager": 1,
+                    "weapons": [1, null],
+                    "boolean_settings": { (bool_id.to_string()): fixture["default_bool"].as_bool().unwrap() },
+                    "numeric_settings": { (num_id.to_string()): fixture["default_num"].as_f64().unwrap() }
+                }
+            }
+        });
+        let graphs = crate::script_graph::GraphStore::from_json(
+            &serde_json::to_vec(&bundle).unwrap(),
+        )
+        .unwrap();
+        let body = graphs.bodies().get(&0x0400_0000_0000_0001).unwrap();
+        let hero = Hero {
+            guid: 0x02E0_0000_0000_006E,
+            body: 0x0400_0000_0000_0001,
+            name: "Test".into(),
+            en_name: None,
+            role: "Damage".into(),
+        };
+        let pools = PoolCatalog::default();
+
+        // 1. Positive: two players in the same match read back their own respective values.
+        let ov_a = crate::script_init::ControlSettingsOverrides {
+            boolean_settings: [(bool_id, fixture["player_a"]["bool_val"].as_bool().unwrap())]
+                .into_iter()
+                .collect(),
+            numeric_settings: [(num_id, fixture["player_a"]["num_val"].as_f64().unwrap())]
+                .into_iter()
+                .collect(),
+        };
+        let ov_b = crate::script_init::ControlSettingsOverrides {
+            boolean_settings: [(bool_id, fixture["player_b"]["bool_val"].as_bool().unwrap())]
+                .into_iter()
+                .collect(),
+            numeric_settings: [(num_id, fixture["player_b"]["num_val"].as_f64().unwrap())]
+                .into_iter()
+                .collect(),
+        };
+        let (_, vars_a, diag_a) = body_create_with_pet_owner_and_settings(
+            BodyCreate {
+                entity: 0xa000_0001,
+                hero: &hero,
+                team_bit: 1,
+                position: [0.0; 3],
+                yaw: 0,
+                skin: SkinTheme::default(),
+                vitals: None,
+            },
+            BodyView::Observer,
+            &pools,
+            None,
+            Some(body),
+            Some(&ov_a),
+        )
+        .unwrap();
+        let (_, vars_b, diag_b) = body_create_with_pet_owner_and_settings(
+            BodyCreate {
+                entity: 0xa000_0002,
+                hero: &hero,
+                team_bit: 1,
+                position: [0.0; 3],
+                yaw: 0,
+                skin: SkinTheme::default(),
+                vitals: None,
+            },
+            BodyView::Observer,
+            &pools,
+            None,
+            Some(body),
+            Some(&ov_b),
+        )
+        .unwrap();
+        assert!(diag_a.is_empty() && diag_b.is_empty());
+        assert_eq!(
+            vars_a.get(&bool_id),
+            Some(&crate::script_wire::Value::Bool(
+                expected["player_a_first_read_bool"].as_bool().unwrap()
+            ))
+        );
+        assert_eq!(
+            vars_a.get(&num_id),
+            Some(&crate::script_wire::Value::Float(
+                expected["player_a_first_read_num"].as_f64().unwrap()
+            ))
+        );
+        assert_eq!(
+            vars_b.get(&bool_id),
+            Some(&crate::script_wire::Value::Bool(
+                expected["player_b_first_read_bool"].as_bool().unwrap()
+            ))
+        );
+        assert_eq!(
+            vars_b.get(&num_id),
+            Some(&crate::script_wire::Value::Float(
+                expected["player_b_first_read_num"].as_f64().unwrap()
+            ))
+        );
+
+        // 2. Boundary: generation 2 fetches its own values; failed creation leaves prior state untouched.
+        let mut active_vars = vars_a.clone();
+        let ov_gen2 = crate::script_init::ControlSettingsOverrides {
+            boolean_settings: [(
+                bool_id,
+                fixture["generation_2"]["bool_val"].as_bool().unwrap(),
+            )]
+            .into_iter()
+            .collect(),
+            numeric_settings: [(num_id, fixture["generation_2"]["num_val"].as_f64().unwrap())]
+                .into_iter()
+                .collect(),
+        };
+        let (_, vars_gen2, diag_gen2) = body_create_with_pet_owner_and_settings(
+            BodyCreate {
+                entity: 0xa000_0003,
+                hero: &hero,
+                team_bit: 1,
+                position: [0.0; 3],
+                yaw: 0,
+                skin: SkinTheme::default(),
+                vitals: None,
+            },
+            BodyView::Observer,
+            &pools,
+            None,
+            Some(body),
+            Some(&ov_gen2),
+        )
+        .unwrap();
+        assert!(diag_gen2.is_empty());
+        assert_eq!(
+            vars_gen2.get(&bool_id),
+            Some(&crate::script_wire::Value::Bool(
+                expected["generation_2_bool"].as_bool().unwrap()
+            ))
+        );
+        assert_eq!(
+            vars_gen2.get(&num_id),
+            Some(&crate::script_wire::Value::Float(
+                expected["generation_2_num"].as_f64().unwrap()
+            ))
+        );
+
+        // Failed create (entity = 0) leaves active_vars intact.
+        let failed = body_create_with_pet_owner_and_settings(
+            BodyCreate {
+                entity: 0,
+                hero: &hero,
+                team_bit: 1,
+                position: [0.0; 3],
+                yaw: 0,
+                skin: SkinTheme::default(),
+                vitals: None,
+            },
+            BodyView::Observer,
+            &pools,
+            None,
+            Some(body),
+            Some(&ov_b),
+        );
+        assert!(failed.is_err());
+        if let Ok((_, new_vars, _)) = failed {
+            active_vars = new_vars;
+        }
+        assert_eq!(
+            active_vars == vars_a,
+            expected["failed_create_preserves_prior_state"]
+                .as_bool()
+                .unwrap()
+        );
+
+        // 3. Negative: bad overrides emit diagnostics and do not inject unknown keys.
+        let bad_ov = crate::script_init::ControlSettingsOverrides {
+            boolean_settings: [(unknown_id, true)].into_iter().collect(),
+            numeric_settings: [(num_id, f64::NAN)].into_iter().collect(),
+        };
+        let (_, vars_bad, diag_bad) = body_create_with_pet_owner_and_settings(
+            BodyCreate {
+                entity: 0xa000_0004,
+                hero: &hero,
+                team_bit: 1,
+                position: [0.0; 3],
+                yaw: 0,
+                skin: SkinTheme::default(),
+                vitals: None,
+            },
+            BodyView::Observer,
+            &pools,
+            None,
+            Some(body),
+            Some(&bad_ov),
+        )
+        .unwrap();
+        assert_eq!(
+            diag_bad.len(),
+            expected["bad_override_diagnostic_count"].as_u64().unwrap() as usize
+        );
+        assert!(!vars_bad.contains_key(&unknown_id));
+        assert_eq!(
+            vars_bad.get(&num_id),
+            Some(&crate::script_wire::Value::Float(
+                fixture["default_num"].as_f64().unwrap()
+            ))
         );
     }
 }

@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "boolean_setting_id": 1001,
+  "numeric_setting_id": 1002,
+  "unknown_setting_id": 9999,
+  "default_bool": false,
+  "default_num": 1.0,
+  "player_a": { "bool_val": true, "num_val": 2.5 },
+  "player_b": { "bool_val": false, "num_val": 0.5 },
+  "generation_2": { "bool_val": true, "num_val": 3.25 },
+  "expected": {
+    "player_a_first_read_bool": true,
+    "player_a_first_read_num": 2.5,
+    "player_b_first_read_bool": false,
+    "player_b_first_read_num": 0.5,
+    "generation_2_bool": true,
+    "generation_2_num": 3.25,
+    "bad_override_diagnostic_count": 2,
+    "failed_create_preserves_prior_state": true
+  }
+}

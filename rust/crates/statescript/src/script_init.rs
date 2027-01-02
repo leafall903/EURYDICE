@@ -262,7 +262,24 @@ pub const HUD_MAX_HEALTH: u32 = 1737;
 #[doc(hidden)]
 pub const ENTITY_MAX_HEALTH: u32 = 1762;
 
+/// Typed read-only control-setting overrides applied per player body before
+/// the first graph execution.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ControlSettingsOverrides {
+    pub boolean_settings: std::collections::BTreeMap<u32, bool>,
+    pub numeric_settings: std::collections::BTreeMap<u32, f64>,
+}
+
 pub fn player_entity_variables(body: &Body, health: f64, maximum_health: f64) -> Variables {
+    player_entity_variables_with_overrides(body, health, maximum_health, None).0
+}
+
+pub fn player_entity_variables_with_overrides(
+    body: &Body,
+    health: f64,
+    maximum_health: f64,
+    overrides: Option<&ControlSettingsOverrides>,
+) -> (Variables, Vec<String>) {
     let slots = body
         .weapons
         .iter()
@@ -283,7 +300,26 @@ pub fn player_entity_variables(body: &Body, health: f64, maximum_health: f64) ->
     for (&id, &num) in &body.numeric_settings {
         vars.entry(id).or_insert(Value::Float(num));
     }
-    vars
+    let mut diagnostics = Vec::new();
+    if let Some(overrides) = overrides {
+        for (&id, &flag) in &overrides.boolean_settings {
+            if body.boolean_settings.contains_key(&id) {
+                vars.insert(id, Value::Bool(flag));
+            } else {
+                diagnostics.push(format!("unknown boolean control setting {id}"));
+            }
+        }
+        for (&id, &num) in &overrides.numeric_settings {
+            if !num.is_finite() {
+                diagnostics.push(format!("non-finite numeric control setting {id}"));
+            } else if body.numeric_settings.contains_key(&id) {
+                vars.insert(id, Value::Float(num));
+            } else {
+                diagnostics.push(format!("unknown numeric control setting {id}"));
+            }
+        }
+    }
+    (vars, diagnostics)
 }
 
 mod component_events;
