@@ -682,4 +682,58 @@ fn eligible_bot(bot: &Bot, source: u32, team: u8, free_for_all: bool) -> bool {
 }
 
 #[cfg(test)]
+impl RoomSpatialFrame {
+    pub(crate) fn for_message_routing_test(targets: &[(u32, Entity, bool)]) -> Self {
+        let mut script_targets = HashMap::new();
+        for &(wire, entity, messages) in targets {
+            script_targets.insert(
+                wire,
+                RoomScriptTarget {
+                    entity,
+                    pet_owner: None,
+                    creator_body: None,
+                    hero: 0,
+                    controller: None,
+                    model: None,
+                    candidate_index: None,
+                    position: [0.0; 3],
+                    angles: [0; 2],
+                    velocity: [0.0; 3],
+                    eye_position: None,
+                    filter_flags: None,
+                    script_state: crate::script_entity_state::EntityScriptState::Unavailable,
+                    health: false,
+                    health_snapshot: None,
+                    messages,
+                    cue_listener: false,
+                    voice: None,
+                },
+            );
+        }
+        Self {
+            candidates: Vec::new(),
+            actor_capsules: None,
+            entity_facts: None,
+            script_targets,
+            dead_bodies: HashMap::new(),
+            dead_voice: HashMap::new(),
+            player_wires: HashMap::new(),
+            knockback_scales: HashMap::new(),
+            placement_bodies: HashMap::new(),
+            persistent_messages: Vec::new(),
+            ground: Arc::new(tests::fixture_ground()),
+            breakables: None,
+            sight_breakables: None,
+            sight_receivers: Vec::new(),
+            actor_voice: None,
+            map_guid: None,
+            tagged_placements: None,
+            retired: Arc::new(std::collections::BTreeSet::new()),
+            captured_tick: 1,
+            debug_rays: Arc::default(),
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests;

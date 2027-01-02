@@ -16,7 +16,8 @@ use crate::{
     script_expr::{AngleQuery, BodyAngle, VelocityQuery},
     script_graph::asset_guid,
     script_init::{
-        AiBehaviorRequest, BeamContact, MAX_INIT_WORK, PlayScript, ScriptedMotion, Site,
+        AiBehaviorRequest, BeamContact, MAX_INIT_WORK, PlayScript, RoomMessage, ScriptedMotion,
+        Site,
     },
     script_wire::{Value, Variables},
     vitals::{NamedPoolLoss, PoolKind},
@@ -771,13 +772,13 @@ impl RoomScriptWorld<'_> {
             || self
                 .npc_pair()
                 .is_some_and(|npc| npc.gate.is_some_and(|gate| gate.entity == target));
-        let full = self
-            .npc_pair()
-            .is_some_and(|npc| npc.messages.len() >= MAX_INIT_WORK);
-        if !valid_target || full {
-            return self.npc_queue_defender_sighting(site, target, message, parameters);
-        }
-        if let Some(npc) = self.npc_pair_mut() {
+        if valid_target {
+            let Some(npc) = self.npc_pair_mut() else {
+                return false;
+            };
+            if npc.messages.len() >= MAX_INIT_WORK {
+                return false;
+            }
             npc.messages.push_back(PairDelivery {
                 target,
                 input: PairInput::Message {
@@ -787,10 +788,33 @@ impl RoomScriptWorld<'_> {
                     required_graph: None,
                 },
             });
-            true
-        } else {
-            false
+            return true;
         }
+        if self.npc_queue_defender_sighting(site, target, message, parameters) {
+            return true;
+        }
+        if message == SIGHTING
+            && site.entity == body
+            && self
+                .npc_pair()
+                .is_some_and(|npc| npc.control_records.defenders.contains(&target))
+        {
+            return false;
+        }
+        // Mirror OpenWatch's BodyWorld.SendMessage delegation: non-partner
+        // cross-actor messages route through the room's bounded message queue,
+        // which rejects unknown/non-receiving targets and queue overflow.
+        // Provenance: OpenWatch internal/game/script/driver/world.go:1032
+        // (BodyWorld.SendMessage) adapted to EURYDICE's bounded
+        // RoomScriptRequests queue and loud failure contract.
+        self.npc_queue_room_message(
+            site,
+            target,
+            RoomMessage {
+                id: message,
+                parameters: parameters.clone(),
+            },
+        )
     }
 
     pub(super) fn npc_play_script(
@@ -1051,5 +1075,273 @@ impl RoomScriptWorld<'_> {
                 .shift_remove(&site);
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::VecDeque, sync::Arc};
+
+    use bevy_ecs::entity::Entity;
+    use indexmap::IndexMap;
+
+    use super::*;
+    use crate::{
+        game_combat::RoomSpatialFrame,
+        pve_encounter::messages::FLASHBANG_HIT,
+        room_script_world::{
+            RoomScriptWorld,
+            components::{
+                ScriptEnvResource, ScriptNpcPairComponent, ScriptPoseComponent,
+                ScriptSubjectComponent,
+            },
+        },
+        script_enemy::AiControlRecords,
+        script_graph::GraphStore,
+        script_init::WorldMessaging,
+    };
+
+    const NPC_BODY: u32 = 0x4000_0301;
+    const NPC_CTRL: u32 = 0xa000_0301;
+    const OTHER_ACTOR: u32 = 0x4000_0401;
+    const NON_RECEIVER: u32 = 0x4000_0402;
+    const UNKNOWN_ACTOR: u32 = 0x4000_0999;
+    const GENERIC_STATUS_MSG: u64 = 0x0240_0000_0000_0099;
+
+    fn empty_graphs() -> Arc<GraphStore> {
+        Arc::new(
+            GraphStore::from_json(br#"{"version":1,"missing":[],"bodies":{},"graphs":[]}"#)
+                .unwrap(),
+        )
+    }
+
+    fn body_site() -> Site {
+        Site {
+            entity: NPC_BODY,
+            instance: 1,
+            graph: 0x0001,
+            node: Some(2),
+        }
+    }
+
+    fn controller_site() -> Site {
+        Site {
+            entity: NPC_CTRL,
+            instance: 1,
+            graph: 0x0001,
+            node: Some(2),
+        }
+    }
+
+    fn spawn_npc_world(
+        frame: Option<Arc<RoomSpatialFrame>>,
+        npc: ScriptNpcPairComponent,
+    ) -> (bevy_ecs::world::World, Entity) {
+        let mut ecs = bevy_ecs::world::World::new();
+        let mut env = ScriptEnvResource::new(empty_graphs(), 0);
+        env.spatial_frame = frame;
+        ecs.insert_resource(env);
+        let subject = ecs
+            .spawn((
+                ScriptSubjectComponent {
+                    entity: NPC_BODY,
+                    controller: NPC_CTRL,
+                    ..Default::default()
+                },
+                ScriptPoseComponent::default(),
+                npc,
+            ))
+            .id();
+        (ecs, subject)
+    }
+
+    fn make_npc_pair() -> ScriptNpcPairComponent {
+        ScriptNpcPairComponent {
+            controller_definition: 0,
+            skin: None,
+            gate: None,
+            roster: None,
+            spawn_anchors: None,
+            game_params: None,
+            body_variables: Variables::new(),
+            controller_variables: Variables::new(),
+            control_records: AiControlRecords::default(),
+            behavior_records: IndexMap::new(),
+            messages: VecDeque::new(),
+            retirement_requested: false,
+        }
+    }
+
+    fn test_frame() -> Arc<RoomSpatialFrame> {
+        Arc::new(RoomSpatialFrame::for_message_routing_test(&[
+            (OTHER_ACTOR, Entity::from_raw(10), true),
+            (NON_RECEIVER, Entity::from_raw(11), false),
+        ]))
+    }
+
+    #[test]
+    fn npc_send_message_routes_cross_actor_status_message_through_room_queue() {
+        let (mut ecs, subject) = spawn_npc_world(Some(test_frame()), make_npc_pair());
+        let mut params = Variables::new();
+        params.insert(8, Value::Entity(NPC_BODY));
+
+        let delivered = {
+            let mut world = RoomScriptWorld::new(&mut ecs, subject);
+            world.send_message(body_site(), OTHER_ACTOR, GENERIC_STATUS_MSG, &params)
+        };
+        assert!(delivered);
+
+        let mut npc = ecs.get::<ScriptNpcPairComponent>(subject).unwrap().clone();
+        assert!(npc.messages.is_empty());
+        assert_eq!(npc.control_records.script_requests.take().len(), 1);
+    }
+
+    #[test]
+    fn npc_send_message_rejects_invalid_and_non_receiving_targets() {
+        let params = Variables::new();
+        let (mut ecs, subject) = spawn_npc_world(Some(test_frame()), make_npc_pair());
+        {
+            let mut world = RoomScriptWorld::new(&mut ecs, subject);
+            assert!(!world.send_message(body_site(), UNKNOWN_ACTOR, GENERIC_STATUS_MSG, &params));
+            assert!(!world.send_message(body_site(), NON_RECEIVER, GENERIC_STATUS_MSG, &params));
+            assert!(!world.send_message(body_site(), OTHER_ACTOR, 0, &params));
+            assert!(!world.send_message(
+                controller_site(),
+                OTHER_ACTOR,
+                GENERIC_STATUS_MSG,
+                &params
+            ));
+        }
+        let mut npc = ecs.get::<ScriptNpcPairComponent>(subject).unwrap().clone();
+        assert!(npc.messages.is_empty());
+        assert_eq!(npc.control_records.script_requests.take().len(), 0);
+
+        // Missing spatial frame also rejects external cross-actor delivery.
+        let (mut ecs_no_frame, subject_no_frame) = spawn_npc_world(None, make_npc_pair());
+        let delivered = {
+            let mut world = RoomScriptWorld::new(&mut ecs_no_frame, subject_no_frame);
+            world.send_message(body_site(), OTHER_ACTOR, GENERIC_STATUS_MSG, &params)
+        };
+        assert!(!delivered);
+    }
+
+    #[test]
+    fn npc_send_message_rejects_room_queue_overflow() {
+        let frame = test_frame();
+        let mut npc = make_npc_pair();
+        let mut filled = 0usize;
+        while npc.control_records.script_requests.queue_message(
+            &frame,
+            OTHER_ACTOR,
+            RoomMessage {
+                id: GENERIC_STATUS_MSG,
+                parameters: Variables::new(),
+            },
+        ) {
+            filled += 1;
+        }
+        assert!(filled > 0);
+
+        let (mut ecs, subject) = spawn_npc_world(Some(frame), npc);
+        let delivered = {
+            let mut world = RoomScriptWorld::new(&mut ecs, subject);
+            world.send_message(
+                body_site(),
+                OTHER_ACTOR,
+                GENERIC_STATUS_MSG,
+                &Variables::new(),
+            )
+        };
+        assert!(!delivered);
+        let mut npc = ecs.get::<ScriptNpcPairComponent>(subject).unwrap().clone();
+        assert_eq!(npc.control_records.script_requests.take().len(), filled);
+    }
+
+    #[test]
+    fn npc_send_message_rejects_pair_queue_overflow_without_falling_through() {
+        let mut npc = make_npc_pair();
+        for _ in 0..MAX_INIT_WORK {
+            npc.messages.push_back(PairDelivery {
+                target: NPC_CTRL,
+                input: PairInput::Message {
+                    sender: NPC_BODY,
+                    message: GENERIC_STATUS_MSG,
+                    parameters: Variables::new(),
+                    required_graph: None,
+                },
+            });
+        }
+        let (mut ecs, subject) = spawn_npc_world(Some(test_frame()), npc);
+        let delivered = {
+            let mut world = RoomScriptWorld::new(&mut ecs, subject);
+            world.send_message(body_site(), NPC_CTRL, GENERIC_STATUS_MSG, &Variables::new())
+        };
+        assert!(!delivered);
+        let mut npc = ecs.get::<ScriptNpcPairComponent>(subject).unwrap().clone();
+        assert_eq!(npc.messages.len(), MAX_INIT_WORK);
+        assert_eq!(npc.control_records.script_requests.take().len(), 0);
+    }
+
+    #[test]
+    fn npc_send_message_rejects_defender_sighting_overflow_without_falling_through() {
+        let mut npc = make_npc_pair();
+        npc.control_records.defenders = Arc::from([OTHER_ACTOR]);
+        for _ in 0..MAX_INIT_WORK {
+            npc.control_records.sightings.push(DefenderSighting {
+                target: OTHER_ACTOR,
+                source: SightingSource {
+                    entity: NPC_BODY,
+                    position: [0.0; 3],
+                    tags: [None; SIGHTING_TAGS.len()],
+                    filter_flags: None,
+                },
+                parameters: Variables::new(),
+            });
+        }
+        let (mut ecs, subject) = spawn_npc_world(Some(test_frame()), npc);
+        let delivered = {
+            let mut world = RoomScriptWorld::new(&mut ecs, subject);
+            world.send_message(body_site(), OTHER_ACTOR, SIGHTING, &Variables::new())
+        };
+        assert!(!delivered);
+        let mut npc = ecs.get::<ScriptNpcPairComponent>(subject).unwrap().clone();
+        assert_eq!(npc.control_records.sightings.len(), MAX_INIT_WORK);
+        assert_eq!(npc.control_records.script_requests.take().len(), 0);
+    }
+
+    #[test]
+    fn npc_send_message_preserves_boss_intro_started_and_flashbang_hit_guards() {
+        let mut npc = make_npc_pair();
+        npc.control_records.defenders = Arc::from([OTHER_ACTOR]);
+        let (mut ecs, subject) = spawn_npc_world(Some(test_frame()), npc);
+
+        let mut boss_params = Variables::new();
+        boss_params.insert(8, Value::Entity(NPC_BODY));
+        let mut flashbang_params = Variables::new();
+        flashbang_params.insert(0x2b, Value::Bool(true));
+
+        {
+            let mut world = RoomScriptWorld::new(&mut ecs, subject);
+            assert!(world.send_message(
+                body_site(),
+                GAME_MODE_ENTITY,
+                BOSS_INTRO_STARTED,
+                &boss_params
+            ));
+            assert!(world.send_message(body_site(), OTHER_ACTOR, FLASHBANG_HIT, &flashbang_params));
+            // Malformed BOSS_INTRO_STARTED stays on the pair queue.
+            assert!(world.send_message(
+                body_site(),
+                GAME_MODE_ENTITY,
+                BOSS_INTRO_STARTED,
+                &Variables::new()
+            ));
+        }
+
+        let mut npc = ecs.get::<ScriptNpcPairComponent>(subject).unwrap().clone();
+        assert_eq!(npc.control_records.boss_intro_starts.len(), 1);
+        assert_eq!(npc.control_records.defender_messages.len(), 1);
+        assert_eq!(npc.messages.len(), 1);
+        assert_eq!(npc.control_records.script_requests.take().len(), 0);
     }
 }
