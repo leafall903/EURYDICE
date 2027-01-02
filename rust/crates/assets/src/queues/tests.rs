@@ -103,3 +103,146 @@ fn captured_maps_reject_partial_rotations_only_for_bound_cards() {
         assert!(err.to_string().contains(location), "{err}");
     }
 }
+
+#[test]
+fn team_index_maps_blue_and_red_only() {
+    assert_eq!(team_index("TeamBlue"), Some(0));
+    assert_eq!(team_index("TeamRed"), Some(1));
+    assert_eq!(team_index("FFA"), None);
+    assert_eq!(team_index("Spectator"), None);
+}
+
+#[test]
+fn packed_date_decodes_rfc3339_and_rejects_invalid_inputs() {
+    let pack = |year_off: u64, month: u64, day: u64, hour: u64, min: u64, sec: u64| -> [u8; 8] {
+        let v = (year_off << 36)
+            | (month << 32)
+            | (day << 27)
+            | (hour << 22)
+            | (min << 16)
+            | (sec << 10);
+        v.to_le_bytes()
+    };
+
+    // Positive: 2017-08-08T18:00:00Z
+    let encoded = pack(17, 8, 8, 18, 0, 0);
+    assert_eq!(
+        packed_date_rfc3339(&encoded).unwrap(),
+        "2017-08-08T18:00:00Z"
+    );
+
+    // Boundary: empty and all-zero packed dates
+    assert_eq!(packed_date_rfc3339(&[]).unwrap(), "2000-01-01T00:00:00Z");
+    assert_eq!(
+        packed_date_rfc3339(&[0u8; 8]).unwrap(),
+        "2000-01-01T00:00:00Z"
+    );
+
+    // Negative: wrong length
+    assert!(packed_date_rfc3339(&[1, 2, 3]).is_err());
+
+    // Negative: out-of-range month/hour
+    assert!(packed_date_rfc3339(&pack(20, 13, 1, 0, 0, 0)).is_err());
+    assert!(packed_date_rfc3339(&pack(20, 1, 1, 24, 0, 0)).is_err());
+
+    // Deterministic repeatability
+    assert_eq!(
+        packed_date_rfc3339(&encoded).unwrap(),
+        packed_date_rfc3339(&encoded).unwrap()
+    );
+}
+
+#[test]
+fn ai_level_maps_known_members_and_rejects_unknown() {
+    assert_eq!(ai_level("x65913A19"), Some(0));
+    assert_eq!(ai_level("x78D9134A"), Some(1));
+    assert_eq!(ai_level("x5F5E3636"), Some(2));
+    assert_eq!(ai_level("xB54E4F48"), Some(3));
+    assert_eq!(ai_level("unknown"), None);
+}
+
+#[test]
+fn season_card_extracts_defaults_tiers_dates_and_is_deterministic() {
+    let pack = |year_off: u64, month: u64, day: u64| -> Value {
+        let v = (year_off << 36) | (month << 32) | (day << 27);
+        Value::Bytes(v.to_le_bytes().to_vec())
+    };
+    let make_unlock_container = |guid: u64| Object {
+        class: 0x5ABF_8769, // STUUnlocks
+        fields: vec![(0xDB80_3F2F, Value::Array(vec![Value::Guid(guid)]))],
+        stored: 1,
+    };
+    let tier_unlock = guid_from_parts(0x0A5, 0x1265);
+    let placement_unlock = guid_from_parts(0x0A5, 0x126F);
+    let heroic_unlock = guid_from_parts(0x0A5, 0x1270);
+    let new_hero = guid_from_parts(0x075, 0x195);
+    let card_image = guid_from_parts(0x0C0, 0xB32E);
+    let title = guid_from_parts(0x07C, 0xAFF3);
+    let desc = guid_from_parts(0x07C, 0xAFF4);
+
+    let record_fields = vec![
+        (0x1E4E_5957, Value::Guid(title)),
+        (0xB804_C4DB, Value::Guid(desc)),
+        (0xF82A_8727, pack(19, 7, 1)),
+        (0x275B_6D5C, pack(19, 7, 15)),
+        (0x961B_4853, pack(19, 8, 13)),
+        (0x9A31_D01C, pack(19, 8, 13)),
+        (0x5BB8_DFF3, Value::Array(vec![Value::Instance(0)])),
+        (0x5806_6D8F, Value::Instance(1)),
+        (0x3C18_94B2, Value::Instance(2)),
+        (0xEC70_AD04, Value::Array(vec![Value::Guid(new_hero)])),
+        (0x21EB_3E73, Value::Guid(card_image)),
+    ];
+    let record = Object {
+        class: 0x8159_A26D,
+        stored: record_fields.len(),
+        fields: record_fields,
+    };
+    let asset = Asset {
+        instances: vec![
+            Some(Object {
+                class: 0xA92F_620A,
+                fields: vec![
+                    (0xDB80_3F2F, Value::Instance(3)),
+                    (0x4BF7_CD58, Value::UInt(1)),
+                    (0xD2F1_4FFA, Value::UInt(1499)),
+                ],
+                stored: 3,
+            }),
+            Some(make_unlock_container(placement_unlock)),
+            Some(make_unlock_container(heroic_unlock)),
+            Some(make_unlock_container(tier_unlock)),
+        ],
+    };
+
+    let first = extract_season_card(&asset, &record).expect("season card");
+    let second = extract_season_card(&asset, &record).expect("season card");
+    assert_eq!(first, second);
+    assert_eq!(first["name"], json!(guid_hex(title)));
+    assert_eq!(first["description"], json!(guid_hex(desc)));
+    assert_eq!(
+        first["dates"],
+        json!([
+            "2019-07-01T00:00:00Z",
+            "2019-07-15T00:00:00Z",
+            "2019-08-13T00:00:00Z",
+            "2019-08-13T00:00:00Z"
+        ])
+    );
+    assert_eq!(
+        first["tiers"],
+        json!([{
+            "unlocks": [guid_hex(tier_unlock)],
+            "low": 1,
+            "high": 1499,
+        }])
+    );
+    assert_eq!(first["lists"]["0x50"], json!([guid_hex(placement_unlock)]));
+    assert_eq!(first["lists"]["0x68"], json!([guid_hex(heroic_unlock)]));
+    assert_eq!(first["lists"]["0x80"], json!([guid_hex(new_hero)]));
+    assert!(first["lists"].get("0x98").is_none());
+    assert_eq!(first["ids"]["0xB8"], json!(guid_hex(card_image)));
+    assert_eq!(first["numbers"]["0x110"], json!(DEFAULT_HEROIC_GAMES));
+    assert_eq!(first["numbers"]["0x114"], json!(DEFAULT_PLACEMENT_GAMES));
+    assert_eq!(first["flags"]["0x11C"], json!(true));
+}

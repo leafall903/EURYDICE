@@ -1,7 +1,16 @@
-//! Pure-Rust queue card catalog (`data/game_queues_174.json`).
+//! Pure-Rust queue card, queue AI, and competitive season catalogs:
+//! - `data/game_queues_174.json`
+//! - `data/game_queue_ai_174.json`
+//! - `data/lobby_seasons_174.json`
 //!
-//! Ported from `tools/extract_game_queues.py`. Uses English (`enUS`) `0x07C`
-//! display strings to match Arcade `"MAPS: ..."` tags and card names.
+//! `game_queues_174.json` is ported from `tools/extract_game_queues.py` and uses
+//! English (`enUS`) `0x07C` display strings to match Arcade `"MAPS: ..."` tags and
+//! card names.
+//!
+//! `game_queue_ai_174.json` and `lobby_seasons_174.json` schemas follow OpenWatch
+//! `data/{game_queue_ai_174,lobby_seasons_174}.json`, `internal/lobby/matchmaker/rules.go`,
+//! `internal/catalog/seasonlist.go`, and `internal/game/gamedata/seasons.go`
+//! (LicenseRef-OpenWatch-Snapshot-1.0), derived purely from STU `0x0C7` queue cards.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -14,8 +23,34 @@ use serde_json::{Map, Value as Json, json};
 use crate::{Install, Output, Result, asset_error, guid_from_parts, guid_hex, lobby_templates};
 
 pub const GAME_QUEUES: &str = "data/game_queues_174.json";
+pub const GAME_QUEUE_AI: &str = "data/game_queue_ai_174.json";
+pub const LOBBY_SEASONS: &str = "data/lobby_seasons_174.json";
 
 const INDEX_MASK: u64 = 0xFFFF_FFFF_FFFF;
+
+// STU field names for `STURulesetQueue.m_rankedData` (`STURankedData` / `STURankedSeason`),
+// matching OpenWatch `internal/game/gamedata/seasons.go` and `orpheus-stu/data/types.txt`.
+const RANKED_DATA_FIELD: &str = "m_2226CBD8";
+const SEASON_TITLE_FIELD: &str = "m_1E4E5957";
+const SEASON_NAME_FIELD: &str = "m_B804C4DB";
+const SEASON_DATE_FIELDS: [&str; 4] = ["m_F82A8727", "m_275B6D5C", "m_961B4853", "m_9A31D01C"];
+const SEASON_END_UNLOCKS_FIELD: &str = "m_5BB8DFF3";
+const SEASON_TIER_MIN_FIELD: &str = "m_4BF7CD58";
+const SEASON_TIER_MAX_FIELD: &str = "m_D2F14FFA";
+const SEASON_PLACEMENT_UNLOCKS_FIELD: &str = "m_58066D8F";
+const SEASON_HEROIC_UNLOCKS_FIELD: &str = "m_heroicUnlocks";
+const SEASON_NEW_HEROES_FIELD: &str = "m_EC70AD04";
+const SEASON_NEW_MAPS_FIELD: &str = "m_590CF462";
+const SEASON_DENYLISTED_ASSETS_FIELD: &str = "m_56E7DD46";
+const SEASON_DIALOG_IMAGE_FIELD: &str = "m_E0B3D69F";
+const SEASON_CARD_IMAGE_FIELD: &str = "m_21EB3E73";
+const SEASON_HEROIC_GAMES_FIELD: &str = "m_AE69132D";
+const SEASON_PLACEMENT_GAMES_FIELD: &str = "m_82AA08B4";
+const SEASON_HEROIC_SMS_FIELD: &str = "m_B5DD91B7";
+
+const DEFAULT_HEROIC_GAMES: i64 = 50;
+const DEFAULT_PLACEMENT_GAMES: i64 = 10;
+const DEFAULT_HEROIC_SMS: i64 = 1;
 
 pub fn derive(install: &Install, _out: &Path) -> Result<Vec<Output>> {
     let queues = Queues::load(install)?;
@@ -794,6 +829,14 @@ fn team_key(member: &str) -> String {
     }
 }
 
+fn team_index(member: &str) -> Option<u32> {
+    match member {
+        "TeamBlue" => Some(0),
+        "TeamRed" => Some(1),
+        _ => None,
+    }
+}
+
 fn ai_level(member: &str) -> Option<u32> {
     match member {
         "x65913A19" => Some(0),
@@ -802,6 +845,250 @@ fn ai_level(member: &str) -> Option<u32> {
         "xB54E4F48" => Some(3),
         _ => None,
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+struct QueueAiEntry {
+    team: u32,
+    level: u32,
+}
+
+fn extract_card_ai_entries(
+    types: &Types,
+    asset: &Asset,
+    card: &Object,
+) -> Result<Vec<QueueAiEntry>> {
+    let mut entries = Vec::new();
+    let Some(Value::Array(rules)) = card.get("m_7FB46D96") else {
+        return Ok(entries);
+    };
+    for item in rules {
+        let Some(rule) = asset.resolve(item) else {
+            continue;
+        };
+        let level_name = enum_field_name(types, rule, "m_97CFD9DA").unwrap_or("");
+        let level = ai_level(level_name)
+            .ok_or_else(|| asset_error(format!("unknown AI level enum member {level_name:?}")))?;
+        if level == 0 {
+            continue;
+        }
+        let Some(team_name) = rule
+            .get("m_team")
+            .and_then(|v| asset.resolve(v))
+            .and_then(|t| enum_field_name(types, t, "m_team"))
+        else {
+            continue;
+        };
+        let Some(team) = team_index(team_name) else {
+            continue;
+        };
+        entries.push(QueueAiEntry { team, level });
+    }
+    entries.sort_by_key(|entry| (entry.team, entry.level));
+    Ok(entries)
+}
+
+/// Derive `data/game_queue_ai_174.json` purely from `0x0C7` queue cards.
+pub fn derive_queue_ai(install: &Install, _out: &Path) -> Result<Vec<Output>> {
+    let types = Types::get();
+    let guids = install.stored_guids(0x0C7);
+    let cards: BTreeMap<u64, Asset> = install
+        .stu_all(&guids)
+        .into_iter()
+        .filter_map(|(g, res)| res.ok().map(|asset| (g, asset)))
+        .collect();
+
+    let mut out_cards = Map::new();
+    for (&card_guid, asset) in &cards {
+        let Some(root) = asset.root() else {
+            continue;
+        };
+        let entries = extract_card_ai_entries(types, asset, root)?;
+        if !entries.is_empty() {
+            out_cards.insert(guid_hex(card_guid), json!({ "ai": entries }));
+        }
+    }
+
+    if out_cards.is_empty() {
+        return Err(asset_error("did not derive any AI queue cards"));
+    }
+
+    let doc = json!({ "cards": out_cards });
+    Ok(vec![Output::json(GAME_QUEUE_AI, &doc)])
+}
+
+/// Decode a little-endian 8-byte `teStructuredDataDateAndTime` bitfield to RFC3339 UTC.
+///
+/// Layout (from MSB, matching OpenWatch `internal/catalog/seasonlist.go`):
+/// years after 2000 (bits 36+), month (32..36), day (27..32), hour (22..27),
+/// minute (16..22), second (10..16).
+fn packed_date_rfc3339(bytes: &[u8]) -> Result<String> {
+    if bytes.is_empty() {
+        return Ok("2000-01-01T00:00:00Z".to_owned());
+    }
+    let raw: [u8; 8] = bytes
+        .try_into()
+        .map_err(|_| asset_error(format!("invalid packed date length: {}", bytes.len())))?;
+    let value = u64::from_le_bytes(raw);
+    if value == 0 {
+        return Ok("2000-01-01T00:00:00Z".to_owned());
+    }
+    let year = 2000 + (value >> 36);
+    let month = (value >> 32) & 0xF;
+    let day = (value >> 27) & 0x1F;
+    let hour = (value >> 22) & 0x1F;
+    let minute = (value >> 16) & 0x3F;
+    let second = (value >> 10) & 0x3F;
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return Err(asset_error(format!(
+            "out-of-range packed date 0x{value:016X}: {year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z"
+        )));
+    }
+    Ok(format!(
+        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z"
+    ))
+}
+
+fn season_unlock_guids(asset: &Asset, value: Option<&Value>) -> Vec<String> {
+    let Some(container) = value.and_then(|v| asset.resolve(v)) else {
+        return Vec::new();
+    };
+    guid_list(container.get("m_unlocks"))
+        .into_iter()
+        .map(guid_hex)
+        .collect()
+}
+
+fn season_date_field(record: &Object, field_name: &str) -> Result<String> {
+    match record.get(field_name) {
+        Some(Value::Bytes(raw)) => packed_date_rfc3339(raw),
+        None => Ok("2000-01-01T00:00:00Z".to_owned()),
+        Some(other) => Err(asset_error(format!(
+            "unexpected season date value for {field_name}: {other:?}"
+        ))),
+    }
+}
+
+fn extract_season_card(asset: &Asset, record: &Object) -> Result<Json> {
+    let mut dates = Vec::with_capacity(SEASON_DATE_FIELDS.len());
+    for field in SEASON_DATE_FIELDS {
+        dates.push(season_date_field(record, field)?);
+    }
+
+    let mut tiers = Vec::new();
+    if let Some(Value::Array(items)) = record.get(SEASON_END_UNLOCKS_FIELD) {
+        for item in items {
+            let Some(tier) = asset.resolve(item) else {
+                continue;
+            };
+            tiers.push(json!({
+                "unlocks": season_unlock_guids(asset, tier.get("m_unlocks")),
+                "low": tier.u64(SEASON_TIER_MIN_FIELD).unwrap_or(0),
+                "high": tier.u64(SEASON_TIER_MAX_FIELD).unwrap_or(0),
+            }));
+        }
+    }
+
+    let mut lists = Map::new();
+    lists.insert(
+        "0x50".to_owned(),
+        json!(season_unlock_guids(
+            asset,
+            record.get(SEASON_PLACEMENT_UNLOCKS_FIELD)
+        )),
+    );
+    lists.insert(
+        "0x68".to_owned(),
+        json!(season_unlock_guids(
+            asset,
+            record.get(SEASON_HEROIC_UNLOCKS_FIELD)
+        )),
+    );
+    for (offset, field) in [
+        ("0x80", SEASON_NEW_HEROES_FIELD),
+        ("0x98", SEASON_NEW_MAPS_FIELD),
+        ("0xC0", SEASON_DENYLISTED_ASSETS_FIELD),
+    ] {
+        let guids: Vec<String> = guid_list(record.get(field))
+            .into_iter()
+            .map(guid_hex)
+            .collect();
+        if !guids.is_empty() {
+            lists.insert(offset.to_owned(), json!(guids));
+        }
+    }
+
+    let mut ids = Map::new();
+    for (offset, field) in [
+        ("0xB0", SEASON_DIALOG_IMAGE_FIELD),
+        ("0xB8", SEASON_CARD_IMAGE_FIELD),
+    ] {
+        let g = record.guid(field);
+        if g != 0 {
+            ids.insert(offset.to_owned(), json!(guid_hex(g)));
+        }
+    }
+
+    let heroic_games = record
+        .i64(SEASON_HEROIC_GAMES_FIELD)
+        .unwrap_or(DEFAULT_HEROIC_GAMES);
+    let placement_games = record
+        .i64(SEASON_PLACEMENT_GAMES_FIELD)
+        .unwrap_or(DEFAULT_PLACEMENT_GAMES);
+    let sms_required = record
+        .i64(SEASON_HEROIC_SMS_FIELD)
+        .unwrap_or(DEFAULT_HEROIC_SMS)
+        != 0;
+
+    Ok(json!({
+        "name": guid_hex(record.guid(SEASON_TITLE_FIELD)),
+        "description": guid_hex(record.guid(SEASON_NAME_FIELD)),
+        "dates": dates,
+        "tiers": tiers,
+        "maps": [],
+        "lists": lists,
+        "ids": ids,
+        "numbers": {
+            "0x110": heroic_games,
+            "0x114": placement_games,
+        },
+        "flags": {
+            "0x11C": sms_required,
+        },
+    }))
+}
+
+/// Derive `data/lobby_seasons_174.json` purely from `0x0C7` competitive queue cards.
+pub fn derive_seasons(install: &Install, _out: &Path) -> Result<Vec<Output>> {
+    let guids = install.stored_guids(0x0C7);
+    let cards: BTreeMap<u64, Asset> = install
+        .stu_all(&guids)
+        .into_iter()
+        .filter_map(|(g, res)| res.ok().map(|asset| (g, asset)))
+        .collect();
+
+    let mut out_cards = Map::new();
+    for (&card_guid, asset) in &cards {
+        let Some(root) = asset.root() else {
+            continue;
+        };
+        let Some(ranked) = root.get(RANKED_DATA_FIELD).and_then(|v| asset.resolve(v)) else {
+            continue;
+        };
+        out_cards.insert(guid_hex(card_guid), extract_season_card(asset, ranked)?);
+    }
+
+    if out_cards.is_empty() {
+        return Err(asset_error("did not derive any competitive season cards"));
+    }
+
+    let doc = json!({ "cards": out_cards });
+    Ok(vec![Output::json(LOBBY_SEASONS, &doc)])
 }
 
 fn enum_field_name(types: &Types, obj: &Object, field_name: &str) -> Option<&'static str> {

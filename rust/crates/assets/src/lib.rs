@@ -174,6 +174,11 @@ pub const DERIVATIONS: &[Derivation] = &[
         derive: lists::derive,
     },
     Derivation {
+        name: "lobby_preload",
+        deps: &[],
+        derive: lists::derive_preload,
+    },
+    Derivation {
         name: "arcade_cards",
         deps: &[],
         derive: arcade_cards::derive,
@@ -182,6 +187,11 @@ pub const DERIVATIONS: &[Derivation] = &[
         name: "heroes",
         deps: &[],
         derive: heroes::derive,
+    },
+    Derivation {
+        name: "extra_bodies",
+        deps: &[],
+        derive: heroes::derive_extra_bodies,
     },
     Derivation {
         name: "modes",
@@ -232,6 +242,16 @@ pub const DERIVATIONS: &[Derivation] = &[
         name: "queues",
         deps: &[],
         derive: queues::derive,
+    },
+    Derivation {
+        name: "queue_ai",
+        deps: &[],
+        derive: queues::derive_queue_ai,
+    },
+    Derivation {
+        name: "lobby_seasons",
+        deps: &[],
+        derive: queues::derive_seasons,
     },
     Derivation {
         name: "junkenstein",

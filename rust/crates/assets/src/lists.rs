@@ -1,13 +1,17 @@
-//! Pure-Rust derivation of the four DataTool JSON catalogs:
+//! Pure-Rust derivation of the DataTool JSON catalogs:
 //! - `data/extracted_heroes.json` (`list-heroes`)
 //! - `data/extracted_maps.json` (`list-maps`)
 //! - `data/extracted_items.json` (`list-unlocks`)
 //! - `data/extracted_general_unlocks.json` (`list-general-unlocks`)
+//! - `data/lobby_preload_174.json` (login preload lists: heroes, skin themes, map headers)
 //!
 //! Ported from OWLib/DataTool (`7afe5f52`, MIT).
+//! `lobby_preload_174.json` schema follows OpenWatch `data/lobby_preload_174.json`
+//! and `internal/catalog/collection.go` (LicenseRef-OpenWatch-Snapshot-1.0),
+//! derived purely from STU `0x075`/`0x0A5`/`0x09F` assets.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::Path,
 };
 
@@ -15,14 +19,16 @@ use orpheus_stu::{Asset, Object, Value};
 use serde::Serialize;
 
 use crate::{
-    Install, Output, Result, asset_error, guid_from_parts, guid_name,
+    Install, Output, Result, asset_error, guid_from_parts, guid_hex, guid_name,
     guid_names::{guid_name_or_file, nullable_guid_name},
+    guid_type,
 };
 
 pub const EXTRACTED_HEROES: &str = "data/extracted_heroes.json";
 pub const EXTRACTED_MAPS: &str = "data/extracted_maps.json";
 pub const EXTRACTED_ITEMS: &str = "data/extracted_items.json";
 pub const EXTRACTED_GENERAL_UNLOCKS: &str = "data/extracted_general_unlocks.json";
+pub const LOBBY_PRELOAD: &str = "data/lobby_preload_174.json";
 
 const HERO_TYPE: u16 = 0x075;
 const MAP_HEADER_TYPE: u16 = 0x09F;
@@ -918,6 +924,66 @@ fn derive_general_unlocks(
     ))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PreloadLists {
+    pub heroes: Vec<String>,
+    pub skin_themes: Vec<String>,
+    pub map_headers: Vec<String>,
+}
+
+/// Filter, deduplicate, and deterministically sort preload GUID lists by asset type.
+fn build_preload_lists(
+    hero_guids: &[u64],
+    skin_theme_guids: &[u64],
+    map_header_guids: &[u64],
+) -> PreloadLists {
+    let normalize = |guids: &[u64], expected_type: u16| -> Vec<String> {
+        let sorted: BTreeSet<u64> = guids
+            .iter()
+            .copied()
+            .filter(|&g| g != 0 && guid_type(g) == expected_type)
+            .collect();
+        sorted.into_iter().map(guid_hex).collect()
+    };
+    PreloadLists {
+        heroes: normalize(hero_guids, HERO_TYPE),
+        skin_themes: normalize(skin_theme_guids, UNLOCK_TYPE),
+        map_headers: normalize(map_header_guids, MAP_HEADER_TYPE),
+    }
+}
+
+/// Derive `data/lobby_preload_174.json` purely from STU `0x075`, `0x0A5` (skin themes),
+/// and `0x09F` map header assets.
+pub fn derive_preload(install: &Install, _out: &Path) -> Result<Vec<Output>> {
+    let hero_guids = install.guids(HERO_TYPE);
+    let heroes: Vec<u64> = install
+        .stu_all(&hero_guids)
+        .into_iter()
+        .filter_map(|(guid, res)| res.ok()?.instance(STU_HERO).map(|_| guid))
+        .collect();
+
+    let unlock_guids = install.guids(UNLOCK_TYPE);
+    let skin_themes: Vec<u64> = install
+        .stu_all(&unlock_guids)
+        .into_iter()
+        .filter_map(|(guid, res)| {
+            let asset = res.ok()?;
+            let unlock = asset.instance(STU_UNLOCK_BASE)?;
+            (unlock.class == STU_UNLOCK_SKIN_THEME).then_some(guid)
+        })
+        .collect();
+
+    let map_guids = install.guids(MAP_HEADER_TYPE);
+    let map_headers: Vec<u64> = install
+        .stu_all(&map_guids)
+        .into_iter()
+        .filter_map(|(guid, res)| res.ok()?.instance(STU_MAP_HEADER).map(|_| guid))
+        .collect();
+
+    let preload = build_preload_lists(&heroes, &skin_themes, &map_headers);
+    Ok(vec![Output::json_typed(LOBBY_PRELOAD, &preload)])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -929,5 +995,27 @@ mod tests {
         let (r, g, b, a) = (0.111_932_434_f32, 0.0_f32, 0.010_329_823_f32, 1.0_f32);
         assert_eq!(color_to_hex(r, g, b, a), "#1D0003 1");
         assert_eq!(color_to_srgb_hex(r, g, b, a), "#5E0020 1");
+    }
+
+    #[test]
+    fn preload_lists_filter_types_deduplicate_and_are_deterministic() {
+        let h1 = guid_from_parts(HERO_TYPE, 0x02);
+        let h2 = guid_from_parts(HERO_TYPE, 0x0A);
+        let s1 = guid_from_parts(UNLOCK_TYPE, 0x15D3);
+        let s2 = guid_from_parts(UNLOCK_TYPE, 0x15D4);
+        let m1 = guid_from_parts(MAP_HEADER_TYPE, 0x5B);
+        let m2 = guid_from_parts(MAP_HEADER_TYPE, 0xD4);
+
+        let a = build_preload_lists(&[h2, h1, h1, 0, s1], &[s2, s1, h1, 0], &[m2, m1, s1, m2]);
+        let b = build_preload_lists(&[h1, h2], &[s1, s2, s2], &[m1, m2]);
+        assert_eq!(a, b);
+        assert_eq!(a.heroes, vec![guid_hex(h1), guid_hex(h2)]);
+        assert_eq!(a.skin_themes, vec![guid_hex(s1), guid_hex(s2)]);
+        assert_eq!(a.map_headers, vec![guid_hex(m1), guid_hex(m2)]);
+
+        let empty = build_preload_lists(&[], &[], &[]);
+        assert!(empty.heroes.is_empty());
+        assert!(empty.skin_themes.is_empty());
+        assert!(empty.map_headers.is_empty());
     }
 }
