@@ -807,7 +807,7 @@ impl RoomSimulation {
             .spatial()
             .spatial_queries
             .as_ref()
-            .and_then(|queries| queries.actor_voice.as_deref())
+            .and_then(|queries| queries.actor_voice.as_ref().map(Arc::clone))
         else {
             return;
         };
@@ -819,21 +819,40 @@ impl RoomSimulation {
             .filter(|player| player.id != speaker_id && player.team == team)
             .map(|player| player.hero)
             .collect();
+        let map_guid = self.config().map_guid;
         let ctx = crate::actor_voice::VoiceContext {
-            map: self.config().map_guid,
+            map: map_guid,
             ally_heroes: &ally_heroes,
             ..Default::default()
         };
-        let mut seed = (frame as usize)
-            .wrapping_add(speaker_id.entity as usize)
-            .wrapping_add(speaker_id.generation as usize);
-        let Some((resolved_stimulus, line)) = catalog
-            .stimulus_options(hero, skin, stimulus)
-            .and_then(|options| {
-                options.choose_with_context(&ctx, &mut |count| {
-                    seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
-                    (seed >> 16) % count
-                })
+        let seed = u64::from(frame)
+            .wrapping_add(u64::from(speaker_id.entity))
+            .wrapping_add(speaker_id.generation);
+        let mut rng = crate::actor_voice::SeededVoiceRng::new(seed);
+        let now = f64::from(frame) / 62.5;
+        let Some(options) = catalog.stimulus_options(hero, skin, stimulus) else {
+            return;
+        };
+        if !self
+            .world
+            .contains_resource::<crate::actor_voice::VoiceHistoryResource>()
+        {
+            self.world
+                .insert_resource(crate::actor_voice::VoiceHistoryResource::default());
+        }
+        let Some((resolved_stimulus, line)) = self
+            .world
+            .get_resource_mut::<crate::actor_voice::VoiceHistoryResource>()
+            .and_then(|mut history| {
+                history.0.select_for_catalog(
+                    &catalog,
+                    &options,
+                    speaker_id.entity,
+                    Some(team),
+                    now,
+                    &ctx,
+                    &mut rng,
+                )
             })
         else {
             return;

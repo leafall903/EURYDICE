@@ -149,7 +149,301 @@ pub struct VoiceContext<'a> {
     pub ally_heroes: &'a [u64],
     pub gender: Option<u8>,
     pub last_variant: Option<u64>,
+    pub previous_variant: Option<u64>,
     pub active_statescript_criteria: &'a [u64],
+}
+
+/// Filters recently spoken lines out of `pool` when enough distinct alternatives exist:
+/// - excludes `last` when there are `>= 2` distinct line GUIDs;
+/// - also excludes `previous` when there are `>= 4` distinct line GUIDs.
+///
+/// Adapted from OpenWatch `internal/game/comms/voice.go` (`history.fresh`).
+/// Source license: `LicenseRef-OpenWatch-Snapshot-1.0`.
+fn filter_fresh_guids<T>(
+    pool: Vec<T>,
+    last: Option<u64>,
+    previous: Option<u64>,
+    guid_of: impl Fn(&T) -> u64,
+) -> Vec<T> {
+    if last.is_none() && previous.is_none() {
+        return pool;
+    }
+    let mut distinct = [0u64; 4];
+    let mut distinct_len = 0usize;
+    for item in &pool {
+        let id = guid_of(item);
+        if !distinct[..distinct_len].contains(&id) {
+            distinct[distinct_len] = id;
+            distinct_len += 1;
+            if distinct_len == 4 {
+                break;
+            }
+        }
+    }
+    let skip_last = distinct_len >= 2;
+    let skip_prev = distinct_len >= 4;
+    if !skip_last && !skip_prev {
+        return pool;
+    }
+    pool.into_iter()
+        .filter(|item| {
+            let id = guid_of(item);
+            !(skip_last && last == Some(id)) && !(skip_prev && previous == Some(id))
+        })
+        .collect()
+}
+
+/// Per-stimulus speaking probability, cooldown range, and scoping policy.
+///
+/// Adapted from OpenWatch `internal/game/comms/tables.go` (`Stimulus`) and
+/// `internal/game/comms/voice.go` (`Voice.Say`).
+/// Source license: `LicenseRef-OpenWatch-Snapshot-1.0`.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+pub struct StimulusPolicy {
+    /// Probability in `[0.0, 1.0]` that the stimulus speaks when eligible.
+    /// Values `>= 1.0` always speak and consume no RNG draw.
+    #[serde(default = "default_chance")]
+    pub chance: f64,
+    /// `[min_secs, max_secs]` cooldown window after the stimulus speaks.
+    /// When `cooldown[1] <= 0.0`, no cooldown wait is recorded.
+    #[serde(default)]
+    pub cooldown: [f64; 2],
+    /// When `true` and the speaker has a known team (`Some(team)`), the
+    /// cooldown blocks all speakers on that team instead of only the speaker.
+    #[serde(default)]
+    pub per_team: bool,
+}
+
+fn default_chance() -> f64 {
+    1.0
+}
+
+impl Default for StimulusPolicy {
+    fn default() -> Self {
+        Self {
+            chance: 1.0,
+            cooldown: [0.0, 0.0],
+            per_team: false,
+        }
+    }
+}
+
+impl StimulusPolicy {
+    /// Normalizes invalid or non-finite values so malformed policy fields
+    /// never poison cooldown maps with `NaN`.
+    fn normalized(self) -> Self {
+        let chance = if self.chance.is_finite() {
+            self.chance.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let lo = if self.cooldown[0].is_finite() && self.cooldown[0] > 0.0 {
+            self.cooldown[0]
+        } else {
+            0.0
+        };
+        let hi = if self.cooldown[1].is_finite() && self.cooldown[1] > 0.0 {
+            self.cooldown[1].max(lo)
+        } else {
+            0.0
+        };
+        Self {
+            chance,
+            cooldown: [lo, hi],
+            per_team: self.per_team,
+        }
+    }
+}
+
+/// Random source for voice chance rolls, candidate selection, and cooldown sampling.
+///
+/// Mirrors OpenWatch's `expr.Rand` draw order in `internal/game/comms/voice.go`:
+/// 1. chance roll (`float_range(0.0, 1.0)`) only when `policy.chance < 1.0`;
+/// 2. candidate pick (`int_range(0, len - 1)`);
+/// 3. cooldown sample (`float_range(lo, hi)`) only when `policy.cooldown[1] > 0.0`.
+pub trait VoiceRng {
+    fn float_range(&mut self, lo: f64, hi: f64) -> f64;
+    fn int_range(&mut self, lo: usize, hi: usize) -> usize;
+}
+
+/// Deterministic SplitMix64 RNG for repeatable voice selection and testing.
+#[derive(Clone, Debug)]
+pub struct SeededVoiceRng(u64);
+
+impl SeededVoiceRng {
+    pub fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    fn next_unit_f64(&mut self) -> f64 {
+        (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
+impl VoiceRng for SeededVoiceRng {
+    fn float_range(&mut self, lo: f64, hi: f64) -> f64 {
+        if hi <= lo {
+            return lo;
+        }
+        lo + self.next_unit_f64() * (hi - lo)
+    }
+
+    fn int_range(&mut self, lo: usize, hi: usize) -> usize {
+        if hi <= lo {
+            return lo;
+        }
+        let span = (hi - lo).saturating_add(1) as u64;
+        lo + (self.next_u64() % span) as usize
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct StimulusHistory {
+    last: Option<u64>,
+    previous: Option<u64>,
+    speaker_until: BTreeMap<u32, f64>,
+    team_until: BTreeMap<u8, f64>,
+}
+
+impl StimulusHistory {
+    fn is_cooling_down(&self, speaker: u32, team: Option<u8>, now: f64) -> bool {
+        let team_wait = team
+            .and_then(|t| self.team_until.get(&t))
+            .is_some_and(|&until| until > now);
+        let speaker_wait = self
+            .speaker_until
+            .get(&speaker)
+            .is_some_and(|&until| until > now);
+        team_wait || speaker_wait
+    }
+
+    fn record_line(&mut self, line: u64) {
+        self.previous = self.last;
+        self.last = Some(line);
+    }
+
+    fn set_speaker_wait(&mut self, speaker: u32, now: f64, until: f64) {
+        // Prune expired waits as match time advances so the map holds only
+        // active cooldowns rather than every entity that ever spoke.
+        self.speaker_until.retain(|_, &mut u| u > now);
+        self.speaker_until.insert(speaker, until);
+    }
+
+    fn set_team_wait(&mut self, team: u8, now: f64, until: f64) {
+        self.team_until.retain(|_, &mut u| u > now);
+        self.team_until.insert(team, until);
+    }
+}
+
+/// Per-match voice anti-repeat history and cooldown tracker keyed by stimulus GUID.
+///
+/// Mirrors OpenWatch `internal/game/comms/voice.go` (`Voice` + `history`):
+/// - retains the last two spoken lines per stimulus (`last`, `previous`);
+/// - tracks per-speaker and per-team cooldown expiry timestamps in seconds;
+/// - applies per-stimulus `chance` before selecting a line;
+/// - samples `[cooldown[0], cooldown[1]]` after speaking and scopes the wait
+///   to `team` when `StimulusPolicy::per_team` is true and `team` is `Some(_)`.
+///
+/// Source license: `LicenseRef-OpenWatch-Snapshot-1.0`.
+#[derive(Clone, Debug, Default)]
+pub struct VoiceHistory {
+    by_stimulus: BTreeMap<u64, StimulusHistory>,
+}
+
+/// ECS resource owning the room's per-match [`VoiceHistory`].
+#[derive(bevy_ecs::resource::Resource, Clone, Debug, Default)]
+pub(crate) struct VoiceHistoryResource(pub(crate) VoiceHistory);
+
+impl VoiceHistory {
+    #[cfg(test)]
+    pub fn recent_lines(&self, stimulus: u64) -> (Option<u64>, Option<u64>) {
+        self.by_stimulus
+            .get(&stimulus)
+            .map_or((None, None), |h| (h.last, h.previous))
+    }
+
+    #[cfg(test)]
+    pub fn is_cooling_down(&self, stimulus: u64, speaker: u32, team: Option<u8>, now: f64) -> bool {
+        self.by_stimulus
+            .get(&stimulus)
+            .is_some_and(|h| h.is_cooling_down(speaker, team, now))
+    }
+
+    /// Selects a line from `options` using `policy` and `ctx`, enforcing cooldowns,
+    /// `policy.chance`, and 2-deep anti-repeat history.
+    #[allow(clippy::too_many_arguments)]
+    pub fn select_line(
+        &mut self,
+        options: &VoiceOptions<'_>,
+        policy: StimulusPolicy,
+        speaker: u32,
+        team: Option<u8>,
+        now: f64,
+        ctx: &VoiceContext<'_>,
+        rng: &mut dyn VoiceRng,
+    ) -> Option<(u64, u64)> {
+        let policy = policy.normalized();
+        let stimulus = options.stimulus.0;
+        let history = self.by_stimulus.entry(stimulus).or_default();
+        if history.is_cooling_down(speaker, team, now) {
+            return None;
+        }
+        if policy.chance < 1.0 {
+            let roll = rng.float_range(0.0, 1.0);
+            if policy.chance <= 0.0 || roll > policy.chance {
+                return None;
+            }
+        }
+        let mut scoped_ctx = *ctx;
+        scoped_ctx.last_variant = history.last;
+        scoped_ctx.previous_variant = history.previous;
+        let (resolved_stimulus, line) = options.choose_with_context(&scoped_ctx, &mut |count| {
+            if count <= 1 {
+                0
+            } else {
+                rng.int_range(0, count - 1)
+            }
+        })?;
+        history.record_line(line);
+        let [shortest, longest] = policy.cooldown;
+        if longest > 0.0 {
+            let wait = rng.float_range(shortest, longest);
+            if policy.per_team {
+                if let Some(team_id) = team {
+                    history.set_team_wait(team_id, now, now + wait);
+                } else {
+                    history.set_speaker_wait(speaker, now, now + wait);
+                }
+            } else {
+                history.set_speaker_wait(speaker, now, now + wait);
+            }
+        }
+        Some((resolved_stimulus, line))
+    }
+
+    /// Selects a line using the catalog's configured [`StimulusPolicy`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn select_for_catalog(
+        &mut self,
+        catalog: &ActorVoiceCatalog,
+        options: &VoiceOptions<'_>,
+        speaker: u32,
+        team: Option<u8>,
+        now: f64,
+        ctx: &VoiceContext<'_>,
+        rng: &mut dyn VoiceRng,
+    ) -> Option<(u64, u64)> {
+        let policy = catalog.stimulus_policy(options.stimulus.0);
+        self.select_line(options, policy, speaker, team, now, ctx, rng)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -207,18 +501,12 @@ impl VoiceOptions<'_> {
                 })
                 .collect();
             if !conditioned.is_empty() {
-                if let Some(last) = ctx.last_variant {
-                    if conditioned.len() > 1 {
-                        let non_repeat: Vec<&StateConditionedVoiceEntry> = conditioned
-                            .iter()
-                            .copied()
-                            .filter(|entry| entry.guid.0 != last)
-                            .collect();
-                        if !non_repeat.is_empty() {
-                            conditioned = non_repeat;
-                        }
-                    }
-                }
+                conditioned = filter_fresh_guids(
+                    conditioned,
+                    ctx.last_variant,
+                    ctx.previous_variant,
+                    |entry| entry.guid.0,
+                );
                 let total_weight: f64 = conditioned.iter().map(|entry| entry.weight).sum();
                 if total_weight > 0.0 && total_weight.is_finite() {
                     let chosen_idx = choose(conditioned.len());
@@ -250,23 +538,14 @@ impl VoiceOptions<'_> {
             .copied()
             .filter(|entry| entry.has_specific_condition())
             .collect();
-        let mut pool: Vec<&RawVoiceLine> = if !specific.is_empty() {
+        let pool: Vec<&RawVoiceLine> = if !specific.is_empty() {
             specific
         } else {
             eligible
         };
-        if let Some(last) = ctx.last_variant {
-            if pool.len() > 1 {
-                let non_repeat: Vec<&RawVoiceLine> = pool
-                    .iter()
-                    .copied()
-                    .filter(|entry| entry.guid().0 != last)
-                    .collect();
-                if !non_repeat.is_empty() {
-                    pool = non_repeat;
-                }
-            }
-        }
+        let pool = filter_fresh_guids(pool, ctx.last_variant, ctx.previous_variant, |entry| {
+            entry.guid().0
+        });
         self.pick_weighted(&pool, choose)
     }
 
@@ -316,9 +595,21 @@ pub struct ActorVoiceCatalog {
     deprecated_lines: BTreeSet<Guid>,
     #[serde(default)]
     conversations: Vec<VoiceConversation>,
+    #[serde(default)]
+    stimuli: BTreeMap<Guid, StimulusPolicy>,
 }
 
 impl ActorVoiceCatalog {
+    /// Returns the normalized speaking policy (`chance`, `cooldown`, `per_team`)
+    /// configured for `stimulus`, or the default always-speak, no-cooldown policy.
+    pub fn stimulus_policy(&self, stimulus: u64) -> StimulusPolicy {
+        self.stimuli
+            .get(&Guid(stimulus))
+            .copied()
+            .map(StimulusPolicy::normalized)
+            .unwrap_or_default()
+    }
+
     pub fn load(path: &Path) -> io::Result<Option<Self>> {
         let file = File::open(path)?;
         let mut bytes = Vec::new();
@@ -702,6 +993,370 @@ mod tests {
         assert_eq!(
             opts.choose_with_context(&fall_ctx, &mut |_| 0),
             Some((STIMULUS_FALL_SCREAM, 0x0760_0000_0000_0099))
+        );
+    }
+
+    struct RecordingRng {
+        float_roll: f64,
+        int_pick: usize,
+        draws: Vec<String>,
+    }
+
+    impl RecordingRng {
+        fn new(float_roll: f64, int_pick: usize) -> Self {
+            Self {
+                float_roll,
+                int_pick,
+                draws: Vec::new(),
+            }
+        }
+    }
+
+    impl VoiceRng for RecordingRng {
+        fn float_range(&mut self, lo: f64, hi: f64) -> f64 {
+            self.draws.push(format!("float {lo} {hi}"));
+            lo + self.float_roll * (hi - lo)
+        }
+
+        fn int_range(&mut self, lo: usize, hi: usize) -> usize {
+            self.draws.push(format!("int {lo} {hi}"));
+            self.int_pick.clamp(lo, hi)
+        }
+    }
+
+    #[test]
+    fn anti_repeat_two_deep_rule_matches_openwatch_thresholds() {
+        // Mirrors OpenWatch `TestTheLastLinesAreLeftOutWhenEnoughOthersAreThere`:
+        // 1 line -> keep all; 2-3 -> drop `last` only; 4+ -> drop `last` and `previous`.
+        let cases: &[(usize, &[u64])] = &[
+            (1, &[1]),
+            (2, &[2]),
+            (3, &[2, 3]),
+            (4, &[3, 4]),
+            (5, &[3, 4, 5]),
+        ];
+        for &(distinct, expected) in cases {
+            let mut pool = Vec::new();
+            let mut all = Vec::new();
+            for key in 1..=distinct as u64 {
+                pool.push(key);
+                pool.push(key);
+                all.push(key);
+            }
+            let got = filter_fresh_guids(pool.clone(), Some(1), Some(2), |&k| k);
+            let mut deduped = got;
+            deduped.dedup();
+            assert_eq!(deduped, expected, "distinct={distinct}");
+
+            let unmatched = filter_fresh_guids(pool, Some(99), Some(98), |&k| k);
+            let mut unmatched_deduped = unmatched;
+            unmatched_deduped.dedup();
+            assert_eq!(unmatched_deduped, all, "unmatched distinct={distinct}");
+        }
+
+        // With 4 distinct lines, 20 consecutive draws never repeat either of the previous 2 lines.
+        let json = r#"{
+            "criteria": {},
+            "heroes": { "0x02E0000000000002": "0x0750000000000001" },
+            "sets": {
+                "0x0750000000000001": {
+                    "0x0EE000000000000B": [
+                        "0x0760000000000001",
+                        "0x0760000000000002",
+                        "0x0760000000000003",
+                        "0x0760000000000004"
+                    ]
+                }
+            }
+        }"#;
+        let catalog: ActorVoiceCatalog = serde_json::from_str(json).unwrap();
+        let stimulus = 0x0EE0_0000_0000_000B;
+        let opts = catalog
+            .stimulus_options(0x02E0_0000_0000_0002, 0, stimulus)
+            .unwrap();
+        let mut history = VoiceHistory::default();
+        let mut rng = SeededVoiceRng::new(0xF018_2027);
+        let ctx = VoiceContext::default();
+        let mut spoken = Vec::new();
+        for tick in 0..20 {
+            let (_, line) = history
+                .select_for_catalog(&catalog, &opts, 7, Some(0), tick as f64, &ctx, &mut rng)
+                .unwrap();
+            if let Some(&last) = spoken.last() {
+                assert_ne!(line, last, "repeated last line at draw {tick}");
+            }
+            if spoken.len() >= 2 {
+                assert_ne!(
+                    line,
+                    spoken[spoken.len() - 2],
+                    "repeated previous line at draw {tick}"
+                );
+            }
+            spoken.push(line);
+        }
+        assert_eq!(
+            history.recent_lines(stimulus),
+            (Some(spoken[19]), Some(spoken[18]))
+        );
+    }
+
+    #[test]
+    fn rapid_calls_obey_cooldown_range_chance_and_draw_order() {
+        let json = r#"{
+            "criteria": {},
+            "heroes": { "0x02E0000000000002": "0x0750000000000001" },
+            "sets": {
+                "0x0750000000000001": {
+                    "0x0EE000000000000B": [
+                        "0x0760000000000001",
+                        "0x0760000000000002"
+                    ]
+                }
+            }
+        }"#;
+        let catalog: ActorVoiceCatalog = serde_json::from_str(json).unwrap();
+        let stimulus = 0x0EE0_0000_0000_000B;
+        let opts = catalog
+            .stimulus_options(0x02E0_0000_0000_0002, 0, stimulus)
+            .unwrap();
+        let ctx = VoiceContext::default();
+
+        // Chance = 0.4 with roll = 0.5 fails, draws only the chance float, and records no history/cooldown.
+        let mut history = VoiceHistory::default();
+        let mut rng = RecordingRng::new(0.5, 0);
+        let policy = StimulusPolicy {
+            chance: 0.4,
+            cooldown: [2.0, 4.0],
+            per_team: false,
+        };
+        assert_eq!(
+            history.select_line(&opts, policy, 7, Some(0), 10.0, &ctx, &mut rng),
+            None
+        );
+        assert_eq!(rng.draws, vec!["float 0 1"]);
+        assert_eq!(history.recent_lines(stimulus), (None, None));
+        assert!(!history.is_cooling_down(stimulus, 7, Some(0), 10.0));
+
+        // Chance = 0.0 never speaks even when roll = 0.0.
+        let mut zero_rng = RecordingRng::new(0.0, 0);
+        assert_eq!(
+            history.select_line(
+                &opts,
+                StimulusPolicy {
+                    chance: 0.0,
+                    ..Default::default()
+                },
+                7,
+                Some(0),
+                10.0,
+                &ctx,
+                &mut zero_rng,
+            ),
+            None
+        );
+
+        // Chance = 0.5 with roll = 0.5 succeeds: draw order is chance, pick, cooldown.
+        rng.draws.clear();
+        let won_policy = StimulusPolicy {
+            chance: 0.5,
+            cooldown: [2.0, 4.0],
+            per_team: false,
+        };
+        assert_eq!(
+            history.select_line(&opts, won_policy, 7, Some(0), 10.0, &ctx, &mut rng),
+            Some((stimulus, 0x0760_0000_0000_0001))
+        );
+        assert_eq!(rng.draws, vec!["float 0 1", "int 0 1", "float 2 4"]);
+
+        // Sampled wait is 2.0 + 0.5 * (4.0 - 2.0) = 3.0s -> blocked at 12.99s with zero draws.
+        rng.draws.clear();
+        assert_eq!(
+            history.select_line(&opts, won_policy, 7, Some(0), 12.99, &ctx, &mut rng),
+            None
+        );
+        assert!(rng.draws.is_empty());
+
+        // At 13.0s cooldown expires and line 1 is skipped due to anti-repeat.
+        assert_eq!(
+            history.select_line(&opts, won_policy, 7, Some(0), 13.0, &ctx, &mut rng),
+            Some((stimulus, 0x0760_0000_0000_0002))
+        );
+
+        // Chance >= 1.0 consumes no chance roll draw.
+        let mut no_chance_rng = RecordingRng::new(0.5, 0);
+        let mut fresh_history = VoiceHistory::default();
+        assert_eq!(
+            fresh_history.select_line(
+                &opts,
+                StimulusPolicy::default(),
+                7,
+                Some(0),
+                1.0,
+                &ctx,
+                &mut no_chance_rng,
+            ),
+            Some((stimulus, 0x0760_0000_0000_0001))
+        );
+        assert_eq!(no_chance_rng.draws, vec!["int 0 1"]);
+
+        // Malformed policy values normalize safely (inverted range & NaN).
+        let normalized = StimulusPolicy {
+            chance: f64::NAN,
+            cooldown: [5.0, 2.0],
+            per_team: true,
+        }
+        .normalized();
+        assert_eq!(normalized.chance, 1.0);
+        assert_eq!(normalized.cooldown, [5.0, 5.0]);
+        assert!(normalized.per_team);
+    }
+
+    #[test]
+    fn per_team_cooldown_suppresses_concurrent_speakers_and_scopes_by_team() {
+        let json = r#"{
+            "criteria": {},
+            "heroes": { "0x02E0000000000002": "0x0750000000000001" },
+            "sets": {
+                "0x0750000000000001": {
+                    "0x0EE000000000000B": [
+                        "0x0760000000000001",
+                        "0x0760000000000002"
+                    ]
+                }
+            },
+            "stimuli": {
+                "0x0EE000000000000B": {
+                    "chance": 1.0,
+                    "cooldown": [3.0, 5.0],
+                    "per_team": true
+                }
+            }
+        }"#;
+        let catalog: ActorVoiceCatalog = serde_json::from_str(json).unwrap();
+        let stimulus = 0x0EE0_0000_0000_000B;
+        let opts = catalog
+            .stimulus_options(0x02E0_0000_0000_0002, 0, stimulus)
+            .unwrap();
+        let ctx = VoiceContext::default();
+        let mut history = VoiceHistory::default();
+        let mut rng = RecordingRng::new(0.5, 0); // wait = 4.0s
+
+        // Team 0 speaker 10 triggers the callout at t = 10.0.
+        assert!(
+            history
+                .select_for_catalog(&catalog, &opts, 10, Some(0), 10.0, &ctx, &mut rng)
+                .is_some()
+        );
+        // Concurrent speaker 11 on team 0 is suppressed until t = 14.0.
+        assert!(
+            history
+                .select_for_catalog(&catalog, &opts, 11, Some(0), 12.0, &ctx, &mut rng)
+                .is_none()
+        );
+        // Speaker 20 on team 1 is NOT suppressed by team 0's cooldown.
+        assert!(
+            history
+                .select_for_catalog(&catalog, &opts, 20, Some(1), 12.0, &ctx, &mut rng)
+                .is_some()
+        );
+        // At t = 14.0 team 0 can speak again.
+        assert!(
+            history
+                .select_for_catalog(&catalog, &opts, 11, Some(0), 14.0, &ctx, &mut rng)
+                .is_some()
+        );
+
+        // Per-team policy with `team: None` falls back to per-speaker scoping.
+        let mut unteamed = VoiceHistory::default();
+        assert!(
+            unteamed
+                .select_for_catalog(&catalog, &opts, 30, None, 1.0, &ctx, &mut rng)
+                .is_some()
+        );
+        assert!(
+            unteamed
+                .select_for_catalog(&catalog, &opts, 30, None, 2.0, &ctx, &mut rng)
+                .is_none()
+        );
+        assert!(
+            unteamed
+                .select_for_catalog(&catalog, &opts, 31, None, 2.0, &ctx, &mut rng)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn seeded_voice_rng_is_deterministic_and_policy_defaults_when_missing() {
+        let mut a = SeededVoiceRng::new(42);
+        let mut b = SeededVoiceRng::new(42);
+        let mut c = SeededVoiceRng::new(43);
+        let seq_a: Vec<(f64, usize)> = (0..10)
+            .map(|_| (a.float_range(1.0, 5.0), a.int_range(0, 7)))
+            .collect();
+        let seq_b: Vec<(f64, usize)> = (0..10)
+            .map(|_| (b.float_range(1.0, 5.0), b.int_range(0, 7)))
+            .collect();
+        let seq_c: Vec<(f64, usize)> = (0..10)
+            .map(|_| (c.float_range(1.0, 5.0), c.int_range(0, 7)))
+            .collect();
+        assert_eq!(seq_a, seq_b);
+        assert_ne!(seq_a, seq_c);
+
+        let catalog: ActorVoiceCatalog = serde_json::from_str(
+            r#"{
+                "criteria": {},
+                "heroes": {},
+                "sets": {},
+                "stimuli": {
+                    "0x0EE000000000000B": { "chance": 0.25, "cooldown": [1.5, 3.0], "per_team": true }
+                }
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            catalog.stimulus_policy(0x0EE0_0000_0000_000B),
+            StimulusPolicy {
+                chance: 0.25,
+                cooldown: [1.5, 3.0],
+                per_team: true,
+            }
+        );
+        assert_eq!(
+            catalog.stimulus_policy(0x0EE0_0000_0000_0099),
+            StimulusPolicy::default()
+        );
+    }
+
+    #[test]
+    fn two_deep_anti_repeat_applies_to_state_conditioned_lines() {
+        let json = r#"{
+            "criteria": {},
+            "heroes": { "0x02E0000000000002": "0x0750000000000001" },
+            "sets": {},
+            "state_conditioned_sets": {
+                "0x0750000000000001": {
+                    "0x0EE000000000000B": [
+                        { "guid": "0x0760000000000011", "weight": 1.0, "criterion": "0x191E000000000001" },
+                        { "guid": "0x0760000000000012", "weight": 1.0, "criterion": "0x191E000000000001" },
+                        { "guid": "0x0760000000000013", "weight": 1.0, "criterion": "0x191E000000000001" },
+                        { "guid": "0x0760000000000014", "weight": 1.0, "criterion": "0x191E000000000001" }
+                    ]
+                }
+            }
+        }"#;
+        let catalog: ActorVoiceCatalog = serde_json::from_str(json).unwrap();
+        let opts = catalog
+            .stimulus_options(0x02E0_0000_0000_0002, 0, 0x0EE0_0000_0000_000B)
+            .unwrap();
+        let ctx = VoiceContext {
+            active_statescript_criteria: &[0x191E_0000_0000_0001],
+            last_variant: Some(0x0760_0000_0000_0011),
+            previous_variant: Some(0x0760_0000_0000_0012),
+            ..VoiceContext::default()
+        };
+        assert_eq!(
+            opts.choose_with_context(&ctx, &mut |_| 0),
+            Some((0x0EE0_0000_0000_000B, 0x0760_0000_0000_0013))
         );
     }
 }
