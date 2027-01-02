@@ -7,6 +7,7 @@
 //! timer resolution boundary in `win_timer`, and the `iphlpapi.dll` /
 //! `kernel32.dll` loopback TCP ownership lookup boundary in `net_owner`.
 
+pub mod addons;
 pub mod inject_cli;
 #[cfg_attr(windows, allow(unsafe_code))]
 pub mod net_owner;
@@ -17,6 +18,7 @@ pub mod release_feed;
 #[forbid(unsafe_code)]
 mod release_feed_codec;
 pub mod settings_ini;
+pub mod ssh_tunnel;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod win_inject;
