@@ -80,6 +80,7 @@ pub mod npc_catalog;
 #[cfg(feature = "inspector")]
 pub mod owner_trace;
 pub mod patrol_script;
+pub mod placement;
 pub mod projectile_flight;
 pub mod projectile_wire;
 pub mod pve_encounter;
