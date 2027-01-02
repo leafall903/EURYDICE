@@ -5,6 +5,7 @@
 #![warn(clippy::let_underscore_must_use)]
 
 mod reader;
+pub mod scene;
 mod schema;
 mod state;
 

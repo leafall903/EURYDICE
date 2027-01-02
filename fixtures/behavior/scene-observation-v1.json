@@ -1,0 +1,495 @@
+{
+  "schema_version": 1,
+  "case_id": "scene-observation-v1",
+  "target_build": 104319,
+  "source": {
+    "basis": "Synthetic scene observation contract for CMP-T07 / F-T07 derived from OpenWatch missiontape_test.go comparison and EURYDICE golden-trace strict validation."
+  },
+  "evidence": "rust-synthetic",
+  "input": {
+    "reference": {
+      "schema": "orpheus.scene.v1",
+      "version": 1,
+      "session": "sim-session-1",
+      "frame": 42,
+      "stage": "in-progress",
+      "perspective": "viewer/0",
+      "records": [
+        {
+          "logical_subject": "unit/0",
+          "generation": 1,
+          "temp_entity_id": 101,
+          "fields": {
+            "alive": true,
+            "health_bits": "4069000000000000",
+            "position_bits": [
+              "0000000000000000",
+              "3ff0000000000000",
+              "4000000000000000"
+            ]
+          }
+        },
+        {
+          "logical_subject": "unit/1",
+          "generation": 1,
+          "temp_entity_id": 202,
+          "fields": {
+            "alive": true,
+            "meta": {
+              "team": 2,
+              "visible": true
+            }
+          }
+        }
+      ],
+      "events": [
+        {
+          "kind": "grant",
+          "logical_subject": "unit/0",
+          "generation": 1,
+          "payload": {
+            "slot": 0,
+            "state": "active"
+          }
+        },
+        {
+          "kind": "revoke",
+          "logical_subject": "unit/0",
+          "generation": 1,
+          "payload": {
+            "slot": 0,
+            "reason": "expired"
+          }
+        }
+      ],
+      "pending": [
+        {
+          "channel": "entity",
+          "sequence": 10,
+          "kind": "delta",
+          "logical_subject": "unit/0",
+          "generation": 1,
+          "payload": {
+            "acked": false
+          }
+        },
+        {
+          "channel": "entity",
+          "sequence": 11,
+          "kind": "delta",
+          "logical_subject": "unit/1",
+          "generation": 1,
+          "payload": {
+            "acked": false
+          }
+        }
+      ]
+    },
+    "reordered_temp_ids": {
+      "schema": "orpheus.scene.v1",
+      "version": 1,
+      "session": "sim-session-1",
+      "frame": 42,
+      "stage": "in-progress",
+      "perspective": "viewer/0",
+      "records": [
+        {
+          "logical_subject": "unit/1",
+          "generation": 1,
+          "temp_entity_id": 882,
+          "fields": {
+            "meta": {
+              "visible": true,
+              "team": 2
+            },
+            "alive": true
+          }
+        },
+        {
+          "logical_subject": "unit/0",
+          "generation": 1,
+          "temp_entity_id": 991,
+          "fields": {
+            "position_bits": [
+              "0000000000000000",
+              "3ff0000000000000",
+              "4000000000000000"
+            ],
+            "alive": true,
+            "health_bits": "4069000000000000"
+          }
+        }
+      ],
+      "events": [
+        {
+          "kind": "grant",
+          "logical_subject": "unit/0",
+          "generation": 1,
+          "payload": {
+            "state": "active",
+            "slot": 0
+          }
+        },
+        {
+          "kind": "revoke",
+          "logical_subject": "unit/0",
+          "generation": 1,
+          "payload": {
+            "reason": "expired",
+            "slot": 0
+          }
+        }
+      ],
+      "pending": [
+        {
+          "channel": "entity",
+          "sequence": 10,
+          "kind": "delta",
+          "logical_subject": "unit/0",
+          "generation": 1,
+          "payload": {
+            "acked": false
+          }
+        },
+        {
+          "channel": "entity",
+          "sequence": 11,
+          "kind": "delta",
+          "logical_subject": "unit/1",
+          "generation": 1,
+          "payload": {
+            "acked": false
+          }
+        }
+      ]
+    },
+    "recreated_generation": {
+      "schema": "orpheus.scene.v1",
+      "version": 1,
+      "session": "sim-session-1",
+      "frame": 42,
+      "stage": "in-progress",
+      "perspective": "viewer/0",
+      "records": [
+        {
+          "logical_subject": "unit/0",
+          "generation": 2,
+          "temp_entity_id": 303,
+          "fields": {
+            "alive": true,
+            "health_bits": "4069000000000000",
+            "position_bits": [
+              "0000000000000000",
+              "3ff0000000000000",
+              "4000000000000000"
+            ]
+          }
+        },
+        {
+          "logical_subject": "unit/1",
+          "generation": 1,
+          "temp_entity_id": 202,
+          "fields": {
+            "alive": true,
+            "meta": {
+              "team": 2,
+              "visible": true
+            }
+          }
+        }
+      ],
+      "events": [
+        {
+          "kind": "grant",
+          "logical_subject": "unit/0",
+          "generation": 1,
+          "payload": {
+            "slot": 0,
+            "state": "active"
+          }
+        },
+        {
+          "kind": "revoke",
+          "logical_subject": "unit/0",
+          "generation": 1,
+          "payload": {
+            "slot": 0,
+            "reason": "expired"
+          }
+        }
+      ],
+      "pending": [
+        {
+          "channel": "entity",
+          "sequence": 10,
+          "kind": "delta",
+          "logical_subject": "unit/0",
+          "generation": 1,
+          "payload": {
+            "acked": false
+          }
+        },
+        {
+          "channel": "entity",
+          "sequence": 11,
+          "kind": "delta",
+          "logical_subject": "unit/1",
+          "generation": 1,
+          "payload": {
+            "acked": false
+          }
+        }
+      ]
+    },
+    "swapped_events": {
+      "schema": "orpheus.scene.v1",
+      "version": 1,
+      "session": "sim-session-1",
+      "frame": 42,
+      "stage": "in-progress",
+      "perspective": "viewer/0",
+      "records": [
+        {
+          "logical_subject": "unit/0",
+          "generation": 1,
+          "temp_entity_id": 101,
+          "fields": {
+            "alive": true,
+            "health_bits": "4069000000000000",
+            "position_bits": [
+              "0000000000000000",
+              "3ff0000000000000",
+              "4000000000000000"
+            ]
+          }
+        },
+        {
+          "logical_subject": "unit/1",
+          "generation": 1,
+          "temp_entity_id": 202,
+          "fields": {
+            "alive": true,
+            "meta": {
+              "team": 2,
+              "visible": true
+            }
+          }
+        }
+      ],
+      "events": [
+        {
+          "kind": "revoke",
+          "logical_subject": "unit/0",
+          "generation": 1,
+          "payload": {
+            "slot": 0,
+            "reason": "expired"
+          }
+        },
+        {
+          "kind": "grant",
+          "logical_subject": "unit/0",
+          "generation": 1,
+          "payload": {
+            "slot": 0,
+            "state": "active"
+          }
+        }
+      ],
+      "pending": [
+        {
+          "channel": "entity",
+          "sequence": 10,
+          "kind": "delta",
+          "logical_subject": "unit/0",
+          "generation": 1,
+          "payload": {
+            "acked": false
+          }
+        },
+        {
+          "channel": "entity",
+          "sequence": 11,
+          "kind": "delta",
+          "logical_subject": "unit/1",
+          "generation": 1,
+          "payload": {
+            "acked": false
+          }
+        }
+      ]
+    },
+    "missed_revocation": {
+      "schema": "orpheus.scene.v1",
+      "version": 1,
+      "session": "sim-session-1",
+      "frame": 42,
+      "stage": "in-progress",
+      "perspective": "viewer/0",
+      "records": [
+        {
+          "logical_subject": "unit/0",
+          "generation": 1,
+          "temp_entity_id": 101,
+          "fields": {
+            "alive": true,
+            "health_bits": "4069000000000000",
+            "position_bits": [
+              "0000000000000000",
+              "3ff0000000000000",
+              "4000000000000000"
+            ]
+          }
+        },
+        {
+          "logical_subject": "unit/1",
+          "generation": 1,
+          "temp_entity_id": 202,
+          "fields": {
+            "alive": true,
+            "meta": {
+              "team": 2,
+              "visible": true
+            }
+          }
+        }
+      ],
+      "events": [
+        {
+          "kind": "grant",
+          "logical_subject": "unit/0",
+          "generation": 1,
+          "payload": {
+            "slot": 0,
+            "state": "active"
+          }
+        }
+      ],
+      "pending": [
+        {
+          "channel": "entity",
+          "sequence": 10,
+          "kind": "delta",
+          "logical_subject": "unit/0",
+          "generation": 1,
+          "payload": {
+            "acked": false
+          }
+        },
+        {
+          "channel": "entity",
+          "sequence": 11,
+          "kind": "delta",
+          "logical_subject": "unit/1",
+          "generation": 1,
+          "payload": {
+            "acked": false
+          }
+        }
+      ]
+    },
+    "changed_perspective": {
+      "schema": "orpheus.scene.v1",
+      "version": 1,
+      "session": "sim-session-1",
+      "frame": 42,
+      "stage": "in-progress",
+      "perspective": "viewer/1",
+      "records": [
+        {
+          "logical_subject": "unit/0",
+          "generation": 1,
+          "temp_entity_id": 101,
+          "fields": {
+            "alive": true,
+            "health_bits": "4069000000000000",
+            "position_bits": [
+              "0000000000000000",
+              "3ff0000000000000",
+              "4000000000000000"
+            ]
+          }
+        },
+        {
+          "logical_subject": "unit/1",
+          "generation": 1,
+          "temp_entity_id": 202,
+          "fields": {
+            "alive": true,
+            "meta": {
+              "team": 2,
+              "visible": true
+            }
+          }
+        }
+      ],
+      "events": [
+        {
+          "kind": "grant",
+          "logical_subject": "unit/0",
+          "generation": 1,
+          "payload": {
+            "slot": 0,
+            "state": "active"
+          }
+        },
+        {
+          "kind": "revoke",
+          "logical_subject": "unit/0",
+          "generation": 1,
+          "payload": {
+            "slot": 0,
+            "reason": "expired"
+          }
+        }
+      ],
+      "pending": [
+        {
+          "channel": "entity",
+          "sequence": 10,
+          "kind": "delta",
+          "logical_subject": "unit/0",
+          "generation": 1,
+          "payload": {
+            "acked": false
+          }
+        },
+        {
+          "channel": "entity",
+          "sequence": 11,
+          "kind": "delta",
+          "logical_subject": "unit/1",
+          "generation": 1,
+          "payload": {
+            "acked": false
+          }
+        }
+      ]
+    },
+    "invalid_cases": [
+      "{\"schema\":\"orpheus.scene.v1\",\"version\":1,\"session\":\"s\",\"frame\":0,\"stage\":\"a\",\"perspective\":\"p\",\"records\":[],\"records\":[],\"events\":[],\"pending\":[]}",
+      "{\"schema\":\"orpheus.scene.v1\",\"version\":1,\"session\":\"s\",\"frame\":0,\"stage\":\"a\",\"perspective\":\"p\",\"records\":[{\"logical_subject\":\"u\",\"generation\":1,\"fields\":{\"health_bits\":\"7ff8000000000001\"}}],\"events\":[],\"pending\":[]}",
+      "{\"schema\":\"orpheus.scene.v99\",\"version\":99,\"session\":\"s\",\"frame\":0,\"stage\":\"a\",\"perspective\":\"p\",\"records\":[],\"events\":[],\"pending\":[]}"
+    ]
+  },
+  "expected": {
+    "reordered_temp_ids": "match",
+    "recreated_generation": {
+      "phase": "records",
+      "generation": 1
+    },
+    "swapped_events": {
+      "phase": "events",
+      "index": 0
+    },
+    "missed_revocation": {
+      "phase": "events",
+      "index": 1
+    },
+    "changed_perspective": {
+      "phase": "header",
+      "field": "perspective"
+    },
+    "invalid_cases": "rejected"
+  }
+}
