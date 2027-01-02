@@ -247,10 +247,25 @@ impl ResidentRoomHandle {
     }
 
     pub(super) fn shutdown_and_join(&mut self) {
-        if self.handle.is_none() {
+        let Some(handle) = self.handle.as_ref() else {
+            return;
+        };
+        if handle.is_finished() {
+            self.join_exited();
             return;
         }
         if let Err(err) = self.tx.send(RoomCommand::Shutdown) {
+            if self.handle.as_ref().is_some_and(JoinHandle::is_finished) {
+                if self.join_exited_check() {
+                    orpheus_core::log_debug!(
+                        "game_service",
+                        "room shutdown channel closed after room exit: {err}"
+                    );
+                } else {
+                    orpheus_core::log_warn!("game_service", "room shutdown channel closed: {err}");
+                }
+                return;
+            }
             orpheus_core::log_warn!("game_service", "room shutdown channel closed: {err}");
         }
         self.join_exited();
@@ -259,12 +274,18 @@ impl ResidentRoomHandle {
     /// Once the resident has reported its exit, its command receiver is no
     /// longer serviced. Joining still observes any panic during teardown.
     pub(super) fn join_exited(&mut self) {
+        self.join_exited_check();
+    }
+
+    fn join_exited_check(&mut self) -> bool {
         if let Some(handle) = self.handle.take() {
             let worker = handle.thread().clone();
             if let Err(err) = handle.join() {
                 orpheus_core::log_warn!("game_service", "room thread {worker:?} panicked: {err:?}");
+                return false;
             }
         }
+        true
     }
 }
 

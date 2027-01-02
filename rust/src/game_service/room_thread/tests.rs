@@ -406,11 +406,26 @@ fn reported_exit_joins_without_shutdown_and_active_handles_stop_once() {
         "explicit_shutdown",
         "implicit_drop",
     ] {
-        // Keep the receiver here so even commands sent by Drop after join are visible.
+        let active_worker = matches!(
+            action,
+            "stale_exit_after_reuse" | "explicit_shutdown" | "implicit_drop"
+        );
         let (tx, rx) = mpsc::channel();
+        let (recorded_tx, recorded_rx) = mpsc::channel();
         let (finished, completion) = mpsc::channel();
+        let worker_rx = if active_worker { Some(rx) } else { None };
+        let keep_rx = if active_worker { None } else { Some(rx) };
         let worker = thread::spawn(move || {
             finished.send(thread::current().id()).unwrap();
+            if let Some(rx) = worker_rx {
+                while let Ok(cmd) = rx.recv() {
+                    let stop = matches!(cmd, RoomCommand::Shutdown);
+                    recorded_tx.send(cmd).unwrap();
+                    if stop {
+                        break;
+                    }
+                }
+            }
             if action == "reported_exit_panicked" {
                 // Exercise JoinHandle::join's error path without invoking the process panic hook.
                 std::panic::resume_unwind(Box::new("synthetic teardown panic"));
@@ -434,7 +449,7 @@ fn reported_exit_joins_without_shutdown_and_active_handles_stop_once() {
                     }
                 }
                 assert!(matches!(
-                    rx.try_recv(),
+                    keep_rx.as_ref().unwrap().try_recv(),
                     Err(mpsc::TryRecvError::Disconnected)
                 ));
             }
@@ -446,7 +461,10 @@ fn reported_exit_joins_without_shutdown_and_active_handles_stop_once() {
                 for _ in 0..repeat {
                     tables.exited_tx.send((MATCH, previous_worker)).unwrap();
                     router.reap_exited_rooms();
-                    assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+                    assert!(matches!(
+                        recorded_rx.try_recv(),
+                        Err(mpsc::TryRecvError::Empty)
+                    ));
                 }
                 router.shutdown();
             }
@@ -461,7 +479,11 @@ fn reported_exit_joins_without_shutdown_and_active_handles_stop_once() {
             _ => unreachable!(),
         }
         assert_eq!(completion.try_recv(), Ok(expected_worker), "{action}");
-        let commands = rx.try_iter().collect::<Vec<_>>();
+        let commands = if let Some(rx) = keep_rx {
+            rx.try_iter().collect::<Vec<_>>()
+        } else {
+            recorded_rx.try_iter().collect::<Vec<_>>()
+        };
         assert!(
             commands
                 .iter()
@@ -469,4 +491,57 @@ fn reported_exit_joins_without_shutdown_and_active_handles_stop_once() {
         );
         assert_eq!(case["expected"][action], commands.len(), "{action}");
     }
+}
+
+#[test]
+fn self_exited_room_teardown_skips_shutdown_and_observes_panic() {
+    let wait_finished = |handle: &ResidentRoomHandle| {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !handle.handle.as_ref().unwrap().is_finished() {
+            assert!(Instant::now() < deadline, "worker did not exit in time");
+            thread::yield_now();
+        }
+    };
+
+    // Clean self-exit: receiver is dropped before shutdown_and_join runs.
+    let (tx, rx) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        drop(rx);
+    });
+    let mut clean_handle = ResidentRoomHandle {
+        tx,
+        handle: Some(worker),
+    };
+    wait_finished(&clean_handle);
+    assert!(clean_handle.join_exited_check());
+    assert!(clean_handle.handle.is_none());
+    clean_handle.shutdown_and_join();
+
+    // Clean self-exit via shutdown_and_join directly (skips sending Shutdown).
+    let (tx, rx) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        drop(rx);
+    });
+    let mut clean_shutdown = ResidentRoomHandle {
+        tx,
+        handle: Some(worker),
+    };
+    wait_finished(&clean_shutdown);
+    clean_shutdown.shutdown_and_join();
+    assert!(clean_shutdown.handle.is_none());
+
+    // Panicking self-exit: join_exited_check still observes the unwind.
+    let (tx, rx) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        drop(rx);
+        std::panic::resume_unwind(Box::new("synthetic self-exit panic"));
+    });
+    let mut panicked_handle = ResidentRoomHandle {
+        tx,
+        handle: Some(worker),
+    };
+    wait_finished(&panicked_handle);
+    assert!(!panicked_handle.join_exited_check());
+    assert!(panicked_handle.handle.is_none());
+    panicked_handle.shutdown_and_join();
 }
