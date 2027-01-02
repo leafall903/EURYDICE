@@ -647,7 +647,8 @@ fn ordinary_mask(words: &[ChatWord], fine: &[WordEntry]) -> Vec<bool> {
 fn star_word(shown: &mut [char], words: &[ChatWord], idx: usize, list: &[WordEntry]) {
     for entry in list {
         if let Some((from, to)) = entry.find(words, idx) {
-            for slot in shown.iter_mut().take(to.min(shown.len())).skip(from) {
+            let end = to.min(shown.len());
+            for slot in shown.iter_mut().take(end).skip(from) {
                 *slot = '*';
             }
         }

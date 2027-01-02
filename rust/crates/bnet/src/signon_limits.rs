@@ -234,11 +234,12 @@ impl SignonLimits {
             state.running.remove(source);
             return;
         }
-        state.in_flight = state.in_flight.saturating_sub(1);
         *count -= 1;
-        if *count == 0 {
+        let remove = *count == 0;
+        if remove {
             state.running.remove(source);
         }
+        state.in_flight = state.in_flight.saturating_sub(1);
     }
 
     /// Record a failed proof or signup code for `(source, account)` and return

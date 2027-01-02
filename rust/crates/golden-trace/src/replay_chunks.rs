@@ -1213,7 +1213,7 @@ mod tests {
 
     #[test]
     fn fixture_contract_constants_match_implementation() {
-        let raw = include_str!("../../../../../fixtures/behavior/replay-chunk-v1.json");
+        let raw = include_str!("../../../../fixtures/behavior/replay-chunk-v1.json");
         let v: serde_json::Value = serde_json::from_str(raw).unwrap();
         assert_eq!(v["schema_version"], 1);
         assert_eq!(v["case_id"], "replay-chunk-v1");
