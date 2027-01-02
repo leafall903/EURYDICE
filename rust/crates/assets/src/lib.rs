@@ -10,6 +10,7 @@
 pub mod arcade_cards;
 pub mod archives;
 pub mod cache;
+pub mod clean_policy;
 pub mod client;
 pub mod codecs;
 pub mod collision;
