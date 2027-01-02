@@ -405,7 +405,7 @@ pub struct Bot {
     pub yaw: f64,
     pitch: i32,
     pub velocity: [f64; 3],
-    movement_flags: u32,
+    pub(crate) movement_flags: u32,
     pub dead: bool,
     walk: BotWalk,
     pace: f64,

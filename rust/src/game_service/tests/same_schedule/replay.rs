@@ -177,7 +177,7 @@ fn load_fixture() -> RoomScheduleFixture {
     parsed
 }
 
-fn encode_ping(schemas: &Schemas, marker: u64) -> Vec<u8> {
+fn encode_ping(schemas: &Schemas, marker: u64) -> crate::game_messages::EncodedMessage {
     encode(
         schemas,
         PING_REQUEST_ID,
@@ -189,14 +189,14 @@ fn encode_ping(schemas: &Schemas, marker: u64) -> Vec<u8> {
     .expect("encode ping message")
 }
 
-fn encode_loaded(schemas: &Schemas) -> Vec<u8> {
+fn encode_loaded(schemas: &Schemas) -> crate::game_messages::EncodedMessage {
     encode(schemas, LOADED_REQUEST_ID, &Fields::new()).expect("encode loaded message")
 }
 
 fn send_channel_packet(
     client: &mut Client,
-    reliable: &[(u32, Vec<u8>)],
-    unreliable: &[Vec<u8>],
+    reliable: &[(u32, crate::game_messages::EncodedMessage)],
+    unreliable: &[crate::game_messages::EncodedMessage],
 ) -> Packet {
     let mut payload = BitWriter::new();
     write_channel(&mut payload, reliable, unreliable).expect("encode channel payload");

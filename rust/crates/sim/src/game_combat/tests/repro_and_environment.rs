@@ -1367,13 +1367,21 @@ fn ability_e_does_not_trigger_interact_practice_target_cycle() {
                 0x02E0_0000_0000_0001,
                 1,
                 "TargetA".into(),
-                HealthPools::new(200.0, 0.0, 0.0),
+                HealthPools {
+                    health: 200.0,
+                    armour: 0.0,
+                    shields: 0.0,
+                },
             ),
             (
                 0x02E0_0000_0000_0002,
                 1,
                 "TargetB".into(),
-                HealthPools::new(250.0, 0.0, 0.0),
+                HealthPools {
+                    health: 250.0,
+                    armour: 0.0,
+                    shields: 0.0,
+                },
             ),
         ],
     );
@@ -1391,7 +1399,14 @@ fn ability_e_does_not_trigger_interact_practice_target_cycle() {
     .unwrap();
     let mut player_state =
         PlayerBodyState::new(player, 1, 0, 0, 0x02E0_0000_0000_0015, mover, None, 1, None);
-    player_state.set_test_halted_vitals(HealthPools::new(200.0, 0.0, 0.0).vitals());
+    player_state.set_test_halted_vitals(
+        HealthPools {
+            health: 200.0,
+            armour: 0.0,
+            shields: 0.0,
+        }
+        .vitals(),
+    );
     room.spawn_player_body(player_state).unwrap();
 
     // Pressing ability E (0x010) must never trigger Interact / practice-target cycle.

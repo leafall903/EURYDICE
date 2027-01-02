@@ -441,18 +441,12 @@ fn actor_dropping_below_barred_height_triggers_boundary_death() {
 
 fn push_credit_test_room() -> (RoomSimulation, BodyId, BodyId, u32) {
     let barred_height = -10.0;
-    let map = crate::game_content::MapEntry {
-        guid: 0x0800_0000_0000_7777,
-        name: "Push credit pit fixture".into(),
-        en_name: None,
-        modes: Vec::new(),
-        environment: 0,
-    };
+    let map_guid: u64 = 0x0800_0000_0000_7777;
     let catalog = EnvironmentCatalog::from_json(
         &json!({
             "version": 1,
             "maps": {
-                format!("0x{:016X}", map.guid): {
+                format!("0x{map_guid:016X}"): {
                     "barred_height": barred_height,
                     "lethal_volumes": []
                 }
@@ -465,7 +459,7 @@ fn push_credit_test_room() -> (RoomSimulation, BodyId, BodyId, u32) {
     let victim_bot = bots[0].entity;
     let mut room = RoomSimulation::new(bots).unwrap();
     room.config_mut().combat_active = true;
-    room.set_environment(catalog.for_map(map));
+    room.set_environment(catalog.for_map(map_guid));
     let pools = HealthPools {
         health: 200.0,
         armour: 0.0,
