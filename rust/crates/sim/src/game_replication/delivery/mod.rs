@@ -1,9 +1,12 @@
+pub mod chunk_split;
 mod control;
 mod frame_send;
+pub mod pacing;
 mod readiness;
 mod remote_control;
 mod scene_presentation;
 mod scripted_select;
+pub mod shared_observer_cache;
 mod workshop_ui;
 
 pub(super) use workshop_ui::WorkshopUi;

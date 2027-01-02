@@ -817,6 +817,7 @@ mod scripted_projectiles;
 pub use body::validate_body_baselines;
 use body::{BodyScript, InputQueue};
 use delivery::{BotLifetime, Delivery, Lifetime};
+pub use delivery::{chunk_split, pacing, shared_observer_cache};
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "game_replication/test_helpers_test.rs"]
