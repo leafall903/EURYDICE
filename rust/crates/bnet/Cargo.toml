@@ -11,6 +11,7 @@ description = "Local RPC protocol, session keys, and service for ORPHEUS"
 workspace = true
 
 [dependencies]
+getrandom = "0.3"
 orpheus-core = { path = "../core" }
 prost = "0.14"
 prost-reflect = "0.16"

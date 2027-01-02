@@ -5,15 +5,19 @@ use std::collections::HashMap;
 use std::error::Error;
 use std::io;
 use std::net::SocketAddrV4;
+use std::sync::Arc;
 
 use prost_reflect::{DynamicMessage, Value};
 
 use crate::bnet_protocol as protocol;
 use crate::bnet_protocol::Protocol;
 use crate::bnet_session_key::session_key;
+use crate::ticket_store::{
+    IssuedTicket, REFERRAL_RESPONSE_TYPE, ReferralAttrValue, ReferralInfo, TicketError,
+    TicketStore, derive_local_email, validate_referral_attrs, validate_referral_info,
+};
 
 const RESPONSE_SERVICE_ID: u32 = 254;
-const REFERRAL_CID: u64 = 379_775_058;
 const ACCOUNT_HIGH: u64 = 0x0100_0000_0000_0000;
 const GAME_ACCOUNT_HIGH: u64 = 0x0200_0001_0050_726f;
 
@@ -35,6 +39,9 @@ pub struct Clock {
 pub struct RpcSession {
     token: u32,
     listener_ids: HashMap<u32, u32>,
+    store: Arc<TicketStore>,
+    issued: Option<IssuedTicket>,
+    dev_name_in_key: bool,
 }
 
 impl Default for RpcSession {
@@ -45,10 +52,33 @@ impl Default for RpcSession {
 
 impl RpcSession {
     pub fn new() -> Self {
+        Self::with_store(Arc::new(TicketStore::new()))
+    }
+
+    pub fn with_store(store: Arc<TicketStore>) -> Self {
         Self {
             token: 0x4000_0000,
             listener_ids: HashMap::new(),
+            store,
+            issued: None,
+            dev_name_in_key: false,
         }
+    }
+
+    /// Opt-in development compatibility mode: emit `bnet_session_key::session_key`
+    /// (account-name marker) in `OnLogonComplete` instead of the random ticket key.
+    /// Disabled by default.
+    pub fn with_dev_name_in_key(mut self, enabled: bool) -> Self {
+        self.dev_name_in_key = enabled;
+        self
+    }
+
+    pub fn store(&self) -> &Arc<TicketStore> {
+        &self.store
+    }
+
+    pub fn issued_ticket(&self) -> Option<&IssuedTicket> {
+        self.issued.as_ref()
     }
 
     /// Produce the response frames in send order for one request.
@@ -71,8 +101,16 @@ impl RpcSession {
             (protocol::CONNECTION_HASH, protocol::KEEP_ALIVE | protocol::ECHO) => Vec::new(),
             (protocol::AUTH_SERVER_HASH, protocol::LOGON) => {
                 protocol.decode_message(protocol::LOGON_REQUEST, body)?;
+                let player = player();
+                let ticket = self.store.issue(&player.name, &lobby.to_string())?;
+                let key_bytes = if self.dev_name_in_key {
+                    Vec::from(session_key(&player.name)?)
+                } else {
+                    ticket.session_key.to_vec()
+                };
                 let response = respond(protocol, token, &[])?;
-                let result = logon_result(protocol, player())?;
+                let result = logon_result(protocol, player, key_bytes)?;
+                self.issued = Some(ticket);
                 let notification = self.notify(
                     protocol,
                     protocol::AUTH_CLIENT_HASH,
@@ -83,7 +121,9 @@ impl RpcSession {
             }
             (protocol::GAME_UTILITIES_HASH, protocol::PROCESS_TASK) => {
                 protocol.decode_message(protocol::PROCESS_TASK_REQUEST, body)?;
-                referral(protocol, lobby)?
+                let issued = self.issued.as_ref().ok_or(TicketError::UnknownTicket)?;
+                let info = ReferralInfo::from_ticket(issued, lobby)?;
+                referral(protocol, &info)?
             }
             (
                 protocol::AUTH_SERVER_HASH | protocol::GAME_UTILITIES_HASH | protocol::ACCOUNT_HASH,
@@ -215,7 +255,7 @@ fn respond(protocol: &Protocol, token: u32, body: &[u8]) -> RpcResult<Vec<u8>> {
     Ok(protocol.encode_frame(&mut header, body)?)
 }
 
-fn logon_result(protocol: &Protocol, player: Player) -> RpcResult<Vec<u8>> {
+fn logon_result(protocol: &Protocol, player: Player, session_key: Vec<u8>) -> RpcResult<Vec<u8>> {
     let account = message(
         protocol,
         "bgs.protocol.EntityId",
@@ -232,6 +272,7 @@ fn logon_result(protocol: &Protocol, player: Player) -> RpcResult<Vec<u8>> {
             ("low", Value::U64(player.game_account)),
         ],
     )?;
+    let email = derive_local_email(&player.name);
     let logon = message(
         protocol,
         protocol::LOGON_RESULT,
@@ -242,34 +283,52 @@ fn logon_result(protocol: &Protocol, player: Player) -> RpcResult<Vec<u8>> {
                 "game_account_id",
                 Value::List(vec![Value::Message(game_account)]),
             ),
-            ("email", Value::String("player@localhost".into())),
+            ("email", Value::String(email)),
             ("available_region", Value::List(vec![Value::U32(1)])),
             ("connected_region", Value::U32(1)),
             ("battle_tag", Value::String(player.battle_tag)),
             ("geoip_country", Value::String("US".into())),
-            (
-                "session_key",
-                Value::Bytes(Vec::from(session_key(&player.name)?).into()),
-            ),
+            ("session_key", Value::Bytes(session_key.into())),
             ("restricted_mode", Value::Bool(false)),
         ],
     )?;
     Ok(protocol::encode_message(&logon)?)
 }
 
-fn referral(protocol: &Protocol, lobby: SocketAddrV4) -> RpcResult<Vec<u8>> {
+fn referral(protocol: &Protocol, info: &ReferralInfo) -> RpcResult<Vec<u8>> {
+    validate_referral_info(info)?;
     let attributes = [
         (
             "response_type",
             "string_value",
-            Value::String("ReferralInfo".into()),
+            Value::String(REFERRAL_RESPONSE_TYPE.into()),
         ),
-        ("k0", "blob_value", Value::Bytes(vec![0; 64].into())),
-        ("k1", "blob_value", Value::Bytes(vec![0; 64].into())),
-        ("k2", "blob_value", Value::Bytes(vec![0; 64].into())),
-        ("k3", "blob_value", Value::Bytes(vec![0; 64].into())),
-        ("cid", "uint_value", Value::U64(REFERRAL_CID)),
-        ("hostv4", "string_value", Value::String(lobby.to_string())),
+        (
+            "k0",
+            "blob_value",
+            Value::Bytes(info.keys[0].to_vec().into()),
+        ),
+        (
+            "k1",
+            "blob_value",
+            Value::Bytes(info.keys[1].to_vec().into()),
+        ),
+        (
+            "k2",
+            "blob_value",
+            Value::Bytes(info.keys[2].to_vec().into()),
+        ),
+        (
+            "k3",
+            "blob_value",
+            Value::Bytes(info.keys[3].to_vec().into()),
+        ),
+        ("cid", "uint_value", Value::U64(info.cid)),
+        (
+            "hostv4",
+            "string_value",
+            Value::String(info.hostv4.to_string()),
+        ),
     ];
     let result = attributes
         .into_iter()
@@ -291,6 +350,68 @@ fn referral(protocol: &Protocol, lobby: SocketAddrV4) -> RpcResult<Vec<u8>> {
         [("result", Value::List(result))],
     )?;
     Ok(protocol::encode_message(&response)?)
+}
+
+/// Decode and strictly validate the seven `ReferralInfo` attributes from an
+/// encoded `ProcessTaskResponse` protobuf body.
+pub fn decode_referral_response(protocol: &Protocol, body: &[u8]) -> RpcResult<ReferralInfo> {
+    let response = protocol.decode_message(protocol::PROCESS_TASK_RESPONSE, body)?;
+    let result_field = field(&response, "result")?;
+    let list = result_field
+        .as_list()
+        .ok_or_else(|| invalid_field("result"))?;
+    let mut owned: Vec<(String, OwnedAttrValue)> = Vec::with_capacity(list.len());
+    for item in list {
+        let attr = item.as_message().ok_or_else(|| invalid_field("result"))?;
+        let name = field(attr, "name")?
+            .as_str()
+            .ok_or_else(|| invalid_field("name"))?
+            .to_owned();
+        let variant_field = field(attr, "value")?;
+        let variant = variant_field
+            .as_message()
+            .ok_or_else(|| invalid_field("value"))?;
+        let value = extract_single_variant(variant)?;
+        owned.push((name, value));
+    }
+    let borrowed: Vec<(&str, ReferralAttrValue<'_>)> = owned
+        .iter()
+        .map(|(name, value)| {
+            let attr_value = match value {
+                OwnedAttrValue::Text(s) => ReferralAttrValue::Text(s.as_str()),
+                OwnedAttrValue::Blob(b) => ReferralAttrValue::Blob(b.as_slice()),
+                OwnedAttrValue::Uint(v) => ReferralAttrValue::Uint(*v),
+            };
+            (name.as_str(), attr_value)
+        })
+        .collect();
+    Ok(validate_referral_attrs(&borrowed)?)
+}
+
+enum OwnedAttrValue {
+    Text(String),
+    Blob(Vec<u8>),
+    Uint(u64),
+}
+
+fn extract_single_variant(variant: &DynamicMessage) -> RpcResult<OwnedAttrValue> {
+    let mut set_fields = variant.fields();
+    let Some((descriptor, value)) = set_fields.next() else {
+        return Err(TicketError::InvalidReferral("empty Variant attribute".into()).into());
+    };
+    if set_fields.next().is_some() {
+        return Err(
+            TicketError::InvalidReferral("Variant has multiple fields populated".into()).into(),
+        );
+    }
+    match (descriptor.name(), value) {
+        ("string_value", Value::String(s)) => Ok(OwnedAttrValue::Text(s.clone())),
+        ("blob_value", Value::Bytes(b)) => Ok(OwnedAttrValue::Blob(b.to_vec())),
+        ("uint_value", Value::U64(v)) => Ok(OwnedAttrValue::Uint(*v)),
+        (other, _) => {
+            Err(TicketError::InvalidReferral(format!("unsupported Variant field {other}")).into())
+        }
+    }
 }
 
 #[cfg(test)]

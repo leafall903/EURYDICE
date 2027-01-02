@@ -3,6 +3,7 @@
 use std::io;
 
 use orpheus_bnet::bnet_session_key::name_in_key;
+use orpheus_bnet::ticket_store::TicketStore;
 use orpheus_wire::jam_codec::{Fields, Value, id16};
 
 pub const OUT_CONNECT: u32 = 0x3c7e_3468;
@@ -12,11 +13,68 @@ pub const SIGNED_IN_ELSEWHERE: u64 = 0x0de0_0000_0001_3c84;
 const ID_HIGH_TAG: u64 = 1 << 56;
 const PARTY_ENTITY_TYPE: u64 = 0x1d << 40;
 
+/// Controls whether lobby login requires a valid rotating ticket from
+/// [`TicketStore`] or permits the opt-in development fallback.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum AdmissionPolicy {
+    /// Default: require a valid, unexpired, single-use ticket in `TicketStore`.
+    #[default]
+    Strict,
+    /// Opt-in dev/test compatibility: accept a valid ticket when present,
+    /// otherwise fall back to [`identify`] (`bnet_session_key::name_in_key` / `local`).
+    DevBypass,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Login {
     Named { name: String, tournament: bool },
     LocalDefault,
     IncompatibleRemote,
+}
+
+/// Authenticate a lobby login against `tickets` according to `policy`.
+///
+/// Under [`AdmissionPolicy::Strict`], expired, revoked, replayed, or missing
+/// tickets return [`Login::IncompatibleRemote`] with no fallback to local
+/// defaults or static `name_in_key` markers.
+pub fn identify_with_ticket(
+    fields: &Fields,
+    local: bool,
+    tickets: &TicketStore,
+    policy: AdmissionPolicy,
+) -> io::Result<Login> {
+    let key = extract_session_key(fields)?;
+    if let Some(key_bytes) = key.as_deref() {
+        if let Ok(ticket) = tickets.redeem_session_key(key_bytes) {
+            return Ok(Login::Named {
+                name: ticket.account,
+                tournament: false,
+            });
+        }
+    }
+    match policy {
+        AdmissionPolicy::Strict => Ok(Login::IncompatibleRemote),
+        AdmissionPolicy::DevBypass => identify(fields, local),
+    }
+}
+
+fn extract_session_key(fields: &Fields) -> io::Result<Option<Vec<u8>>> {
+    let Some(Value::Struct(bnet)) = fields.get(&0xb8) else {
+        return Ok(None);
+    };
+    match bnet.get(&0x20) {
+        None => Ok(None),
+        Some(Value::Blob(key)) => Ok(Some(key.clone())),
+        Some(Value::Array(key)) => key
+            .iter()
+            .map(|byte| match byte {
+                Value::Unsigned(value) => u8::try_from(*value).map_err(|_| invalid_key()),
+                _ => Err(invalid_key()),
+            })
+            .collect::<io::Result<Vec<_>>>()
+            .map(Some),
+        Some(_) => Err(invalid_key()),
+    }
 }
 
 pub fn identify(fields: &Fields, local: bool) -> io::Result<Login> {
@@ -170,5 +228,97 @@ mod tests {
         );
         assert_eq!(identity.account()[&8], Value::Unsigned(1 << 56));
         assert_eq!(Identity::for_account(42).session, [42, 1]);
+    }
+
+    #[test]
+    fn strict_admission_requires_valid_single_use_ticket() {
+        let store = TicketStore::new();
+        let ticket = store.issue("Alice", "127.0.0.1:3724").unwrap();
+        let fields = Fields::from([(
+            0xb8,
+            Value::Struct(Fields::from([(
+                0x20,
+                Value::Blob(ticket.session_key.to_vec()),
+            )])),
+        )]);
+
+        // First admission succeeds and consumes the ticket.
+        assert_eq!(
+            identify_with_ticket(&fields, false, &store, AdmissionPolicy::Strict).unwrap(),
+            Login::Named {
+                name: "Alice".into(),
+                tournament: false,
+            }
+        );
+        // Replay is refused even on a local socket.
+        assert_eq!(
+            identify_with_ticket(&fields, true, &store, AdmissionPolicy::Strict).unwrap(),
+            Login::IncompatibleRemote
+        );
+
+        // Legacy marker key without a ticket is rejected in strict mode.
+        let legacy_key = session_key("rust").unwrap();
+        let legacy_fields = Fields::from([(
+            0xb8,
+            Value::Struct(Fields::from([(0x20, Value::Blob(legacy_key.to_vec()))])),
+        )]);
+        assert_eq!(
+            identify_with_ticket(&legacy_fields, true, &store, AdmissionPolicy::Strict).unwrap(),
+            Login::IncompatibleRemote
+        );
+
+        // Tournament string without a ticket is rejected in strict mode.
+        let tournament_fields = Fields::from([(0x78, Value::String("Tournament".into()))]);
+        assert_eq!(
+            identify_with_ticket(&tournament_fields, true, &store, AdmissionPolicy::Strict)
+                .unwrap(),
+            Login::IncompatibleRemote
+        );
+    }
+
+    #[test]
+    fn opt_in_dev_bypass_preserves_legacy_key_and_local_default() {
+        let store = TicketStore::new();
+        let legacy_key = session_key("rust").unwrap();
+        let legacy_fields = Fields::from([(
+            0xb8,
+            Value::Struct(Fields::from([(0x20, Value::Blob(legacy_key.to_vec()))])),
+        )]);
+        assert_eq!(
+            identify_with_ticket(&legacy_fields, false, &store, AdmissionPolicy::DevBypass)
+                .unwrap(),
+            Login::Named {
+                name: "rust".into(),
+                tournament: false,
+            }
+        );
+        assert_eq!(
+            identify_with_ticket(&Fields::new(), true, &store, AdmissionPolicy::DevBypass).unwrap(),
+            Login::LocalDefault
+        );
+    }
+
+    #[test]
+    fn strict_admission_rejects_revoked_and_malformed_ticket_keys() {
+        let store = TicketStore::new();
+        let ticket = store.issue("Bob", "127.0.0.1:3724").unwrap();
+        assert_eq!(store.revoke_account("bob"), 1);
+        let revoked_fields = Fields::from([(
+            0xb8,
+            Value::Struct(Fields::from([(
+                0x20,
+                Value::Blob(ticket.session_key.to_vec()),
+            )])),
+        )]);
+        assert_eq!(
+            identify_with_ticket(&revoked_fields, true, &store, AdmissionPolicy::Strict).unwrap(),
+            Login::IncompatibleRemote
+        );
+
+        let bad_fields = Fields::from([(
+            0xb8,
+            Value::Struct(Fields::from([(0x20, Value::Unsigned(42))])),
+        )]);
+        assert!(identify_with_ticket(&bad_fields, true, &store, AdmissionPolicy::Strict).is_err());
     }
 }

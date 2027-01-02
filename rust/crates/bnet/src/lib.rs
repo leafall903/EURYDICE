@@ -6,3 +6,4 @@ pub mod bnet_protocol;
 pub mod bnet_rpc;
 pub mod bnet_service;
 pub mod bnet_session_key;
+pub mod ticket_store;
