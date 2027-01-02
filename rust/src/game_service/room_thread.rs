@@ -41,6 +41,7 @@ mod debug;
 mod load;
 #[cfg(test)]
 mod load_tests;
+mod observer_fanout;
 mod stage_metrics;
 #[cfg(test)]
 mod stage_metrics_tests;
@@ -328,6 +329,7 @@ struct ResidentRoom {
     leaving: HashSet<u32>,
     next_input_peer: Option<u32>,
     alive: bool,
+    observer_fanout: observer_fanout::FanoutConfig,
     timing: Option<Box<RoomTiming>>,
     stage_metrics: Option<stage_metrics::RoomStageMetrics>,
     stage_clock: Arc<dyn stage_metrics::StageClock>,
@@ -359,6 +361,7 @@ impl ResidentRoom {
             leaving: HashSet::new(),
             next_input_peer: None,
             alive: true,
+            observer_fanout: observer_fanout::FanoutConfig::default(),
         }
     }
 
@@ -994,7 +997,33 @@ impl ResidentRoom {
             }
         }
 
-        let connections: Vec<_> = self.order.keys().copied().collect();
+        let observer_jobs: Vec<observer_fanout::FanoutJob> = self
+            .order
+            .keys()
+            .copied()
+            .map(|conn| observer_fanout::FanoutJob {
+                group_id: conn,
+                entity_id: conn,
+                // Room send currently mutates simulation state on the room thread.
+                risk: observer_fanout::GraphRiskFlags::shared_mutable(),
+            })
+            .collect();
+        let observer_plan =
+            observer_fanout::build_frames(self.observer_fanout, &observer_jobs, |_, job| {
+                job.group_id
+            });
+        if observer_plan.stats.used_parallel {
+            orpheus_core::log_debug!(
+                "room",
+                "observer fanout jobs={} safe={} fallback={} workers={} reason={:?}",
+                observer_plan.stats.total_jobs,
+                observer_plan.stats.safe_groups,
+                observer_plan.stats.serial_fallback_groups,
+                observer_plan.stats.workers_spawned,
+                observer_plan.stats.fallback_reason,
+            );
+        }
+        let connections = observer_plan.frames;
         for connection in connections {
             let schemas = Arc::clone(&self.tables.schemas);
             let finish_ref = finish_out.as_ref();

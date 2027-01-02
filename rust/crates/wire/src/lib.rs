@@ -10,3 +10,6 @@ pub mod jam_cipher;
 pub mod jam_codec;
 pub mod jam_framing;
 pub mod jam_handshake;
+pub mod send_pace;
+
+pub use send_pace::{DEFAULT_MIN_WAIT, DEFAULT_SLICE_BYTES, SendCancel, SendPace, WaitOutcome};

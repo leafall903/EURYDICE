@@ -44,7 +44,7 @@ pub use orpheus_statescript::{
     script_modifiers, script_runtime, script_voice, script_wire,
 };
 pub use orpheus_wire::{
-    bits, commands, game_link, jam_cipher, jam_codec, jam_framing, jam_handshake,
+    bits, commands, game_link, jam_cipher, jam_codec, jam_framing, jam_handshake, send_pace,
 };
 
 #[cfg(all(test, feature = "inspector"))]
