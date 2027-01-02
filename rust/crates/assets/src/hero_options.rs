@@ -276,7 +276,7 @@ fn extract_player_settings_from_asset(table_guid: u64, asset: &Asset) -> Result<
         let Some(entry) = asset.resolve(item) else {
             continue;
         };
-        let Some(setting) = parse_player_setting(entry) else {
+        let Some(setting) = parse_player_setting(asset, entry) else {
             continue;
         };
         if seen.insert(setting.id) {
@@ -320,15 +320,15 @@ fn find_enumeration_options<'a>(asset: &'a Asset, root: &'a Object) -> Option<&'
     })
 }
 
-fn parse_player_setting(entry: &Object) -> Option<PlayerSetting> {
+fn parse_player_setting(asset: &Asset, entry: &Object) -> Option<PlayerSetting> {
     let id = find_identifier_guid(entry);
     if id == 0 {
         return None;
     }
 
-    let (field_hash, value) = find_setting_default_field(entry)?;
+    let (target_obj, field_hash, value) = find_setting_default_field(asset, entry)?;
     let schema_type = Types::get()
-        .field(entry.class, field_hash)
+        .field(target_obj.class, field_hash)
         .map(|f| f.type_name);
 
     let (kind, default) = match (schema_type, value) {
@@ -371,18 +371,51 @@ fn find_identifier_guid(obj: &Object) -> u64 {
     0
 }
 
-fn find_setting_default_field(obj: &Object) -> Option<(u32, &Value)> {
+fn find_setting_default_field<'a>(
+    asset: &'a Asset,
+    obj: &'a Object,
+) -> Option<(&'a Object, u32, &'a Value)> {
+    // Direct scalar default field on the entry itself.
     for hash in [FIELD_DEFAULT, FIELD_VALUE, FIELD_DEFAULT_VALUE] {
         if let Some(val) = field(obj, hash) {
             if matches!(val, Value::Float(_) | Value::Int(_) | Value::UInt(_)) {
-                return Some((hash, val));
+                return Some((obj, hash, val));
             }
         }
     }
-    obj.fields
+    if let Some((hash, val)) = obj
+        .fields
         .iter()
         .find(|(_, val)| matches!(val, Value::Float(_) | Value::Int(_) | Value::UInt(_)))
-        .map(|(hash, val)| (*hash, val))
+    {
+        return Some((obj, *hash, val));
+    }
+
+    // Retail 104319 `0x0C880000000000E0`: each entry holds an array of property
+    // objects whose `FIELD_VALUE` (`0x07DD813E`) points to a typed default
+    // value instance (e.g. bool/int/float wrapper), skipping text/metadata refs.
+    for (_, field_val) in &obj.fields {
+        let Value::Array(props) = field_val else {
+            continue;
+        };
+        for prop in props {
+            let Some(prop_obj) = asset.resolve(prop) else {
+                continue;
+            };
+            let Some(val_ref) = field(prop_obj, FIELD_VALUE) else {
+                continue;
+            };
+            let Some(val_obj) = asset.resolve(val_ref) else {
+                continue;
+            };
+            if let Some(val) = field(val_obj, FIELD_VALUE) {
+                if matches!(val, Value::Float(_) | Value::Int(_) | Value::UInt(_)) {
+                    return Some((val_obj, FIELD_VALUE, val));
+                }
+            }
+        }
+    }
+    None
 }
 
 fn field(obj: &Object, hash: u32) -> Option<&Value> {
