@@ -734,7 +734,40 @@ impl RoomScriptWorld<'_> {
         self.graphs().enemy_body(definition)?.component92_present
     }
 
+    pub(super) fn resolve_source_relation(
+        &self,
+        relation: EntityRelation,
+        entity: u32,
+    ) -> Option<u32> {
+        let mounted_creator = self
+            .subject_comp()
+            .filter(|sub| entity == sub.entity && sub.owner != 0)
+            .map(|sub| sub.owner);
+        let frame_creator = self
+            .spatial_frame()
+            .and_then(|frame| frame.actor_creator(entity))
+            .or_else(|| {
+                self.npc_pair()
+                    .and_then(|npc| npc.control_records.witch_staff_sources.get(&entity))
+                    .map(|source| source.controller)
+            });
+        crate::entity_script_host::EntityScriptHost::resolve_source_relation(
+            relation,
+            entity,
+            mounted_creator,
+            frame_creator,
+        )
+    }
+
     pub(super) fn npc_related_entity(&self, relation: EntityRelation, entity: u32) -> Option<u32> {
+        if matches!(
+            relation,
+            EntityRelation::CreatorBody
+                | EntityRelation::ScriptReferenceEntity
+                | EntityRelation::ScriptOriginalSourceEntity
+        ) {
+            return self.resolve_source_relation(relation, entity);
+        }
         let sub = self.subject_comp()?;
         let pose = self.pose()?;
         let host = crate::entity_script_host::EntityHostIdentity {
@@ -1071,6 +1104,260 @@ impl RoomScriptWorld<'_> {
                 Some(Value::Bool(self.mode() == TUTORIAL_MODE))
             }
             _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod source_relation_tests {
+    use std::collections::VecDeque;
+    use std::sync::Arc;
+
+    use indexmap::IndexMap;
+    use orpheus_statescript::script_expr::{
+        Context, EntityRelation, EvalError, Value, Variable, evaluate,
+    };
+    use serde_json::json;
+
+    use crate::{
+        room_script_world::{
+            RoomScriptWorld,
+            components::{
+                ScriptEnvResource, ScriptNpcPairComponent, ScriptOwnerInputComponent,
+                ScriptPoseComponent, ScriptSubjectComponent,
+            },
+        },
+        script_enemy::AiControlRecords,
+        script_graph::GraphStore,
+        script_init::Site,
+    };
+
+    struct HostAdapter<'a, 'w> {
+        world: &'a mut RoomScriptWorld<'w>,
+        site: Site,
+        entity: u32,
+    }
+
+    impl Context for HostAdapter<'_, '_> {
+        fn variable(&mut self, _variable: Variable) -> Value {
+            Value::Entity(self.entity)
+        }
+
+        fn related_entity(&mut self, relation: EntityRelation, entity: u32) -> Option<u32> {
+            self.world.ecs_related_entity(self.site, relation, entity)
+        }
+    }
+
+    fn empty_graphs() -> Arc<GraphStore> {
+        Arc::new(
+            GraphStore::from_json(br#"{"version":1,"missing":[],"bodies":{},"graphs":[]}"#)
+                .unwrap(),
+        )
+    }
+
+    fn status_attach_expr(selector: u64) -> serde_json::Value {
+        json!({
+            "$": crate::schema::classes::STATUS_ATTACH_SOURCE_EXPR,
+            crate::schema::fields::STATUS_ATTACH_SOURCE_INNER: {
+                "$": "STUConfigVarDynamic",
+                "m_identifier": 1
+            },
+            crate::schema::fields::EXPR_FIELD_7BDB02D1: selector
+        })
+    }
+
+    fn make_npc_pair() -> ScriptNpcPairComponent {
+        ScriptNpcPairComponent {
+            controller_definition: 0,
+            skin: None,
+            gate: None,
+            roster: None,
+            spawn_anchors: None,
+            game_params: None,
+            body_variables: Default::default(),
+            controller_variables: Default::default(),
+            control_records: AiControlRecords::default(),
+            behavior_records: IndexMap::new(),
+            messages: VecDeque::new(),
+            retirement_requested: false,
+        }
+    }
+
+    #[test]
+    fn status_attach_source_resolves_for_pet_npc_and_owner_hosts() {
+        let pet_body = 0x4000_0201;
+        let pet_owner = 0x4000_0100;
+        let npc_body = 0x4000_0301;
+        let npc_ctrl = 0xa000_0301;
+        let owner_body = 0x4000_0401;
+        let owner_ctrl = 0xa000_0401;
+        let unbound_body = 0x4000_0999;
+
+        // Pet host: m_7BDB02D1 in {0, 1, 2} resolves to mounted owner.
+        {
+            let mut ecs = bevy_ecs::world::World::new();
+            ecs.insert_resource(ScriptEnvResource::new(empty_graphs(), 0));
+            let subject = ecs
+                .spawn((
+                    ScriptSubjectComponent {
+                        entity: pet_body,
+                        controller: 0xa000_0201,
+                        owner: pet_owner,
+                        ..Default::default()
+                    },
+                    ScriptPoseComponent::default(),
+                ))
+                .id();
+            let site = Site {
+                entity: pet_body,
+                instance: 1,
+                graph: 1101,
+                node: Some(13),
+            };
+            let mut world = RoomScriptWorld::new(&mut ecs, subject);
+            for selector in [0, 1, 2] {
+                let mut adapter = HostAdapter {
+                    world: &mut world,
+                    site,
+                    entity: pet_body,
+                };
+                assert_eq!(
+                    evaluate(&status_attach_expr(selector), &mut adapter),
+                    Ok(Value::Entity(pet_owner))
+                );
+                let mut unbound = HostAdapter {
+                    world: &mut world,
+                    site,
+                    entity: unbound_body,
+                };
+                assert_eq!(
+                    evaluate(&status_attach_expr(selector), &mut unbound),
+                    Ok(Value::Entity(0))
+                );
+            }
+            let mut adapter = HostAdapter {
+                world: &mut world,
+                site,
+                entity: pet_body,
+            };
+            assert_eq!(
+                evaluate(&status_attach_expr(99), &mut adapter),
+                Err(EvalError::UnsupportedConfig(
+                    crate::schema::classes::STATUS_ATTACH_SOURCE_EXPR.into()
+                ))
+            );
+        }
+
+        // NPC host: m_7BDB02D1 in {0, 1, 2} resolves witch_staff_sources or 0 when unbound.
+        {
+            let mut ecs = bevy_ecs::world::World::new();
+            ecs.insert_resource(ScriptEnvResource::new(empty_graphs(), 0));
+            let mut npc = make_npc_pair();
+            npc.control_records.witch_staff_sources.insert(
+                npc_body,
+                crate::script_enemy::WitchStaffSource {
+                    controller: npc_ctrl,
+                    name: String::new(),
+                    health: [0.0; 2],
+                    capacity: [0.0; 2],
+                },
+            );
+            let subject = ecs
+                .spawn((
+                    ScriptSubjectComponent {
+                        entity: npc_body,
+                        controller: npc_ctrl,
+                        ..Default::default()
+                    },
+                    ScriptPoseComponent::default(),
+                    npc,
+                ))
+                .id();
+            let site = Site {
+                entity: npc_body,
+                instance: 1,
+                graph: 1101,
+                node: Some(13),
+            };
+            let mut world = RoomScriptWorld::new(&mut ecs, subject);
+            for selector in [0, 1, 2] {
+                let mut adapter = HostAdapter {
+                    world: &mut world,
+                    site,
+                    entity: npc_body,
+                };
+                assert_eq!(
+                    evaluate(&status_attach_expr(selector), &mut adapter),
+                    Ok(Value::Entity(npc_ctrl))
+                );
+                let mut unbound = HostAdapter {
+                    world: &mut world,
+                    site,
+                    entity: unbound_body,
+                };
+                assert_eq!(
+                    evaluate(&status_attach_expr(selector), &mut unbound),
+                    Ok(Value::Entity(0))
+                );
+            }
+            let mut invalid = HostAdapter {
+                world: &mut world,
+                site,
+                entity: 0x1fff_ffff,
+            };
+            assert_eq!(
+                evaluate(&status_attach_expr(1), &mut invalid),
+                Err(EvalError::UnsupportedConfig(
+                    crate::schema::classes::STATUS_ATTACH_SOURCE_EXPR.into()
+                ))
+            );
+        }
+
+        // Owner host: m_7BDB02D1 in {0, 1, 2} returns 0 when genuinely unbound
+        // instead of UnsupportedConfig, and rejects unknown enum values.
+        {
+            let mut ecs = bevy_ecs::world::World::new();
+            ecs.insert_resource(ScriptEnvResource::new(empty_graphs(), 0));
+            let subject = ecs
+                .spawn((
+                    ScriptSubjectComponent {
+                        entity: owner_body,
+                        controller: owner_ctrl,
+                        ..Default::default()
+                    },
+                    ScriptPoseComponent::default(),
+                    ScriptOwnerInputComponent::default(),
+                ))
+                .id();
+            let site = Site {
+                entity: owner_body,
+                instance: 1,
+                graph: 1101,
+                node: Some(13),
+            };
+            let mut world = RoomScriptWorld::new(&mut ecs, subject);
+            for selector in [0, 1, 2] {
+                let mut adapter = HostAdapter {
+                    world: &mut world,
+                    site,
+                    entity: owner_body,
+                };
+                assert_eq!(
+                    evaluate(&status_attach_expr(selector), &mut adapter),
+                    Ok(Value::Entity(0))
+                );
+            }
+            let mut unknown = HostAdapter {
+                world: &mut world,
+                site,
+                entity: owner_body,
+            };
+            assert_eq!(
+                evaluate(&status_attach_expr(3), &mut unknown),
+                Err(EvalError::UnsupportedConfig(
+                    crate::schema::classes::STATUS_ATTACH_SOURCE_EXPR.into()
+                ))
+            );
         }
     }
 }

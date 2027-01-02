@@ -29,7 +29,9 @@ pub struct EntityScriptHost;
 
 impl EntityScriptHost {
     /// Unified entity-relationship resolution (`Owner`, `OwningController`,
-    /// `CurrentPossessor`, `PossessedBody`) shared by players and AI entities.
+    /// `CurrentPossessor`, `PossessedBody`, `CreatorBody`,
+    /// `ScriptReferenceEntity`, `ScriptOriginalSourceEntity`) shared by
+    /// players and AI entities.
     pub fn resolve_relation(
         host: EntityHostIdentity,
         relation: EntityRelation,
@@ -46,8 +48,58 @@ impl EntityScriptHost {
             }
             EntityRelation::OwningController if entity == host.body => Some(host.controller),
             EntityRelation::PossessedBody if entity == host.controller => Some(host.body),
+            EntityRelation::CreatorBody
+            | EntityRelation::ScriptReferenceEntity
+            | EntityRelation::ScriptOriginalSourceEntity => Self::resolve_source_relation(
+                relation,
+                entity,
+                None,
+                (entity == host.body && crate::script_expr::valid_entity(host.controller))
+                    .then_some(host.controller),
+            ),
             _ => None,
         }
+    }
+
+    /// Unified resolution for `STU_2B2E2F6D` source relations (`CreatorBody`,
+    /// `ScriptReferenceEntity`, and `ScriptOriginalSourceEntity`) shared by
+    /// player/owner, NPC, and pet script hosts.
+    ///
+    /// Returns `Some(0)` when `entity` is unbound (`0`) or has no recorded
+    /// creator/source, `None` when `entity` or the resolved handle fails
+    /// `valid_entity`, and enforces that `CreatorBody` never returns `entity`
+    /// itself.
+    pub fn resolve_source_relation(
+        relation: EntityRelation,
+        entity: u32,
+        mounted_creator: Option<u32>,
+        frame_creator: Option<u32>,
+    ) -> Option<u32> {
+        if !matches!(
+            relation,
+            EntityRelation::CreatorBody
+                | EntityRelation::ScriptReferenceEntity
+                | EntityRelation::ScriptOriginalSourceEntity
+        ) {
+            return None;
+        }
+        if entity == 0 {
+            return Some(0);
+        }
+        if !crate::script_expr::valid_entity(entity) {
+            return None;
+        }
+        let candidate = mounted_creator.or(frame_creator).unwrap_or(0);
+        if candidate == 0 {
+            return Some(0);
+        }
+        if !crate::script_expr::valid_entity(candidate) {
+            return None;
+        }
+        if matches!(relation, EntityRelation::CreatorBody) && candidate == entity {
+            return Some(0);
+        }
+        Some(candidate)
     }
 
     /// Unified body yaw/pitch angle query for the host's own body.
@@ -379,5 +431,100 @@ mod tests {
             &hostile_filter,
             false
         ));
+    }
+
+    #[test]
+    fn resolve_relation_and_source_relation_handle_status_attach_selectors() {
+        let host = EntityHostIdentity {
+            body: 0x4000_0001,
+            controller: 0xa000_0050,
+            team: 0,
+            position: [0.0; 3],
+            movement: Movement::default(),
+        };
+        let invalid = 0x1fff_ffff;
+        for relation in [
+            EntityRelation::CreatorBody,
+            EntityRelation::ScriptReferenceEntity,
+            EntityRelation::ScriptOriginalSourceEntity,
+        ] {
+            assert_eq!(
+                EntityScriptHost::resolve_relation(host, relation, host.body, false),
+                Some(host.controller)
+            );
+            assert_eq!(
+                EntityScriptHost::resolve_relation(host, relation, 0, false),
+                Some(0)
+            );
+            assert_eq!(
+                EntityScriptHost::resolve_relation(host, relation, 0x4000_0099, false),
+                Some(0)
+            );
+            assert_eq!(
+                EntityScriptHost::resolve_relation(host, relation, invalid, false),
+                None
+            );
+            assert_eq!(
+                EntityScriptHost::resolve_source_relation(
+                    relation,
+                    host.body,
+                    Some(0x4000_0010),
+                    Some(0x4000_0020),
+                ),
+                Some(0x4000_0010)
+            );
+            assert_eq!(
+                EntityScriptHost::resolve_source_relation(
+                    relation,
+                    host.body,
+                    None,
+                    Some(0x4000_0020),
+                ),
+                Some(0x4000_0020)
+            );
+            assert_eq!(
+                EntityScriptHost::resolve_source_relation(relation, host.body, None, Some(invalid)),
+                None
+            );
+        }
+        // CreatorBody must never resolve to the queried entity itself, while
+        // ScriptReferenceEntity and ScriptOriginalSourceEntity may.
+        assert_eq!(
+            EntityScriptHost::resolve_source_relation(
+                EntityRelation::CreatorBody,
+                host.body,
+                Some(host.body),
+                None,
+            ),
+            Some(0)
+        );
+        assert_eq!(
+            EntityScriptHost::resolve_source_relation(
+                EntityRelation::ScriptReferenceEntity,
+                host.body,
+                Some(host.body),
+                None,
+            ),
+            Some(host.body)
+        );
+        assert_eq!(
+            EntityScriptHost::resolve_source_relation(
+                EntityRelation::ScriptOriginalSourceEntity,
+                host.body,
+                Some(host.body),
+                None,
+            ),
+            Some(host.body)
+        );
+        // Non-source relations are rejected by resolve_source_relation.
+        assert_eq!(
+            EntityScriptHost::resolve_source_relation(
+                EntityRelation::PossessedBody,
+                host.body,
+                Some(host.controller),
+                None,
+            ),
+            None
+        );
     }
 }

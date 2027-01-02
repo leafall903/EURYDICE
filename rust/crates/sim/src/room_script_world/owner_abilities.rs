@@ -954,6 +954,14 @@ impl RoomScriptWorld<'_> {
         {
             return None;
         }
+        if matches!(
+            relation,
+            EntityRelation::CreatorBody
+                | EntityRelation::ScriptReferenceEntity
+                | EntityRelation::ScriptOriginalSourceEntity
+        ) {
+            return self.resolve_source_relation(relation, entity);
+        }
         let pose = self.pose()?;
         let host = crate::entity_script_host::EntityHostIdentity {
             body: sub.entity,
@@ -986,7 +994,6 @@ impl RoomScriptWorld<'_> {
                     .or_else(|| frame.actor_owner(entity))
                     .or(Some(0))
             }
-            EntityRelation::CreatorBody => self.spatial_frame()?.actor_creator(entity),
             EntityRelation::Participant => {
                 if !valid_entity(entity) {
                     Some(0)

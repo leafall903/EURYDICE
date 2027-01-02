@@ -521,10 +521,8 @@ impl RoomScriptWorld<'_> {
             return match relation {
                 EntityRelation::CreatorBody
                 | EntityRelation::ScriptReferenceEntity
-                | EntityRelation::ScriptOriginalSourceEntity
-                    if entity == sub.entity =>
-                {
-                    Some(sub.owner)
+                | EntityRelation::ScriptOriginalSourceEntity => {
+                    self.resolve_source_relation(relation, entity)
                 }
                 EntityRelation::Participant => {
                     if !crate::script_expr::valid_entity(entity) {
@@ -578,7 +576,11 @@ impl RoomScriptWorld<'_> {
         match relation {
             // Owned subjects resolve their mounted creator above. Ordinary
             // recipients query the applying entity in the same frame as players.
-            EntityRelation::CreatorBody => self.spatial_frame()?.actor_creator(entity),
+            EntityRelation::CreatorBody
+            | EntityRelation::ScriptReferenceEntity
+            | EntityRelation::ScriptOriginalSourceEntity => {
+                self.resolve_source_relation(relation, entity)
+            }
             EntityRelation::Participant => {
                 if !crate::script_expr::valid_entity(entity) {
                     Some(0)
