@@ -39,7 +39,7 @@ fn field_graphs() -> Arc<crate::script_graph::GraphStore> {
         "entities": {
             definition.clone(): {
                 "name": "Synthetic field", "weapons": [], "graphs": [],
-                "components": ["STUPetComponent", "STUTargetTagComponent"]
+                "components": ["STUPetComponent", "STUTargetTagComponent", "STU_50BA775C"]
             }
         },
         "entity_mirror_components": {definition: [true, false]}
