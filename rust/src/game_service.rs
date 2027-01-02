@@ -64,6 +64,7 @@ mod room_thread;
 mod router;
 #[cfg(test)]
 mod state;
+pub mod udp_route;
 mod worker;
 
 pub use custom_host::{

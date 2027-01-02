@@ -99,6 +99,21 @@ pub(super) fn run(
             for _ in 0..RECEIVE_BATCH {
                 match socket.recv_from(&mut buffer) {
                     Ok((count, address)) => {
+                        if udp_route::answer_probe_in_place(&mut buffer[..count]) {
+                            if let Err(error) = socket.send_to(&buffer[..count], address) {
+                                if !room_thread::is_transient_udp_error(&error) {
+                                    orpheus_core::log_debug!(
+                                        "game_service::udp_route",
+                                        "route probe reply to {address} failed: {error}"
+                                    );
+                                }
+                            }
+                            continue;
+                        }
+                        if udp_route::is_route_packet(&buffer[..count]) {
+                            // Never echo OWROUTE2 replies or forward route probes to GameConnections.
+                            continue;
+                        }
                         router.receive_datagram(&buffer[..count], address, start.elapsed())?;
                     }
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {

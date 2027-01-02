@@ -4,6 +4,7 @@
 #![warn(clippy::let_underscore_must_use)]
 
 pub mod debug_control;
+pub mod eventlog;
 pub mod guid;
 pub mod log;
 pub mod motion;
