@@ -164,25 +164,48 @@ impl RoomSimulation {
             self.world
                 .insert_resource(ScriptEnvResource::new(Arc::clone(&graphs), mode));
         }
-        let mut listeners = Vec::new();
+        let mut listeners = Vec::with_capacity(bindings.len());
+        let mut spawned_subjects = Vec::with_capacity(bindings.len());
         for binding in bindings {
+            let wire = binding.wire;
             let subject = self
                 .world
                 .spawn(RoomPublicationSubject {
-                    wire: binding.wire,
+                    wire,
                     position: Some(binding.position),
                 })
                 .id();
-            let vm = Component::start(
+            spawned_subjects.push(subject);
+            for root in &binding.roots {
+                if graphs.graph(root.graph).is_none() {
+                    for entity in spawned_subjects {
+                        let _ = self.world.despawn(entity);
+                    }
+                    return Err(io::Error::other(format!(
+                        "placed receiver 0x{wire:08x} startup failed: missing graph {}",
+                        root.graph
+                    )));
+                }
+            }
+            let vm = match Component::start(
                 Arc::clone(&graphs),
-                binding.wire,
+                wire,
                 Variables::new(),
                 binding.roots,
                 0,
                 &mut RoomScriptWorld::new(&mut self.world, subject),
                 MAX_INIT_WORK,
-            )
-            .map_err(io::Error::other)?;
+            ) {
+                Ok(vm) => vm,
+                Err(err) => {
+                    for entity in spawned_subjects {
+                        let _ = self.world.despawn(entity);
+                    }
+                    return Err(io::Error::other(format!(
+                        "placed receiver 0x{wire:08x} startup failed: {err}"
+                    )));
+                }
+            };
             listeners.push(Receiver {
                 subject,
                 topics: binding.topics,
@@ -190,8 +213,48 @@ impl RoomSimulation {
             });
         }
         self.world.init_resource::<Receivers>();
-        self.world.resource_mut::<Receivers>().listeners = listeners;
+        let old_subjects: Vec<Entity> = {
+            let mut receivers = self.world.resource_mut::<Receivers>();
+            receivers.pending.clear();
+            std::mem::replace(&mut receivers.listeners, listeners)
+                .into_iter()
+                .map(|listener| listener.subject)
+                .collect()
+        };
+        for subject in old_subjects {
+            let _ = self.world.despawn(subject);
+        }
         Ok(())
+    }
+
+    pub fn retire_placed_receiver(&mut self, wire: u32) -> bool {
+        let Some(mut receivers) = self.world.remove_resource::<Receivers>() else {
+            return false;
+        };
+        let mut retired_subjects = Vec::new();
+        let mut kept = Vec::with_capacity(receivers.listeners.len());
+        for listener in receivers.listeners.drain(..) {
+            let matches = self
+                .world
+                .get::<RoomPublicationSubject>(listener.subject)
+                .is_some_and(|subject| subject.wire == wire);
+            if matches {
+                retired_subjects.push(listener.subject);
+            } else {
+                kept.push(listener);
+            }
+        }
+        receivers.listeners = kept;
+        let listeners = &receivers.listeners;
+        receivers.pending.retain(|(sender, msg)| {
+            *sender != wire && listeners.iter().any(|l| l.topics.contains(&msg.id))
+        });
+        self.world.insert_resource(receivers);
+        let retired = !retired_subjects.is_empty();
+        for subject in retired_subjects {
+            let _ = self.world.despawn(subject);
+        }
+        retired
     }
 
     pub(super) fn advance_placed_messages(
@@ -500,5 +563,176 @@ mod tests {
             assert_eq!(histories(room), before);
             assert!(before.values().all(|history| history.len() == 4));
         }
+    }
+
+    #[test]
+    fn placement_rollback_and_retirement_contract() {
+        let fixture: Json = serde_json::from_str(include_str!(
+            "../../../../../fixtures/behavior/placement-rollback-v1.json"
+        ))
+        .expect("parse placement-rollback-v1.json");
+        let topic = u64::from_str_radix(
+            fixture["topic"].as_str().unwrap().trim_start_matches("0x"),
+            16,
+        )
+        .unwrap();
+        let existing_wire = u32::from_str_radix(
+            fixture["existing_wire"]
+                .as_str()
+                .unwrap()
+                .trim_start_matches("0x"),
+            16,
+        )
+        .unwrap();
+        let first_new_wire = u32::from_str_radix(
+            fixture["first_new_wire"]
+                .as_str()
+                .unwrap()
+                .trim_start_matches("0x"),
+            16,
+        )
+        .unwrap();
+        let failing_new_wire = u32::from_str_radix(
+            fixture["failing_new_wire"]
+                .as_str()
+                .unwrap()
+                .trim_start_matches("0x"),
+            16,
+        )
+        .unwrap();
+        let expected = &fixture["expected"];
+
+        let graph_id = 42u32;
+        let mode_guid = 0x0230_0000_0000_0020u64;
+        let bundle = serde_json::json!({
+            "version": 1,
+            "missing": [],
+            "graphs": [{
+                "index": graph_id,
+                "items": 0,
+                "nodes": [],
+                "states": [],
+                "entries": [],
+                "remote": [],
+                "sync_vars": [],
+                "containers": {},
+                "unknown_nodes": [],
+                "fields": {},
+                "header": {
+                    "m_nodesBitCount": 4,
+                    "m_statesBitCount": 4,
+                    "m_remoteSyncNodesBitCount": 4,
+                    "m_syncVarsBitCount": 4
+                }
+            }],
+            "bodies": {},
+            "modes": {
+                format!("0x{mode_guid:016X}"): {
+                    "graph": graph_id,
+                    "teams": {}
+                }
+            }
+        });
+        let graphs = Arc::new(
+            GraphStore::from_json(&serde_json::to_vec(&bundle).unwrap()).expect("graph store"),
+        );
+
+        let ground = Arc::new(crate::game_combat::tests::fixture_ground());
+        let mut room = RoomSimulation::new(crate::game_combat::tests::fixture_bots()).unwrap();
+        room.enable_spatial_queries(false, ground, super::super::RoomSpatialNeeds::EntityFacts);
+        room.config_mut().script_graphs = Some((Arc::clone(&graphs), mode_guid));
+
+        let make_binding = |wire: u32, graph: u32| Binding {
+            wire,
+            position: [0.0, 0.0, 0.0],
+            roots: vec![Root::new(1, graph)],
+            topics: BTreeSet::from([topic]),
+        };
+
+        // 1. Mount an existing valid receiver.
+        room.mount_placed_messages(vec![make_binding(existing_wire, graph_id)])
+            .expect("mount initial receiver");
+        assert_eq!(
+            room.world.resource::<Receivers>().listeners.len(),
+            expected["rollback_preserves_existing_count"]
+                .as_u64()
+                .unwrap() as usize
+        );
+        let initial_subject_count = room
+            .world
+            .query::<&RoomPublicationSubject>()
+            .iter(&room.world)
+            .count();
+
+        // 2. Negative: mount 2 receivers where the second fails -> rollback newly spawned subjects
+        //    and preserve existing receiver & error source wire.
+        let err = room
+            .mount_placed_messages(vec![
+                make_binding(first_new_wire, graph_id),
+                make_binding(failing_new_wire, 999_999),
+            ])
+            .expect_err("second receiver must fail");
+        assert!(
+            err.to_string()
+                .contains(expected["error_contains_failing_wire"].as_str().unwrap()),
+            "unexpected error: {err}"
+        );
+        assert_eq!(
+            room.world.resource::<Receivers>().listeners.len(),
+            expected["rollback_preserves_existing_count"]
+                .as_u64()
+                .unwrap() as usize
+        );
+        assert_eq!(
+            room.world
+                .query::<&RoomPublicationSubject>()
+                .iter(&room.world)
+                .count(),
+            initial_subject_count
+        );
+
+        // 3. Positive + retry: broadcast once, advance once, then advance again without new broadcast.
+        let sender_entity = room.world.spawn_empty().id();
+        let site = Site {
+            entity: GAME_MODE_ENTITY,
+            instance: 1,
+            graph: graph_id,
+            node: Some(0),
+        };
+        assert!(broadcast(
+            &mut room.world,
+            sender_entity,
+            site,
+            topic,
+            &Variables::new()
+        ));
+        assert_eq!(
+            room.world.resource::<Receivers>().pending.len(),
+            expected["broadcast_count_after_single_send"]
+                .as_u64()
+                .unwrap() as usize
+        );
+        room.prepare_spatial_frame(1).unwrap();
+        assert!(room.world.resource::<Receivers>().pending.is_empty());
+        // Retry / next tick without new broadcast does not re-queue.
+        room.prepare_spatial_frame(2).unwrap();
+        assert!(room.world.resource::<Receivers>().pending.is_empty());
+
+        // 4. Boundary: queue a message, retire the receiver, then remount the same wire ID.
+        assert!(broadcast(
+            &mut room.world,
+            sender_entity,
+            site,
+            topic,
+            &Variables::new()
+        ));
+        assert!(room.retire_placed_receiver(existing_wire));
+        assert!(!room.retire_placed_receiver(existing_wire));
+        room.mount_placed_messages(vec![make_binding(existing_wire, graph_id)])
+            .expect("remount retired wire");
+        assert_eq!(
+            !room.world.resource::<Receivers>().pending.is_empty(),
+            expected["retired_consumes_stale_messages"].as_bool().unwrap()
+        );
     }
 }
