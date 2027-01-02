@@ -1,0 +1,152 @@
+{
+  "version": 1,
+  "auth": {
+    "viewer_entity": 10,
+    "view_body": 110,
+    "team": 0,
+    "policy": "OwnTeamOnly"
+  },
+  "config": {
+    "keyframe_interval_ticks": 63,
+    "max_queued_frames": 4,
+    "max_queued_bytes": 4194304
+  },
+  "events": [
+    {
+      "kind": "Boundary",
+      "data": {
+        "boundary": "FirstFrame",
+        "data": {
+          "world_generation": 1,
+          "sequence": 1,
+          "tick": 10
+        }
+      }
+    },
+    {
+      "kind": "Frame",
+      "data": {
+        "viewer_entity": 10,
+        "view_body": 110,
+        "world_generation": 1,
+        "sequence": 1,
+        "tick": 10,
+        "is_keyframe": true,
+        "records": [
+          {
+            "entity": 100,
+            "visibility": {
+              "scope": "Public"
+            },
+            "payload": [1, 2]
+          },
+          {
+            "entity": 200,
+            "visibility": {
+              "scope": "Team",
+              "value": 0
+            },
+            "payload": [10]
+          },
+          {
+            "entity": 300,
+            "visibility": {
+              "scope": "Private",
+              "value": 10
+            },
+            "payload": [42]
+          }
+        ]
+      }
+    },
+    {
+      "kind": "Gap",
+      "data": {
+        "world_generation": 1,
+        "first_missing_sequence": 2,
+        "last_missing_sequence": 3,
+        "first_missing_tick": 11,
+        "last_missing_tick": 12,
+        "dropped_count": 2,
+        "reason": "QueueFull"
+      }
+    },
+    {
+      "kind": "Frame",
+      "data": {
+        "viewer_entity": 10,
+        "view_body": 110,
+        "world_generation": 1,
+        "sequence": 4,
+        "tick": 13,
+        "is_keyframe": true,
+        "records": [
+          {
+            "entity": 100,
+            "visibility": {
+              "scope": "Public"
+            },
+            "payload": [3, 4]
+          }
+        ]
+      }
+    },
+    {
+      "kind": "Boundary",
+      "data": {
+        "boundary": "Restart",
+        "data": {
+          "previous_generation": 1,
+          "new_generation": 2,
+          "sequence": 5,
+          "tick": 14
+        }
+      }
+    },
+    {
+      "kind": "Boundary",
+      "data": {
+        "boundary": "FirstFrame",
+        "data": {
+          "world_generation": 2,
+          "sequence": 6,
+          "tick": 0
+        }
+      }
+    },
+    {
+      "kind": "Frame",
+      "data": {
+        "viewer_entity": 10,
+        "view_body": 110,
+        "world_generation": 2,
+        "sequence": 6,
+        "tick": 0,
+        "is_keyframe": true,
+        "records": [
+          {
+            "entity": 100,
+            "visibility": {
+              "scope": "Public"
+            },
+            "payload": [5]
+          }
+        ]
+      }
+    },
+    {
+      "kind": "Boundary",
+      "data": {
+        "boundary": "Completed",
+        "data": {
+          "world_generation": 2,
+          "sequence": 7,
+          "tick": 1,
+          "total_frames": 1,
+          "total_gaps": 0,
+          "total_dropped": 0
+        }
+      }
+    }
+  ]
+}

@@ -330,6 +330,7 @@ struct ResidentRoom {
     next_input_peer: Option<u32>,
     alive: bool,
     observer_fanout: observer_fanout::FanoutConfig,
+    view_recorder: crate::game_replay::view_recorder::ViewRecorderHub,
     timing: Option<Box<RoomTiming>>,
     stage_metrics: Option<stage_metrics::RoomStageMetrics>,
     stage_clock: Arc<dyn stage_metrics::StageClock>,
@@ -362,6 +363,7 @@ impl ResidentRoom {
             next_input_peer: None,
             alive: true,
             observer_fanout: observer_fanout::FanoutConfig::default(),
+            view_recorder: crate::game_replay::view_recorder::ViewRecorderHub::new(),
         }
     }
 
@@ -527,6 +529,8 @@ impl ResidentRoom {
     }
 
     fn retire_all_links(&mut self) {
+        self.view_recorder
+            .complete_all(self.room.sim_tick(self.clock.frame()));
         self.revoke_links(None);
         self.order.clear();
         self.leaving.clear();
@@ -601,6 +605,17 @@ impl ResidentRoom {
             room.retire_member(connection, now_secs)
         });
         if done.is_some() {
+            if self
+                .view_recorder
+                .forget_viewer(connection, self.room.sim_tick(clock_frame))
+                .is_some()
+            {
+                orpheus_core::log_debug!(
+                    "room",
+                    "forgot continuous view recorder for peer {connection:08X} match={:016x}",
+                    self.id[0]
+                );
+            }
             self.flush_career_records();
             if self.timing.is_some() {
                 self.observe_input_depth(self.tables.start.elapsed());
@@ -797,6 +812,7 @@ impl ResidentRoom {
                 send_reliable,
             } => {
                 if entered {
+                    self.view_recorder.complete_all(frame);
                     self.run_stage(RoomStage::Drain, None, |room| {
                         #[cfg(any(test, feature = "inspector"))]
                         room.debug_control.reset_on_drain();
