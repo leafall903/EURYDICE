@@ -14,6 +14,7 @@ use serde::Deserialize;
 
 use crate::{
     accounts::{Profile, parse_guid},
+    arcade_overrides::{ArcadeGroup, ArcadeOverrides, SlotSource},
     game_content::JunkensteinCard,
     jam_codec::{
         Fields,
@@ -234,9 +235,77 @@ impl Arcade {
         now: u64,
     ) -> io::Result<ArcadeState> {
         let cards = card_order(&active_event_names(events)?, now);
+        self.state_for_cards(&cards, season, now)
+    }
+
+    /// Build Arcade wire state with operator slot overrides (`1..=7`) applied.
+    pub fn state_with_overrides(
+        &self,
+        events: &[String],
+        season: Season,
+        now: u64,
+        overrides: &ArcadeOverrides,
+    ) -> io::Result<ArcadeState> {
+        if overrides.is_empty() {
+            return self.state_for_events(events, season, now);
+        }
+        let game_order = self.base_groups_for_events(events, now)?;
+        let available = self.available_groups();
+        let cards = overrides.ordered_cards(&game_order, &available);
+        self.state_for_cards(&cards, season, now)
+    }
+
+    /// Enumerate all card groups that can be placed into an Arcade slot.
+    pub fn available_groups(&self) -> Vec<ArcadeGroup> {
+        let mut groups = Vec::new();
+        let mut listed = HashSet::new();
+        for &(event_name, event_groups) in EVENTS {
+            for &cards in event_groups {
+                if let Some(&lead) = cards.first() {
+                    if listed.insert(lead) {
+                        groups.push(ArcadeGroup::new(
+                            lead,
+                            cards.to_vec(),
+                            SlotSource::Event,
+                            Some(event_name.to_owned()),
+                        ));
+                    }
+                }
+            }
+        }
+        for (source, slice) in [
+            (SlotSource::DailyFixed, FIXED_DAILY.as_slice()),
+            (SlotSource::DailyRotating, ROTATING.as_slice()),
+            (SlotSource::Permanent, PERMANENT.as_slice()),
+        ] {
+            for &card in slice {
+                if listed.insert(card) {
+                    groups.push(ArcadeGroup::new(card, vec![card], source, None));
+                }
+            }
+        }
+        for &card in self.cards.keys() {
+            if listed.insert(card) {
+                groups.push(ArcadeGroup::new(card, vec![card], SlotSource::Empty, None));
+            }
+        }
+        groups
+    }
+
+    /// Build the default un-overridden group order for `events` and `now`.
+    pub fn base_groups_for_events(
+        &self,
+        events: &[String],
+        now: u64,
+    ) -> io::Result<Vec<ArcadeGroup>> {
+        let names = active_event_names(events)?;
+        Ok(group_order(&names, now))
+    }
+
+    fn state_for_cards(&self, cards: &[u32], season: Season, now: u64) -> io::Result<ArcadeState> {
         let competitive_cards = cards
             .iter()
-            .filter_map(|&index| self.cards[&index].flags[0].then_some(full(index)))
+            .filter_map(|&index| self.cards.get(&index)?.flags[0].then_some(full(index)))
             .collect();
         let windows = cards
             .iter()
@@ -250,9 +319,9 @@ impl Arcade {
             .collect();
         Ok(ArcadeState {
             messages: [
-                (ARCADE, CARDS, self.card_lists(&cards, season)?),
+                (ARCADE, CARDS, self.card_lists(cards, season)?),
                 (ARCADE, WINDOWS, Fields::from([(0x78, Array(windows))])),
-                (ARCADE, BUSY, self.busy(&cards)),
+                (ARCADE, BUSY, self.busy(cards)),
             ],
             competitive_cards,
         })
@@ -381,6 +450,46 @@ fn card_order(events: &[String], now: u64) -> Vec<u32> {
                 .take(room),
         )
         .collect()
+}
+
+fn group_order(events: &[String], now: u64) -> Vec<ArcadeGroup> {
+    let mut order: Vec<ArcadeGroup> = Vec::new();
+    let mut seen_leads: HashSet<u32> = HashSet::new();
+    for event in events {
+        if let Some((_, seasonal)) = EVENTS.iter().find(|(name, _)| *name == event) {
+            for &group in *seasonal {
+                if let Some(&lead) = group.first() {
+                    if seen_leads.insert(lead) {
+                        order.push(ArcadeGroup::new(
+                            lead,
+                            group.to_vec(),
+                            SlotSource::Event,
+                            Some(event.clone()),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    let free = SLOTS.saturating_sub(order.len() + FIXED_DAILY.len() + PERMANENT.len());
+    let offset = ((now / DAY) % ROTATING.len() as u64) as usize;
+    let rotated: Vec<u32> = (0..ROTATING.len())
+        .map(|i| ROTATING[(offset + i) % ROTATING.len()])
+        .collect();
+    let (rot_head, rot_tail) = rotated.split_at(free.min(rotated.len()));
+    for (source, slice) in [
+        (SlotSource::DailyFixed, FIXED_DAILY.as_slice()),
+        (SlotSource::DailyRotating, rot_head),
+        (SlotSource::Permanent, PERMANENT.as_slice()),
+        (SlotSource::DailyRotating, rot_tail),
+    ] {
+        for &card in slice {
+            if seen_leads.insert(card) {
+                order.push(ArcadeGroup::new(card, vec![card], source, None));
+            }
+        }
+    }
+    order
 }
 
 fn full(index: u32) -> u64 {
@@ -592,5 +701,55 @@ mod tests {
         } else {
             assert_eq!(actual.len(), 64);
         }
+    }
+
+    #[test]
+    fn state_with_overrides_reorders_and_resets_defaults() {
+        let arcade = synthetic_arcade();
+        let season = Season {
+            number: 32,
+            card: CARD_BASE | 0x1b3,
+            open_card: None,
+        };
+        let available = arcade.available_groups();
+        let mut overrides = ArcadeOverrides::new();
+        let extract_cards = |state: &ArcadeState| -> Vec<u64> {
+            let (_, _, ref fields) = state.messages[1]; // WINDOWS (39810)
+            let Some(Array(entries)) = fields.get(&0x78) else {
+                return Vec::new();
+            };
+            entries
+                .iter()
+                .filter_map(|v| match v {
+                    Struct(f) => match f.get(&0) {
+                        Some(Unsigned(c)) => Some(*c),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect()
+        };
+
+        let baseline = arcade
+            .state_with_overrides(&[], season, 0, &overrides)
+            .unwrap();
+        let baseline_cards = extract_cards(&baseline);
+        assert_eq!(baseline_cards.len(), SLOTS);
+
+        // Place rotating card 0x33 into slot 1.
+        assert_eq!(overrides.choose(1, Some(0x33), &available).unwrap(), None);
+        let overridden = arcade
+            .state_with_overrides(&[], season, 0, &overrides)
+            .unwrap();
+        let overridden_cards = extract_cards(&overridden);
+        assert_eq!(overridden_cards.len(), SLOTS);
+        assert_eq!(overridden_cards[0], full(0x33));
+
+        // Reset restores the exact default slot order.
+        assert_eq!(overrides.reset(None).unwrap(), 1);
+        let restored = arcade
+            .state_with_overrides(&[], season, 0, &overrides)
+            .unwrap();
+        assert_eq!(extract_cards(&restored), baseline_cards);
     }
 }

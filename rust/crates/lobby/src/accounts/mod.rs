@@ -116,6 +116,8 @@ pub struct Profile {
     pub server_date: String,
     pub challenge: String,
     pub challenge_wins: i64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub preferred_side: String,
     pub endorsement_level: i64,
     #[serde(default)]
     pub endorsement_counts: [u64; 3],
@@ -210,6 +212,7 @@ impl Default for Profile {
             server_date: String::new(),
             challenge: String::new(),
             challenge_wins: 0,
+            preferred_side: String::new(),
             endorsement_level: 1,
             endorsement_counts: [0; 3],
             ratings: Map::new(),

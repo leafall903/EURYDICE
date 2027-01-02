@@ -30,10 +30,12 @@ pub(crate) mod world {
 }
 
 pub mod accounts;
+pub mod arcade_overrides;
 pub mod battle_tag_query;
 pub mod chat_commands;
 pub mod chat_wordlists;
 pub mod collection;
+pub mod content_builder;
 pub mod lobby_arcade;
 pub mod lobby_celebrations;
 pub mod lobby_chat;
