@@ -147,6 +147,14 @@ pub struct Profile {
     pub career_reports: Vec<SavedCareerEvent>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub custom_share_codes: std::collections::BTreeMap<String, LocalCustomCodeRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub achievement_receipts: Vec<AchievementSettlementReceipt>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+pub struct AchievementSettlementReceipt {
+    pub settlement_key: String,
+    pub unlock_item: String,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
@@ -217,6 +225,7 @@ impl Default for Profile {
             career_modes: Map::new(),
             career_reports: Vec::new(),
             custom_share_codes: std::collections::BTreeMap::new(),
+            achievement_receipts: Vec::new(),
         }
     }
 }
@@ -1411,6 +1420,8 @@ fn creation_seconds(metadata: &fs::Metadata) -> i64 {
     }
 }
 
+mod achievement_settlement;
+pub use achievement_settlement::AchievementGrantRequest;
 mod share_codes;
 #[cfg(test)]
 mod tests;

@@ -482,3 +482,95 @@ fn local_custom_share_code_contract_persists_isolates_collisions_and_rejects_rev
         .is_err();
     assert_eq!(revoked, expected["revoked_rejected"].as_bool().unwrap());
 }
+
+#[test]
+fn achievement_settlement_contract_deduplicates_replays_failures_and_isolates_accounts() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../fixtures/behavior/achievement-settlement-v1.json"
+    ))
+    .expect("parse achievement-settlement-v1.json");
+    let expected = &fixture["expected"];
+    let dir = tempfile::tempdir().unwrap();
+    let profiles = dir.path().join("profiles");
+    let template = dir.path().join("template.json");
+    fs::write(&template, serde_json::to_vec(&Profile::default()).unwrap()).unwrap();
+
+    let accounts = Accounts::new(&profiles, &template).unwrap();
+    let p1 = accounts.get("AchieverOne").unwrap();
+    let p2 = accounts.get("AchieverTwo").unwrap();
+
+    let key = fixture["settlement_key"].as_str().unwrap().to_owned();
+    let item = fixture["unlock_item"].as_str().unwrap().to_owned();
+    let ineligible_item = fixture["ineligible_item"].as_str().unwrap().to_owned();
+    let canceled_item = fixture["canceled_item"].as_str().unwrap().to_owned();
+
+    let batch = vec![
+        AchievementGrantRequest {
+            settlement_key: key.clone(),
+            account_lo: p1.account_lo,
+            match_canceled: false,
+            eligible: true,
+            unlock_item: item.clone(),
+        },
+        AchievementGrantRequest {
+            settlement_key: format!("{key}-ineligible"),
+            account_lo: p1.account_lo,
+            match_canceled: false,
+            eligible: false,
+            unlock_item: ineligible_item.clone(),
+        },
+        AchievementGrantRequest {
+            settlement_key: format!("{key}-canceled"),
+            account_lo: p1.account_lo,
+            match_canceled: true,
+            eligible: true,
+            unlock_item: canceled_item.clone(),
+        },
+    ];
+
+    // 1. Positive: eligible item granted once; ineligible & canceled skipped.
+    let granted = p1.settle_achievements(&batch).unwrap();
+    assert_eq!(
+        granted.len(),
+        expected["first_grant_count"].as_u64().unwrap() as usize
+    );
+
+    // 2. Boundary: replaying same outcome grants nothing twice.
+    let replay = p1.settle_achievements(&batch).unwrap();
+    assert_eq!(
+        replay.len(),
+        expected["replay_grant_count"].as_u64().unwrap() as usize
+    );
+    let count_item = p1
+        .profile()
+        .unlocked_items
+        .iter()
+        .filter(|v| v.as_str() == Some(item.as_str()))
+        .count();
+    assert_eq!(
+        count_item,
+        expected["total_unlocked_matching_item"].as_u64().unwrap() as usize
+    );
+    assert!(!p1
+        .profile()
+        .unlocked_items
+        .contains(&Value::String(ineligible_item)));
+    assert!(!p1
+        .profile()
+        .unlocked_items
+        .contains(&Value::String(canceled_item)));
+
+    // 3. Negative: cross-account request rejected without mutating p1 or p2.
+    let cross = p1.settle_achievements(&[AchievementGrantRequest {
+        settlement_key: format!("{key}-cross"),
+        account_lo: p2.account_lo,
+        match_canceled: false,
+        eligible: true,
+        unlock_item: item.clone(),
+    }]);
+    assert_eq!(
+        cross.is_err(),
+        expected["cross_account_rejected"].as_bool().unwrap()
+    );
+    assert!(p2.profile().achievement_receipts.is_empty());
+}

@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "settlement_key": "match-1001-player-1",
+  "unlock_item": "0x0250000000000123",
+  "ineligible_item": "0x0250000000000124",
+  "canceled_item": "0x0250000000000125",
+  "expected": {
+    "first_grant_count": 1,
+    "replay_grant_count": 0,
+    "retry_after_failure_grant_count": 1,
+    "total_unlocked_matching_item": 1,
+    "cross_account_rejected": true
+  }
+}
