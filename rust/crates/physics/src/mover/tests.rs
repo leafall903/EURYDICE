@@ -4427,10 +4427,12 @@ fn teleport_onto_and_off_moving_platform_relinks_parent_same_tick() {
     }))
     .unwrap();
     let platform = platform_slab_mesh(8.0, 12.0, 0.5, -2.0, 2.0, category);
+    let base = Arc::new(ContactWorld::new(vec![]).unwrap());
     let world = Arc::new(
-        ContactWorld::new(vec![
-            StaticShape::new(StaticGeometry::Mesh(platform), None).unwrap(),
-        ])
+        ContactWorld::with_layer(
+            base,
+            vec![StaticShape::new(StaticGeometry::Mesh(platform), None).unwrap()],
+        )
         .unwrap(),
     );
     let mut mover = Mover::new(
@@ -4503,10 +4505,12 @@ fn relocation_off_moving_platform_clears_parent_and_carry_remainder_same_tick() 
     }))
     .unwrap();
     let platform = platform_slab_mesh(-2.0, 2.0, 0.5, -2.0, 2.0, category);
+    let base = Arc::new(ContactWorld::new(vec![]).unwrap());
     let world = Arc::new(
-        ContactWorld::new(vec![
-            StaticShape::new(StaticGeometry::Mesh(platform), None).unwrap(),
-        ])
+        ContactWorld::with_layer(
+            base,
+            vec![StaticShape::new(StaticGeometry::Mesh(platform), None).unwrap()],
+        )
         .unwrap(),
     );
     let mut mover = Mover::new(
@@ -4558,11 +4562,15 @@ fn teleport_between_two_moving_platforms_switches_parent_same_tick() {
     .unwrap();
     let platform_a = platform_slab_mesh(-2.0, 2.0, 0.5, -2.0, 2.0, category);
     let platform_b = platform_slab_mesh(8.0, 12.0, 0.5, -2.0, 2.0, category);
+    let base = Arc::new(ContactWorld::new(vec![]).unwrap());
     let world = Arc::new(
-        ContactWorld::new(vec![
-            StaticShape::new(StaticGeometry::Mesh(platform_a), None).unwrap(),
-            StaticShape::new(StaticGeometry::Mesh(platform_b), None).unwrap(),
-        ])
+        ContactWorld::with_layer(
+            base,
+            vec![
+                StaticShape::new(StaticGeometry::Mesh(platform_a), None).unwrap(),
+                StaticShape::new(StaticGeometry::Mesh(platform_b), None).unwrap(),
+            ],
+        )
         .unwrap(),
     );
     let mut mover = Mover::new(

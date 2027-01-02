@@ -853,7 +853,12 @@ mod tests {
     fn parse_map_encounter_chunk_extracts_spawners_and_hints() {
         let spawner_chunk = build_synthetic_entity_chunk(
             [12.3456, 2.0, -7.5],
-            [0.0, 0.707_106_8, 0.0, 0.707_106_8],
+            [
+                0.0,
+                std::f32::consts::FRAC_1_SQRT_2,
+                0.0,
+                std::f32::consts::FRAC_1_SQRT_2,
+            ],
             STU_EC_AI_SPAWNER_INSTANCE_DATA,
             0x02E0_0000_0000_01AC,
             1,

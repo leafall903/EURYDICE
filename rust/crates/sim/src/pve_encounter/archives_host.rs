@@ -239,7 +239,7 @@ impl ArchivesMissionHost {
         }
 
         // Mode graph reached its end stage (`play_stage + 1`).
-        if input.stage >= self.config.play_stage + 1 {
+        if input.stage > self.config.play_stage {
             let winner = match input.graph_success {
                 Some(false) => 1,
                 _ => 0,
@@ -447,7 +447,7 @@ mod tests {
             objective_complete: false,
             graph_success: None,
         });
-        assert!(matches!(wait.emit_start_message, None));
+        assert!(wait.emit_start_message.is_none());
         assert!(!host.begun());
 
         let begin = host.step(ArchivesStepInput {

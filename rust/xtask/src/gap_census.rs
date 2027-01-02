@@ -283,9 +283,10 @@ pub fn census_text(
     source_tag: &str,
     content: &str,
 ) {
+    type CounterKey = (String, String, String, String, String);
     let mut matches: BTreeMap<String, (String, String, BTreeSet<String>)> = BTreeMap::new();
     let mut cur_match: Option<String> = None;
-    let mut per: BTreeMap<(String, String, String, String, String), (u64, u64)> = BTreeMap::new();
+    let mut per: BTreeMap<CounterKey, (u64, u64)> = BTreeMap::new();
     let src_kind = source_tag.split(':').next().unwrap_or("log").to_owned();
 
     for raw_line in content.lines() {

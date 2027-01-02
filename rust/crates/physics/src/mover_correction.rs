@@ -405,7 +405,7 @@ mod tests {
         assert_eq!(history.held_from(), Some(11));
         history.record_air_tick_divergence(13, 16_000, 8, 5);
         assert_eq!(history.impulse_correction(), None);
-        assert_eq!(history.candidate_with_mode(13, true, false).is_none(), true);
+        assert!(history.candidate_with_mode(13, true, false).is_none());
 
         // Releasing HeldOn resumes normal air-tick progression and RTT-scaled correction windows.
         history.release_held_on();

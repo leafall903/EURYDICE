@@ -61,6 +61,7 @@ pub(crate) fn cross(a: Vec3f, b: Vec3f) -> Vec3f {
 /// Treats both near-zero and NaN vectors as zero.
 #[inline]
 pub(crate) fn is_zero(v: Vec3f) -> bool {
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
     !(dot(v, v) >= ZERO_LENGTH2)
 }
 
@@ -68,6 +69,7 @@ pub(crate) fn is_zero(v: Vec3f) -> bool {
 #[inline]
 pub(crate) fn normalise(v: Vec3f) -> Vec3f {
     let len_sq = dot(v, v);
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
     if !(len_sq >= ZERO_LENGTH2) {
         return v;
     }

@@ -58,9 +58,9 @@ pub(crate) fn mul_add_256(u: &[u8; 32], x: &[u8; 32], a: &[u8; 32]) -> [u8; 72] 
         carry = sum >> 64;
     }
     let mut out = [0u8; 72];
-    for i in 0..9 {
+    for (i, &limb) in prod.iter().enumerate() {
         let start = (8 - i) * 8;
-        out[start..start + 8].copy_from_slice(&prod[i].to_be_bytes());
+        out[start..start + 8].copy_from_slice(&limb.to_be_bytes());
     }
     out
 }
@@ -152,9 +152,9 @@ impl U3072 {
     fn wrapping_add(&self, rhs: &Self) -> (Self, bool) {
         let mut out = [0u64; LIMBS];
         let mut carry: u128 = 0;
-        for i in 0..LIMBS {
+        for (i, slot) in out.iter_mut().enumerate() {
             let sum = u128::from(self.0[i]) + u128::from(rhs.0[i]) + carry;
-            out[i] = sum as u64;
+            *slot = sum as u64;
             carry = sum >> 64;
         }
         (Self(out), carry != 0)
@@ -163,10 +163,10 @@ impl U3072 {
     fn wrapping_sub(&self, rhs: &Self) -> Self {
         let mut out = [0u64; LIMBS];
         let mut borrow: u64 = 0;
-        for i in 0..LIMBS {
+        for (i, slot) in out.iter_mut().enumerate() {
             let (d1, b1) = self.0[i].overflowing_sub(rhs.0[i]);
             let (d2, b2) = d1.overflowing_sub(borrow);
-            out[i] = d2;
+            *slot = d2;
             borrow = u64::from(b1 || b2);
         }
         Self(out)
@@ -265,9 +265,9 @@ impl MontCtx {
         for i in 0..LIMBS {
             let mut carry: u128 = 0;
             let ai = u128::from(a.0[i]);
-            for j in 0..LIMBS {
-                let prod = u128::from(t[j]) + ai * u128::from(b.0[j]) + carry;
-                t[j] = prod as u64;
+            for (j, slot) in t.iter_mut().enumerate().take(LIMBS) {
+                let prod = u128::from(*slot) + ai * u128::from(b.0[j]) + carry;
+                *slot = prod as u64;
                 carry = sum_hi(prod);
             }
             let sum = u128::from(t[LIMBS]) + carry;

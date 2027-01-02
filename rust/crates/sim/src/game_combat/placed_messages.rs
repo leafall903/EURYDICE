@@ -1048,6 +1048,11 @@ mod tests {
         let mut room = RoomSimulation::new(crate::game_combat::tests::fixture_bots()).unwrap();
         room.enable_spatial_queries(false, ground, super::super::RoomSpatialNeeds::EntityFacts);
         room.config_mut().script_graphs = Some((Arc::clone(&graphs), mode_guid));
+        room.world.insert_resource(
+            crate::room_script_world::components::RoomPlacementIdentities(
+                std::collections::BTreeSet::from([faulting_wire, adjacent_wire]),
+            ),
+        );
         room.world
             .insert_resource(RoomPlacementTeams(std::collections::BTreeMap::from([(
                 faulting_wire,

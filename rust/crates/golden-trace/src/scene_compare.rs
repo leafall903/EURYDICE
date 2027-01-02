@@ -114,6 +114,7 @@ impl fmt::Display for SceneFirstDiff {
 
 /// Outcome of a read-only scene baseline comparison.
 #[derive(Clone, Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum SceneCompareReport {
     Match {
         scene_id: String,

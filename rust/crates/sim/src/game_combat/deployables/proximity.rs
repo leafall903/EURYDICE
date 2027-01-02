@@ -393,7 +393,10 @@ pub(super) fn fixture(guid: u64) -> Arc<GraphStore> {
 }
 
 #[cfg(test)]
-fn fixture_with_lifetime_override(guid: u64, override_lifetime: bool) -> Arc<GraphStore> {
+pub(super) fn fixture_with_lifetime_override(
+    guid: u64,
+    override_lifetime: bool,
+) -> Arc<GraphStore> {
     let bundle = fixture_bundle(guid, override_lifetime);
     Arc::new(GraphStore::from_json(bundle.to_string().as_bytes()).unwrap())
 }

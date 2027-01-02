@@ -107,6 +107,35 @@ impl CtfRound {
             MatchPhase::Active | MatchPhase::Unlock => {}
         }
 
+        // Pass 1: return dropped flags before checking captures so both teams
+        // score symmetrically on the exact tick their own flag returns home.
+        for flag_team in 0..2 {
+            let enemy_team = 1 - flag_team;
+            if let FlagState::Dropped { pos, return_at } = self.flags[flag_team] {
+                if now >= return_at
+                    || actors.iter().any(|a| {
+                        a.alive
+                            && a.team == flag_team as u8
+                            && dist3(a.position, pos) <= self.pickup_radius
+                    })
+                {
+                    self.flags[flag_team] = FlagState::AtBase;
+                } else if now >= self.pickup_ready_at[flag_team] {
+                    if let Some(carrier) = actors.iter().find(|a| {
+                        a.alive
+                            && a.team == enemy_team as u8
+                            && dist3(a.position, pos) <= self.pickup_radius
+                    }) {
+                        self.flags[flag_team] = FlagState::Carried {
+                            carrier: carrier.entity,
+                        };
+                        self.carrier_bodies[flag_team] = body(carrier.entity);
+                    }
+                }
+            }
+        }
+
+        // Pass 2: base pickups, carrier drops/disconnects, and captures.
         for flag_team in 0..2 {
             let enemy_team = 1 - flag_team;
             match self.flags[flag_team] {
@@ -126,28 +155,7 @@ impl CtfRound {
                         self.carrier_bodies[flag_team] = body(carrier.entity);
                     }
                 }
-                FlagState::Dropped { pos, return_at } => {
-                    if now >= return_at
-                        || actors.iter().any(|a| {
-                            a.alive
-                                && a.team == flag_team as u8
-                                && dist3(a.position, pos) <= self.pickup_radius
-                        })
-                    {
-                        self.flags[flag_team] = FlagState::AtBase;
-                    } else if now >= self.pickup_ready_at[flag_team] {
-                        if let Some(carrier) = actors.iter().find(|a| {
-                            a.alive
-                                && a.team == enemy_team as u8
-                                && dist3(a.position, pos) <= self.pickup_radius
-                        }) {
-                            self.flags[flag_team] = FlagState::Carried {
-                                carrier: carrier.entity,
-                            };
-                            self.carrier_bodies[flag_team] = body(carrier.entity);
-                        }
-                    }
-                }
+                FlagState::Dropped { .. } => {}
                 FlagState::Carried { carrier } => {
                     let Some(actor) = actors.iter().find(|a| {
                         a.entity == carrier

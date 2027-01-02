@@ -207,6 +207,7 @@ pub fn mark_forwarded(frame: &mut [u8]) {
 }
 
 /// Build a client-shaped RTP voice packet for testing or local loopback clients.
+#[allow(clippy::too_many_arguments)]
 pub fn build_client_voice_packet(
     ssrc: u32,
     seq: u16,
@@ -656,11 +657,8 @@ impl MediaRelay {
         let mut buf = [0u8; MAX_DATAGRAM];
 
         for port in ports {
-            loop {
-                let recv = match self.legs.get(&port) {
-                    Some(leg) => leg.socket.recv_from(&mut buf),
-                    None => break,
-                };
+            while let Some(leg) = self.legs.get(&port) {
+                let recv = leg.socket.recv_from(&mut buf);
                 let (len, src) = match recv {
                     Ok(res) => res,
                     Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => break,

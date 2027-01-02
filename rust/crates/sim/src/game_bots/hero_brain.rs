@@ -41,9 +41,10 @@ pub const MAX_PITCH_RAD: f64 = 1.55;
 pub const WANDER_SECONDS: f64 = 0.35;
 
 /// Play vs AI / Custom AI difficulty tier (`1..=3`).
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum AiDifficulty {
     Easy = 1,
+    #[default]
     Medium = 2,
     Hard = 3,
 }
@@ -74,12 +75,6 @@ impl AiDifficulty {
 
     pub fn skill(self) -> &'static BotSkill {
         &BOT_SKILLS[(self.level() - 1) as usize]
-    }
-}
-
-impl Default for AiDifficulty {
-    fn default() -> Self {
-        Self::Medium
     }
 }
 

@@ -413,6 +413,7 @@ impl GroundProbe {
                 && y > f64::from(point[1]) + f64::from(FACE_SLACK)
             {
                 y = f64::from(point[1]);
+                normal = [0.0, 1.0, 0.0];
             }
             if result
                 .ground

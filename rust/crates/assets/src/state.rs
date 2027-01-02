@@ -263,6 +263,7 @@ mod tests {
             "movers",
             "enriched",
             "codecs",
+            "archives",
         ]
         .into_iter()
         .collect();

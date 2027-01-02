@@ -19,7 +19,7 @@ impl WorldDelivery {
     /// Returns `false` while an unacknowledged revocation is in flight.
     pub fn revoke_placed_receiver(&mut self, wire: u32) -> bool {
         let placeable = wire & !crate::room_primitives::MAP_ENTITY_BIT;
-        if !self.world_started() {
+        if !self.world_started() || !self.identity_ready(wire) {
             return true;
         }
         self.queue_objective_placement(placeable, false)

@@ -247,7 +247,8 @@ fn check_cleanup_scene(scene: &CleanupScene) -> CleanupVerdict {
             )
         })
         .collect();
-    let mut live_effects: BTreeMap<u64, ((u32, u64), (u32, u64))> = scene
+    type EffectEndpointPair = ((u32, u64), (u32, u64));
+    let mut live_effects: BTreeMap<u64, EffectEndpointPair> = scene
         .initial_effects
         .iter()
         .map(|ef| {

@@ -580,8 +580,10 @@ fn safe_landing_clears_push_credit_so_later_cliff_jump_is_self_death() {
     )
     .unwrap();
 
-    // Victim is knocked airborne (safe height).
-    room.state_mut(victim).unwrap().unwrap().bot.movement_flags |= IN_AIR;
+    // Victim is knocked airborne (safe height) without a self-jump.
+    // `IN_AIR` is a composite mask that includes `JUMPED` (0x4).
+    room.state_mut(victim).unwrap().unwrap().bot.movement_flags |=
+        IN_AIR & !crate::mover_posture::JUMPED;
     room.settle_environment(105, Duration::from_millis(1680))
         .unwrap();
     assert!(

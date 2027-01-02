@@ -421,6 +421,7 @@ impl RedemptionLedger {
     /// If `apply_and_save` fails, the transaction is aborted when possible; if aborting also
     /// fails, the transaction remains `Prepared` on disk so [`Self::recover`] can reconcile it
     /// without double-granting.
+    #[allow(clippy::too_many_arguments, clippy::result_large_err)]
     pub fn execute_two_phase<E, F>(
         &mut self,
         tx_id: impl Into<String>,

@@ -157,7 +157,7 @@ impl CustomHostState {
         }
 
         let mut report = SetAiReport::default();
-        for (&id, _) in &self.ai_roster {
+        for &id in self.ai_roster.keys() {
             if !validated.contains_key(&id) {
                 report.removed.push(id);
             }

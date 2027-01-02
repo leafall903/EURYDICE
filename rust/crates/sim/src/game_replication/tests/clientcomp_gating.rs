@@ -18,9 +18,15 @@ fn fixture_graphs() -> GraphStore {
         "bodies": {},
         "entities": {
             "0x0400000000001330": {
+                "name": "Prop",
+                "graphs": [],
+                "weapons": [],
                 "components": ["STUModelComponent", "STUStatescriptComponent"]
             },
             "0x0400000000001ED3": {
+                "name": "Pet",
+                "graphs": [],
+                "weapons": [],
                 "components": [
                     "STUSceneComponent",
                     "STUStatescriptComponent",
@@ -29,6 +35,9 @@ fn fixture_graphs() -> GraphStore {
                 ]
             },
             "0x040000000000036C": {
+                "name": "Mover",
+                "graphs": [],
+                "weapons": [],
                 "components": [
                     "STUModelComponent",
                     "STURigidBodyMoverComponent"

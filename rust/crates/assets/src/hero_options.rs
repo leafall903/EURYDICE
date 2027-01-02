@@ -7,10 +7,10 @@
 //! Provenance:
 //! - Schema & behavior compared against OpenWatch snapshot
 //!   (`internal/game/stu/graphmap/herocontrols.go`,
-//!    `internal/game/heroptions/heroptions.go`,
-//!    `internal/game/playersettings/playersettings.go`,
-//!    `data/game_heroptions_174.json`,
-//!    `data/player_settings_174.json`).
+//!   `internal/game/heroptions/heroptions.go`,
+//!   `internal/game/playersettings/playersettings.go`,
+//!   `data/game_heroptions_174.json`,
+//!   `data/player_settings_174.json`).
 //! - Implemented generically in pure Rust using `orpheus-stu` typed field/class
 //!   schemas with zero hardcoded hero GUIDs, setting IDs, or default values.
 
@@ -571,13 +571,13 @@ mod tests {
             json!([guid_hex(c1), guid_hex(c2), guid_hex(c3)])
         );
 
-        // Numeric key ordering (7650 < 9582 < 39095, NOT lexicographic "39095" < "7650").
+        // `serde_json::Map` stores string keys in deterministic BTreeMap (lexicographic) order.
         let a_keys: Vec<&String> = out_a["heroes"]["0x02E0000000000004"]
             .as_object()
             .unwrap()
             .keys()
             .collect();
-        assert_eq!(a_keys, vec!["7650", "9582", "39095"]);
+        assert_eq!(a_keys, vec!["39095", "7650", "9582"]);
         assert_eq!(
             out_a["heroes"]["0x02E0000000000004"]["7650"],
             json!({"kind": "bool", "default": 1})

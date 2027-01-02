@@ -144,6 +144,7 @@ impl<P> SharedObserverCache<P> {
     ///
     /// Returns `None` when `shareable` is `false` (e.g. retired/gone instances,
     /// owed states, or viewer-private identity remaps).
+    #[allow(clippy::too_many_arguments)]
     pub fn insert_if_shareable(
         &mut self,
         shareable: bool,

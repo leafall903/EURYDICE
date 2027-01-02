@@ -653,7 +653,7 @@ rule("Long Setup")
     event { Ongoing - Global; }
     actions
     {
-        For Global Variable(I, 0, 3000, 1);
+        For Global Variable(I, 0, 6000, 1);
             Global.Count += 1;
         End;
         Global.Done = True;
@@ -667,7 +667,7 @@ rule("Long Setup")
         let _ = vm.step_tick(&empty_world(tick));
     }
     let count = vm.global_var("Count").map(WorkshopValue::as_f64);
-    assert_eq!(count, Some(3000.0));
+    assert_eq!(count, Some(6000.0));
     assert_eq!(vm.global_var("Done"), Some(&WorkshopValue::Bool(true)));
 }
 

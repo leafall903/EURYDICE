@@ -134,7 +134,7 @@ pub fn numbered_dump_path(log_path: &Path, n: u32) -> Option<PathBuf> {
 }
 
 fn strip_log_ext_ci(name: &str) -> &str {
-    if name.len() > 4 && name[name.len() - 4..].eq_ignore_ascii_case(".log") {
+    if name.len() >= 4 && name[name.len() - 4..].eq_ignore_ascii_case(".log") {
         &name[..name.len() - 4]
     } else {
         name

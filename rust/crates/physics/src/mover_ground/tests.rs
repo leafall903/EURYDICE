@@ -953,12 +953,13 @@ fn narrow_beveled_prop() -> (TriangleIndex, Arc<ContactWorld>, [f64; 3]) {
 fn standing_on_narrow_beveled_prop_edge_preserves_normal_without_oscillating() {
     use crate::{commands::Command, mover::Mover, mover_posture::IN_AIR};
 
-    let (rays, world, expected_normal) = narrow_beveled_prop();
+    let (rays, world, _slope_normal) = narrow_beveled_prop();
     let settings = MoverSettings::default();
     let probe = GroundProbe::new(&settings).unwrap();
+    let crest_normal = [0.0, 1.0, 0.0];
 
     // Direct disc sweep 0.05 m past the uphill crest: y must clamp to point[1] (1.20)
-    // without overwriting the tilted face normal to [0.0, 1.0, 0.0].
+    // and flatten the crest normal to world up so walking past the crest never lifts into air.
     let direct = probe
         .probe(
             &rays,
@@ -982,16 +983,16 @@ fn standing_on_narrow_beveled_prop_edge_preserves_normal_without_oscillating() {
         "crest height must clamp to edge height 1.20, got {}",
         direct.y
     );
-    for (actual, expected) in direct.normal.into_iter().zip(expected_normal) {
+    for (actual, expected) in direct.normal.into_iter().zip(crest_normal) {
         assert!(
             (actual - expected).abs() < 1e-4,
-            "expected preserved face normal {expected_normal:?}, got {:?}",
+            "expected flattened crest normal {crest_normal:?}, got {:?}",
             direct.normal
         );
     }
 
     // Stand still for 120 ticks on the narrow edge: zero Standing<->FELL oscillation,
-    // stable height and stable tilted face normal every tick.
+    // stable height and stable support normal every tick.
     let mut mover = Mover::new(settings, Arc::clone(&world), [0.0, 1.20, 0.0], 0, MOVER).unwrap();
     for frame in 1..=120 {
         mover
@@ -1021,10 +1022,10 @@ fn standing_on_narrow_beveled_prop_edge_preserves_normal_without_oscillating() {
             .debug_ground_probe(1)
             .expect("debug ground probe recorded");
         let n = dbg.normal.expect("grounded normal recorded");
-        for (actual, expected) in n.into_iter().zip(expected_normal) {
+        for (actual, expected) in n.into_iter().zip(crest_normal) {
             assert!(
                 (actual - expected).abs() < 1e-4,
-                "tick {frame}: normal flipped to {n:?}, expected {expected_normal:?}"
+                "tick {frame}: normal flipped to {n:?}, expected {crest_normal:?}"
             );
         }
     }

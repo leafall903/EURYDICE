@@ -446,7 +446,7 @@ pub fn stream_frames_from_replay(
                 payload.push(u8::from(actor.alive));
             }
             let record_count = u32::try_from(frame.actors.len()).unwrap_or(u32::MAX);
-            let number = u32::try_from(idx.saturating_add(1)).unwrap_or(u32::MAX & !SNAPSHOT_FLAG);
+            let number = u32::try_from(idx.saturating_add(1)).unwrap_or(!SNAPSHOT_FLAG);
             StreamFrame {
                 number,
                 is_snapshot: idx == 0 || idx % stride == 0,
@@ -514,10 +514,9 @@ struct PendingChunk {
     body: Vec<u8>,
 }
 
-fn cut_chunks(
-    frames: &[StreamFrame],
-    chunk_seconds: f64,
-) -> Result<(Vec<StreamChunkDescriptor>, BTreeMap<String, Vec<u8>>, f64), SeekError> {
+type CutChunksOutput = (Vec<StreamChunkDescriptor>, BTreeMap<String, Vec<u8>>, f64);
+
+fn cut_chunks(frames: &[StreamFrame], chunk_seconds: f64) -> Result<CutChunksOutput, SeekError> {
     let mut pending: Vec<PendingChunk> = Vec::new();
     let mut stream_offset: u64 = 0;
     let mut time_secs: f64 = 0.0;

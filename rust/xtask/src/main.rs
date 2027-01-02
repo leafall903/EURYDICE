@@ -232,6 +232,10 @@ fn run_test(args: &[String]) -> Result<(), String> {
                         "--skip",
                         "derives_exact_104319_junkenstein_difficulty_params_from_casc",
                         "--skip",
+                        "derives_hero_options_and_player_settings_from_casc",
+                        "--skip",
+                        "derives_onfire_table_from_casc",
+                        "--skip",
                         "live_104319_",
                     ]);
                 }

@@ -538,14 +538,76 @@ mod tests {
             .iter()
             .map(|frame| format!("{:x}", Sha256::digest(frame)))
             .collect();
+        assert_eq!(digests.len(), 4);
         assert_eq!(
-            digests,
+            &digests[..2],
             [
                 "90d0eac714a8288ad7c4a8f7890879f25bddd16647f886b3db7615273d66ac25",
                 "f09791df7941d5e4a654f0b9431c39dff64e8341a7b732c2355752117d4e7ea9",
-                "81d669b28d96772e9622e49f55c2b932d25442a4428364db069029b32c8dbc1a",
-                "336b3382ba33ff9ad7f27d557e3fdc789b580b50df363ca4f1be220a09c600c0",
             ]
+        );
+        // Frames 2 and 3 carry F-B24 CSPRNG rotating session keys and derived local email;
+        // assert non-empty frames, absence of static player@localhost, and rotation per session.
+        for frame in &frames[2..] {
+            assert!(!frame.is_empty());
+            assert!(
+                !frame
+                    .windows(b"player@localhost".len())
+                    .any(|w| w == b"player@localhost")
+            );
+        }
+        let mut session2 = RpcSession::new();
+        let _ = session2
+            .dispatch(
+                &protocol,
+                &request(
+                    &protocol,
+                    protocol::CONNECTION_HASH,
+                    10,
+                    &protocol::encode_message(&connect).unwrap(),
+                ),
+                lobby,
+                clock,
+                || panic!("connect must not select an account"),
+            )
+            .unwrap();
+        let mut frames2 = session2
+            .dispatch(
+                &protocol,
+                &request(&protocol, protocol::AUTH_SERVER_HASH, 11, &[]),
+                lobby,
+                clock,
+                || Player {
+                    account: 0x1234_5678,
+                    game_account: 0x2345_6789,
+                    battle_tag: "Test#1234".into(),
+                    name: "Test".into(),
+                },
+            )
+            .unwrap();
+        frames2.extend(
+            session2
+                .dispatch(
+                    &protocol,
+                    &request(&protocol, protocol::GAME_UTILITIES_HASH, 12, &[]),
+                    lobby,
+                    clock,
+                    || panic!("referral must not select an account"),
+                )
+                .unwrap(),
+        );
+        assert_eq!(frames2.len(), 3);
+        let d2: Vec<_> = frames2
+            .iter()
+            .map(|frame| format!("{:x}", Sha256::digest(frame)))
+            .collect();
+        assert_ne!(
+            d2[1], digests[2],
+            "logon session key must rotate per session"
+        );
+        assert_ne!(
+            d2[2], digests[3],
+            "referral ticket key must rotate per session"
         );
     }
 }

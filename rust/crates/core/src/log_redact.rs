@@ -157,6 +157,9 @@ fn scan_field_value(input: &str, after_key: usize) -> Option<(usize, usize, usiz
         let rel_end = input[val_start..].find(quote as char)?;
         return Some((val_start, val_start, val_start + rel_end));
     }
+    if input[pos..].starts_with(REDACTED_SECRET) {
+        return Some((pos, pos, pos + REDACTED_SECRET.len()));
+    }
 
     let val_start = pos;
     let mut val_end = pos;
@@ -270,11 +273,21 @@ fn redact_ipv6(input: &str) -> String {
                 i += 1;
             }
             let run = &input[run_start..i];
-            if let Some(replaced) = try_redact_ipv6_run(run) {
-                out.push_str(&replaced);
-            } else {
-                out.push_str(run);
+            let prev_is_ident = run_start > 0
+                && (bytes[run_start - 1].is_ascii_alphabetic() || bytes[run_start - 1] == b'_');
+            let next_is_ident =
+                i < bytes.len() && (bytes[i].is_ascii_alphabetic() || bytes[i] == b'_');
+            let is_rust_path =
+                (run.starts_with("::") && prev_is_ident) || (run.ends_with("::") && next_is_ident);
+            let is_already_tagged_mapped =
+                run.ends_with(':') && input[i..].starts_with(IP_TAG_PREFIX);
+            if !is_rust_path && !is_already_tagged_mapped {
+                if let Some(replaced) = try_redact_ipv6_run(run) {
+                    out.push_str(&replaced);
+                    continue;
+                }
             }
+            out.push_str(run);
             continue;
         }
         let ch = match input[i..].chars().next() {

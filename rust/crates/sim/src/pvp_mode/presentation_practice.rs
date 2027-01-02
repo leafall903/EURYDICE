@@ -220,7 +220,16 @@ pub(crate) mod tests {
     use serde_json::json;
 
     pub(crate) fn synthetic_console_graphs() -> GraphStore {
-        let node = |pos: u16, class: &str, state: Option<u16>, remote: i32, node_fields| {
+        let node = |pos: u16,
+                    class: &str,
+                    state: Option<u16>,
+                    remote: i32,
+                    mut node_fields: serde_json::Value| {
+            if state.is_some() {
+                if let Some(obj) = node_fields.as_object_mut() {
+                    obj.entry(fields::OWNER_WIRE_PARAM_B).or_insert(json!(true));
+                }
+            }
             json!({
                 "pos": pos,
                 "class": class,
@@ -318,7 +327,7 @@ pub(crate) mod tests {
                     "m_syncVarsBitCount": 4
                 },
                 "fields": {},
-                "items": 0,
+                "items": nodes.len(),
                 "containers": {},
                 "unknown_nodes": [],
                 "nodes": nodes,

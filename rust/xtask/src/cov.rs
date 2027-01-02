@@ -841,9 +841,9 @@ fn csv_escape(s: &str) -> String {
     }
 }
 
-fn parse_graph_tsv(
-    raw: &str,
-) -> Result<(BTreeMap<u32, CovGraph>, BTreeMap<u32, Vec<GraphLaunch>>), String> {
+type ParsedGraphTsv = (BTreeMap<u32, CovGraph>, BTreeMap<u32, Vec<GraphLaunch>>);
+
+fn parse_graph_tsv(raw: &str) -> Result<ParsedGraphTsv, String> {
     let mut graphs: BTreeMap<u32, CovGraph> = BTreeMap::new();
     let mut launches: BTreeMap<u32, Vec<GraphLaunch>> = BTreeMap::new();
     for (idx, line) in raw.lines().enumerate() {

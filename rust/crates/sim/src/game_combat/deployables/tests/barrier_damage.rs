@@ -308,7 +308,7 @@ fn spawn_test_player(
 #[test]
 fn barrier_hit_emits_reliable_25000_with_contact_set_point_and_normal() {
     let contract: Json = serde_json::from_str(CONTRACT).unwrap();
-    let (mut room, wire) = receiver_room(&contract, true);
+    let (mut room, wire) = receiver_room(&contract["input"], true);
     room.enable_received_damage_feedback();
 
     let owner_id = spawn_test_player(
@@ -395,7 +395,7 @@ fn barrier_hit_emits_reliable_25000_with_contact_set_point_and_normal() {
 #[test]
 fn barrier_zero_and_self_damage_emit_no_25000_notice() {
     let contract: Json = serde_json::from_str(CONTRACT).unwrap();
-    let (mut room, wire) = receiver_room(&contract, true);
+    let (mut room, wire) = receiver_room(&contract["input"], true);
     room.enable_received_damage_feedback();
     let _owner = spawn_test_player(
         &mut room,
@@ -574,7 +574,8 @@ fn player_impact_prefers_weapon_contact_set_over_body_fallback() {
     let hit = room
         .apply_player_impact_with_contact_set(OWNER, 13, context, &self_impact, direct_cs)
         .unwrap();
-    assert!(hit.is_some());
+    // Self-hits apply damage without emitting a directional hit marker.
+    assert!(hit.is_none());
     let self_cues: Vec<_> = room
         .take_player_cues()
         .into_iter()

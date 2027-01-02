@@ -139,14 +139,16 @@ fn duplicate_same_tick_barrier_trigger_spawns_one_and_recast_retires_prior() {
 
 #[test]
 fn duplicate_landing_controller_handoff_spawns_exactly_one_entity() {
-    let contract: Json = serde_json::from_str(CONTRACT).unwrap();
-    let mut room = receiver_room(&contract["input"]);
+    let proj_def = 0x0400_0000_0000_617a;
+    let graphs = proximity::fixture_with_lifetime_override(proj_def, false);
+    let mut room = RoomSimulation::new(Vec::new()).unwrap();
+    room.set_script_graphs(graphs, 1);
     let token = crate::game_projectiles::ProjectileToken::server_only(7);
     let proj_wire = room
         .spawn_scripted_projectile_actor(
             OWNER,
             0,
-            BARRIER,
+            proj_def,
             [0.0, 1.0, 0.0],
             [0.0, -5.0, 0.0],
             0,
@@ -162,7 +164,7 @@ fn duplicate_landing_controller_handoff_spawns_exactly_one_entity() {
     assert_eq!(room.take_retired_enemies(), vec![proj_wire]);
 
     let spawn = ImpactSpawn {
-        definition: BARRIER,
+        definition: proj_def,
         on_spawn_graph: None,
     };
     room.spawn_impact_deployable_with_normal(

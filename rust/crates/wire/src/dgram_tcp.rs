@@ -318,14 +318,11 @@ impl<R: Read> FrameReader<R> {
     /// If present, consumes the 4-byte port header and returns `Ok(Some(port))`.
     /// Otherwise leaves the buffered bytes untouched and returns `Ok(None)`.
     pub fn peek_port_header(&mut self) -> Result<Option<u16>, FrameError> {
-        let buf = loop {
-            let available = self.inner.fill_buf()?;
-            if available.is_empty() {
-                return Err(FrameError::UnexpectedEof);
-            }
-            if available.len() >= FRAME_HEADER_LEN {
-                break available;
-            }
+        let available = self.inner.fill_buf()?;
+        if available.is_empty() {
+            return Err(FrameError::UnexpectedEof);
+        }
+        if available.len() < FRAME_HEADER_LEN {
             // Only one byte is available; read through the slow path so we do
             // not lose it when checking whether a port mark follows.
             let first = available[0];
@@ -340,8 +337,8 @@ impl<R: Read> FrameReader<R> {
             }
             // Non-port-mark stream whose first header arrived split across reads.
             return Err(FrameError::InvalidPortMark);
-        };
-        let marker = u16::from_be_bytes([buf[0], buf[1]]);
+        }
+        let marker = u16::from_be_bytes([available[0], available[1]]);
         if marker != PORT_MARK {
             return Ok(None);
         }

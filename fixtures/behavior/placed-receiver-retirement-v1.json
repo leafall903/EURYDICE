@@ -7,8 +7,8 @@
   "client_acceptance": "Verify retired placed receivers emit one Destroy per observer that saw them, late joiners receive no ghost Destroy, dropped acks resend only unacknowledged revocations, and shared-write faults still exit the room.",
   "input": {
     "topic": "0x02400000000013D7",
-    "faulting_wire": "0x10000011",
-    "adjacent_wire": "0x10000012",
+    "faulting_wire": "0x80000011",
+    "adjacent_wire": "0x80000012",
     "prior_team": 1,
     "assigned_team": 2,
     "state_burst": 1001

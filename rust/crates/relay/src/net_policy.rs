@@ -319,18 +319,13 @@ struct CidrRule {
 }
 
 /// Policy for child process creation attempts.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub enum ProcessPolicy {
     /// Unconditionally refuse all child processes (OpenWatch `policy_proc.cpp` default).
+    #[default]
     DenyAll,
     /// Refuse only basenames present in the lowercase blocklist.
     DenyBlocklist(Vec<String>),
-}
-
-impl Default for ProcessPolicy {
-    fn default() -> Self {
-        Self::DenyAll
-    }
 }
 
 impl ProcessPolicy {
@@ -560,6 +555,7 @@ impl NetPolicy {
         };
         let masked = base.masked(total_bits);
         let v4_loopback = PolicyAddr::from_ipv4_octets(127, 0, 0, 0);
+        let v4_unspec = PolicyAddr::from_ipv4_octets(0, 0, 0, 0);
         let v6_loopback = PolicyAddr::loopback_v6();
         let self_test = PolicyAddr::from_ipv4_octets(
             SELF_TEST_IPV4[0],
@@ -568,6 +564,7 @@ impl NetPolicy {
             SELF_TEST_IPV4[3],
         );
         if masked.same_prefix(&v4_loopback, total_bits.min(104))
+            || masked.same_prefix(&v4_unspec, total_bits.min(104))
             || masked.same_prefix(&v6_loopback, total_bits)
             || masked.same_prefix(&self_test, total_bits)
         {

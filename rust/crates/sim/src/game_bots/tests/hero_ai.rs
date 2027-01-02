@@ -163,6 +163,7 @@ fn choose_plan_respects_priority_and_stickiness() {
     ctx.health = 0.70;
     assert_eq!(choose_plan(&ctx), BotPlan::Revive);
 
+    ctx.was = BotPlan::Revive;
     ctx.has_revive_goal = false;
     ctx.health = 0.40;
     assert_eq!(choose_plan(&ctx), BotPlan::Cover);

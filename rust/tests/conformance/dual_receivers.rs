@@ -320,7 +320,8 @@ fn first_diff_if_mismatch(
 #[test]
 fn dual_receivers_independent_acks_and_baselines() {
     let fixture = load_fixture();
-    let schemas = Schemas::from_json("{}").expect("empty world schemas should parse");
+    let schemas = Schemas::from_json(r#"{"A7FBBD0C":{"21602":[]}}"#)
+        .expect("synthetic world schemas should parse");
     let spec_a = &fixture.endpoints[0];
     let spec_b = &fixture.endpoints[1];
     let spawn_tick = fixture.phases[0].tick;
@@ -331,11 +332,11 @@ fn dual_receivers_independent_acks_and_baselines() {
 
     let ord_a = obs_a
         .egress
-        .queue_reliable(EncodedMessage::from_bytes(vec![0x01, 0xA0]))
+        .queue_reliable(EncodedMessage::from_bytes(vec![1, 2]))
         .expect("queue reliable A");
     let ord_b = obs_b
         .egress
-        .queue_reliable(EncodedMessage::from_bytes(vec![0x01, 0xB0]))
+        .queue_reliable(EncodedMessage::from_bytes(vec![1, 2]))
         .expect("queue reliable B");
     assert_eq!(ord_a, 0);
     assert_eq!(ord_b, 0);
@@ -421,7 +422,8 @@ fn dual_receivers_independent_acks_and_baselines() {
 #[test]
 fn dual_receivers_old_generations_invisible_after_swap_late_join_and_destroy() {
     let fixture = load_fixture();
-    let schemas = Schemas::from_json("{}").expect("empty world schemas should parse");
+    let schemas = Schemas::from_json(r#"{"A7FBBD0C":{"21602":[]}}"#)
+        .expect("synthetic world schemas should parse");
     let spec_a = &fixture.endpoints[0];
     let spec_b = &fixture.endpoints[1];
 

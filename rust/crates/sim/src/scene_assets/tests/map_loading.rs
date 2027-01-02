@@ -106,31 +106,77 @@ fn weapon_queries_preserve_openings_in_the_prepared_combat_geometry() {
                 .map(|hit| hit.distance),
             expected
         );
-        for (radius, key) in [(0.2, "narrow_sweep_blocked"), (0.6, "wide_sweep_blocked")] {
+        // Per OpenWatch `internal/game/rayfilter`, map geometry sweeps on
+        // `projectile_wall` test the thin ray only regardless of radius.
+        for radius in [0.2, 0.6] {
             assert_eq!(
                 queries
                     .projectile_wall(origin, direction, 4.0, radius)
                     .unwrap()
                     .is_some(),
+                expected.is_some(),
+                "{} thin-ray ({radius})",
+                row["origin"],
+            );
+        }
+        // Radius sweeps on the expanded combat contact world still detect
+        // narrow vs wide openings accurately.
+        let sweeps = scene.combat_sweeps.as_ref().unwrap();
+        let start = origin.map(|v| v as f32);
+        let end = [
+            (origin[0] + direction[0] * 4.0) as f32,
+            (origin[1] + direction[1] * 4.0) as f32,
+            (origin[2] + direction[2] * 4.0) as f32,
+        ];
+        let zero_point = [[0.0f32; 3]];
+        for (radius, key) in [
+            (0.2f32, "narrow_sweep_blocked"),
+            (0.6f32, "wide_sweep_blocked"),
+        ] {
+            let probe = orpheus_collision::contact_gjk::sweep::MeshProbe {
+                points: &zero_point,
+                radius,
+                start,
+                end,
+                category,
+            };
+            assert_eq!(
+                sweeps.projectile_sweep(probe).unwrap().is_some(),
                 row[key].as_bool().unwrap(),
-                "{} ({radius})",
+                "{} sweep ({radius})",
                 row["origin"],
             );
         }
     }
 
     let gap = &input["small_projectile_gap"];
-    let origin = serde_json::from_value(gap["origin"].clone()).unwrap();
+    let origin: [f64; 3] = serde_json::from_value(gap["origin"].clone()).unwrap();
+    let sweeps = Arc::clone(scene.combat_sweeps.as_ref().unwrap());
     let (_, queries) = scene.bot_simulation();
+    let start = origin.map(|v| v as f32);
+    let end = [origin[0] as f32, origin[1] as f32, (origin[2] + 4.0) as f32];
+    let zero_point = [[0.0f32; 3]];
     for (key, blocked) in [("clear_radius", false), ("blocked_radius", true)] {
-        let radius = serde_json::from_value(gap[key].clone()).unwrap();
-        assert_eq!(
+        let radius: f32 = serde_json::from_value(gap[key].clone()).unwrap();
+        // Thin-ray `projectile_wall` always clears the gap per OpenWatch `rayfilter`.
+        assert!(
             queries
                 .projectile_wall(origin, [0.0, 0.0, 1.0], 4.0, radius)
                 .unwrap()
-                .is_some(),
+                .is_none(),
+            "{key} thin-ray"
+        );
+        let probe = orpheus_collision::contact_gjk::sweep::MeshProbe {
+            points: &zero_point,
+            radius,
+            start,
+            end,
+            category,
+        };
+        assert_eq!(
+            sweeps.projectile_sweep(probe).unwrap().is_some(),
             blocked,
-            "{key}"
+            "{key} sweep"
         );
     }
 }

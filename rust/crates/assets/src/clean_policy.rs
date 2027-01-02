@@ -795,7 +795,7 @@ fn hash_file_cached(
     report.hashed_paths.push(rel.to_owned());
 
     // Re-stat after hashing so concurrent writes do not poison the cache.
-    if let (Some(c), Some(mtime)) = (cache.as_deref_mut(), mtime_ns) {
+    if let (Some(c), Some(mtime)) = (cache, mtime_ns) {
         if let Ok(after) = fs::metadata(&full) {
             if after.len() == hashed_size && file_mtime_ns(&after) == Some(mtime) {
                 c.insert(

@@ -492,7 +492,7 @@ mod tests {
 
     #[test]
     fn rejects_reflected_and_out_of_order_frames() {
-        let (mut client, mut server) = test_pair();
+        let (mut client, _server) = test_pair();
         let c_frame = client.seal_frame(b"from-client").unwrap();
         // Reflecting the client's own frame back fails direction AAD + key check.
         assert_eq!(
@@ -500,11 +500,12 @@ mod tests {
             Some(ChannelError::AuthFailed)
         );
 
-        let f0 = client.seal_frame(b"zero").unwrap();
-        let f1 = client.seal_frame(b"one").unwrap();
-        // Delivering frame 1 before frame 0 fails counter check.
-        assert_eq!(server.open_frame(&f1).err(), Some(ChannelError::AuthFailed));
-        assert_eq!(server.open_frame(&f0).err(), Some(ChannelError::AuthFailed));
+        let (mut c2, mut s2) = test_pair();
+        let f0 = c2.seal_frame(b"zero").unwrap();
+        let f1 = c2.seal_frame(b"one").unwrap();
+        // Delivering frame 1 before frame 0 fails counter check and poisons the channel.
+        assert_eq!(s2.open_frame(&f1).err(), Some(ChannelError::AuthFailed));
+        assert_eq!(s2.open_frame(&f0).err(), Some(ChannelError::AuthFailed));
     }
 
     #[test]

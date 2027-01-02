@@ -472,8 +472,10 @@ fn authored_terrain_hull_contacts_early_without_widening_blast_visibility() {
     };
     assert_eq!(hit.entity, exposed);
     assert_eq!(hit.damage, input["splash_damage"].as_f64().unwrap());
-    assert_eq!(radii[0], input["terrain_radius"].as_f64().unwrap() as f32);
-    assert!(!radii[1..].is_empty() && radii[1..].iter().all(|&radius| radius == 0.0));
+    let terrain_radius = input["terrain_radius"].as_f64().unwrap() as f32;
+    assert_eq!(radii[0], terrain_radius);
+    assert_eq!(radii[1], terrain_radius);
+    assert!(!radii[2..].is_empty() && radii[2..].iter().all(|&radius| radius == 0.0));
 
     // With the same motion and no declared terrain hull, first contact
     // with this wall occurs in the next tick at the centreline crossing.

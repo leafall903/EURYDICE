@@ -1,8 +1,10 @@
 use super::*;
 use std::cell::RefCell;
 
+type AuditEntry = (String, String, BTreeMap<String, String>);
+
 struct RecordingAudit {
-    entries: RefCell<Vec<(String, String, BTreeMap<String, String>)>>,
+    entries: RefCell<Vec<AuditEntry>>,
     fail_with: Option<String>,
 }
 

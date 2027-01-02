@@ -75,10 +75,12 @@ pub fn find_aim_with_environment(
 /// The callback truncates the initial view segment before the first sweep and
 /// rejects candidate floor points inside barring volumes or below
 /// `barred_height`.
+type BarredFn<'a> = &'a dyn Fn([f64; 3], [f64; 3]) -> ([f64; 3], bool);
+
 pub fn find_aim_with_barred(
     scene: &dyn PlacementScene,
     query: &AimQuery,
-    barred: Option<&dyn Fn([f64; 3], [f64; 3]) -> ([f64; 3], bool)>,
+    barred: Option<BarredFn<'_>>,
 ) -> AimAnswer {
     let eye = V3::from_vec3f(query.eye);
     let mut reach = f64::from(query.reach);
@@ -155,7 +157,7 @@ pub fn find_aim_with_barred(
 struct AimFinder<'a> {
     scene: &'a dyn PlacementScene,
     query: &'a AimQuery,
-    barred: Option<&'a dyn Fn([f64; 3], [f64; 3]) -> ([f64; 3], bool)>,
+    barred: Option<BarredFn<'a>>,
     eye: V3,
     view: V3,
     radius: f64,
@@ -757,7 +759,8 @@ mod tests {
             "version": 1,
             "maps": {
                 "0x0800000000000001": {
-                    "barred_height": 0.5
+                    "barred_height": 0.5,
+                    "lethal_volumes": []
                 }
             }
         });

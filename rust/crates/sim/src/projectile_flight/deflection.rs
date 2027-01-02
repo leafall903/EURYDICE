@@ -239,20 +239,20 @@ mod tests {
         .unwrap()
         .with_direct_knockback(Some(kb));
         flight.script_entity = Some(0x7000_0456);
-        let deflector_point = [1.0, 1.0, 5.0];
+        let deflector_point = [0.0, 1.0, 5.0];
         let target = TargetPose {
-            feet: [1.0, 0.0, 5.0],
+            feet: [0.0, 0.0, 5.0],
             height: 2.0,
             radius: 0.3,
             eye: 1.6,
         };
         flight.set_contact_interceptors([7]);
         let end = flight
-            .advance(20, &[(7, target)], |_, _, _| Ok(None))
+            .advance(26, &[(7, target)], |_, _, _| Ok(None))
             .unwrap()
             .unwrap();
         assert_eq!(end.contact, Some(7));
-        assert!(flight.redirect(7, 1, deflector_point, [-1.0, 0.25, 0.0], 20));
+        assert!(flight.redirect(7, 1, deflector_point, [-1.0, 0.25, 0.0], 26));
         assert_eq!(flight.script_entity, Some(0x7000_0456));
         assert_eq!(flight.deflected_knockback_origin, Some(deflector_point));
         let imp = flight

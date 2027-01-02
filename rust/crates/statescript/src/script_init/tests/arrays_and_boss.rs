@@ -2564,6 +2564,13 @@ fn keyed_array_insert_enforces_linked_target_and_native_limit() {
     )
     .unwrap();
     let target = VarKey::Entity(100);
+    // Reset storage after startup's unlinked fixture pass so we verify the
+    // linked-target check below leaves the pre-existing keyed row untouched.
+    component
+        .machine
+        .snapshot
+        .variables
+        .insert(100, Value::Map(vec![(key_a.clone(), Value::Integer(1))]));
     component.machine.links.insert(
         target,
         vec![VariableLink {

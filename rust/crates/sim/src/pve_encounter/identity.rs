@@ -236,7 +236,7 @@ mod tests {
             "name": "",
             "manager": null,
             "weapons": [],
-            "graphs": [],
+            "graphs": [{"graph": 1, "m_75408640": 0}],
         });
         if let Some(has_92) = ctrl_has_92 {
             ctrl["component92_present"] = json!(has_92);
@@ -246,20 +246,42 @@ mod tests {
             "name": external_name,
             "manager": null,
             "weapons": [],
-            "graphs": [],
+            "graphs": [{"graph": 1, "m_75408640": 0}],
         });
+        let pairs = if hero_guid.is_some() {
+            json!({
+                "0x02E0000000000175": {
+                    "body": format!("0x{body_def:016X}"),
+                    "controller": format!("0x{ctrl_def:016X}")
+                }
+            })
+        } else {
+            json!({})
+        };
         let bundle = json!({
             "version": 1,
-            "graphs": [],
+            "graphs": [{
+                "index": 1,
+                "header": {
+                    "m_nodesBitCount": 1,
+                    "m_statesBitCount": 1,
+                    "m_remoteSyncNodesBitCount": 1,
+                    "m_syncVarsBitCount": 1
+                },
+                "fields": {},
+                "items": 0,
+                "nodes": [],
+                "states": [],
+                "entries": [],
+                "remote": [],
+                "sync_vars": [],
+                "containers": {},
+                "unknown_nodes": []
+            }],
             "bodies": {},
             "missing": [],
             "junkenstein": {
-                "pairs": {
-                    "0x02E0000000000175": {
-                        "body": format!("0x{body_def:016X}"),
-                        "controller": format!("0x{ctrl_def:016X}")
-                    }
-                },
+                "pairs": pairs,
                 "entities": {
                     format!("0x{body_def:016X}"): body,
                     format!("0x{ctrl_def:016X}"): ctrl
@@ -298,7 +320,15 @@ mod tests {
         assert!(npc_controller_create(0, 0x0400_0000_0000_184b, 1, 0x02e0_0000_0000_0175).is_err());
         assert!(npc_controller_create(1, 0, 1, 0x02e0_0000_0000_0175).is_err());
         assert!(npc_controller_create(1, 0x0400_0000_0000_184b, 1, 0).is_err());
-        assert!(npc_controller_create(1, 0x0400_0000_0000_184b, 2, 0x02e0_0000_0000_0175).is_err());
+        assert!(
+            npc_controller_create(
+                1,
+                0x0400_0000_0000_184b,
+                crate::game_instance::FREE_FOR_ALL_TEAM + 1,
+                0x02e0_0000_0000_0175
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -437,9 +467,14 @@ mod tests {
                             "m_syncVarsBitCount": 1
                         },
                         "fields": {},
-                        "items": 0,
+                        "items": 1,
                         "nodes": [{
-                            "index": 0,
+                            "pos": 0,
+                            "uid": 0,
+                            "rid": 0,
+                            "remote": -1,
+                            "server_only": true,
+                            "client_only": false,
                             "class": "STUStatescriptEntryGameMessage",
                             "state": null,
                             "fields": {

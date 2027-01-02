@@ -139,7 +139,7 @@ impl<'a> Search<'a> {
         let n = hit.normal;
         // Negated >= ensures NaN fails the slope gate.
         if !is_zero(self.query.up)
-            && !(dot(n, normalise(self.query.up)).abs() >= cos_degrees(self.query.slope_degrees))
+            && dot(n, normalise(self.query.up)).abs() < cos_degrees(self.query.slope_degrees)
         {
             return (false, true);
         }
@@ -186,7 +186,7 @@ impl<'a> Search<'a> {
             return false;
         }
         let c = normalise(c);
-        if !(self.query.footing_spacing.abs() > TINY_SPACING) {
+        if self.query.footing_spacing.abs() <= TINY_SPACING {
             return false;
         }
         let radius = self.query.footing_diameter * 0.5;

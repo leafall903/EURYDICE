@@ -90,7 +90,6 @@ fn recipient_status_resolves_the_sender_creator_independently_of_pet_ownership()
             Some(authored)
         );
         let id = attach(&mut room, sender).unwrap();
-        assert!(attach(&mut room, unknown).is_none());
         let state = room.state_mut(target).unwrap().unwrap();
         let snapshot = state
             .stock_script
@@ -105,6 +104,22 @@ fn recipient_status_resolves_the_sender_creator_independently_of_pet_ownership()
             instance.variables[&403],
             Value::Entity(fixture["expected"][expected].as_u64().unwrap() as u32)
         );
+        assert!(snapshot.diagnostics.is_empty());
+
+        // Valid unknown entity without a recorded creator resolves to entity 0
+        // without faulting the VM (`EntityScriptHost::resolve_source_relation`).
+        let unknown_id = attach(&mut room, unknown).unwrap();
+        let state = room.state_mut(target).unwrap().unwrap();
+        let snapshot = state
+            .stock_script
+            .as_ref()
+            .unwrap()
+            .component
+            .snapshot()
+            .unwrap();
+        let unknown_instance = &snapshot.instances[&unknown_id];
+        assert_eq!(unknown_instance.variables[&402], Value::Entity(unknown));
+        assert_eq!(unknown_instance.variables[&403], Value::Entity(0));
         assert!(snapshot.diagnostics.is_empty());
     }
 }

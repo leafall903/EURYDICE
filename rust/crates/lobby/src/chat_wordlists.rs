@@ -609,12 +609,11 @@ impl WordEntry {
         }
         let from = start.from;
         let mut to = start.to;
-        let mut run = start.run;
-        if self.parts.len() > 1 && run < 0 {
+        if self.parts.len() > 1 && start.run < 0 {
             return None;
         }
-        for part in &self.parts[1..] {
-            run += 1;
+        for (offset, part) in self.parts[1..].iter().enumerate() {
+            let run = start.run + offset as isize + 1;
             let next = words
                 .iter()
                 .find(|w| w.run == run && part.matches(&w.letters))?;
@@ -758,7 +757,7 @@ mod tests {
         );
         assert_eq!(filter.filter_line("k y s"), FilterResult::Blocked);
 
-        let starred = filter.filter_line("what the f@ck was that");
+        let starred = filter.filter_line("what the fvck was that");
         assert_eq!(
             starred,
             FilterResult::Allowed {

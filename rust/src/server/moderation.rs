@@ -99,6 +99,7 @@ pub(super) fn send_silence_notice(
 /// Cancel any active non-range match the offender is participating in and notify the
 /// other participants with Ranked `36313` (carrying only the offender's account ID).
 /// Never sends admin ban reasons to any client.
+#[allow(private_interfaces)]
 pub fn cancel_active_match_for_sanction(lobby: &Lobby, offender_lo: u32) -> (bool, Vec<u32>) {
     let (match_info, other_participants) = {
         let mut hub = lobby.social.lock().unwrap_or_else(|e| e.into_inner());
@@ -149,6 +150,7 @@ pub fn cancel_active_match_for_sanction(lobby: &Lobby, offender_lo: u32) -> (boo
 
 /// Disconnect an online account immediately (marking its session replaced) and return
 /// whether a live session was found.
+#[allow(private_interfaces)]
 pub fn kick_online_session(lobby: &Lobby, account_lo: u32) -> bool {
     let replaced = {
         let active = lobby.active.lock().unwrap_or_else(|e| e.into_inner());
@@ -164,6 +166,7 @@ pub fn kick_online_session(lobby: &Lobby, account_lo: u32) -> bool {
 
 /// Apply a ban to `account_name`, cancel any active non-range match with `36313`,
 /// and disconnect any active session.
+#[allow(private_interfaces)]
 pub fn apply_ban(
     lobby: &Lobby,
     account_name: &str,
@@ -182,6 +185,7 @@ pub fn apply_ban(
 
 /// Apply a temporary suspension to `account_name`, cancel any active non-range match
 /// with `36313`, and disconnect any active session.
+#[allow(private_interfaces)]
 pub fn apply_suspend(
     lobby: &Lobby,
     account_name: &str,
@@ -200,6 +204,7 @@ pub fn apply_suspend(
 }
 
 /// Apply a silence to `account_name` and push slot 4 (`41604`) + `20811` if online.
+#[allow(private_interfaces)]
 pub fn apply_silence(
     lobby: &Lobby,
     account_name: &str,

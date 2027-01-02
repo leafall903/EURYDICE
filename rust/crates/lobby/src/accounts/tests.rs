@@ -636,7 +636,7 @@ fn settlement_keys_separate_achievements_from_seasonal_challenges() {
 
     assert_eq!(p1.settle_achievements(&[ach_req]).unwrap().len(), 1);
     assert_eq!(
-        p1.settle_seasonal_challenges(&[ch_req.clone()])
+        p1.settle_seasonal_challenges(std::slice::from_ref(&ch_req))
             .unwrap()
             .len(),
         1
