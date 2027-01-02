@@ -46,6 +46,10 @@ const DERIVATION_SOURCES: &[(&str, &[&str])] = &[
     ("extra_bodies", &["src/heroes.rs"]),
     ("modes", &["src/modes.rs"]),
     ("workshop_names", &["src/workshop_names.rs"]),
+    (
+        "workshop_canned_strings",
+        &["src/workshop_canned_strings.rs"],
+    ),
     ("voice", &["src/voice.rs"]),
     (
         "lobby_templates",

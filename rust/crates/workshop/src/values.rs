@@ -11,7 +11,7 @@ use crate::{
 };
 
 /// Longest text a value may hold: `{0}{0}` in a loop would otherwise double it without end.
-const MAX_STRING_BYTES: usize = 4096;
+pub(crate) const MAX_STRING_BYTES: usize = 4096;
 
 /// Shorten `text` to at most `limit` bytes without splitting a letter.
 pub(crate) fn cut_to_bytes(text: &mut String, limit: usize) {

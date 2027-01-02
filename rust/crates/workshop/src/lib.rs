@@ -9,6 +9,7 @@
 mod array_vars;
 pub mod ast;
 mod bot_control;
+mod canned_strings;
 mod control_flow;
 mod hud;
 mod marks;
@@ -53,6 +54,7 @@ pub use ast::{
     WorkshopAction, WorkshopBinOp, WorkshopEventKind, WorkshopExpr, WorkshopModifyOp,
     WorkshopProgram, WorkshopRule, WorkshopTeamFilter, WorkshopUnaryOp, WorkshopWaitBehavior,
 };
+pub use canned_strings::{CannedStringError, CannedStrings};
 pub use hud::WorkshopHudView;
 pub use marks::{WorkshopEyeView, WorkshopMarkView, WorkshopOverlay};
 pub use names::{ScriptName, ScriptNameUse, ScriptNames};
