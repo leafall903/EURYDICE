@@ -2,6 +2,7 @@
 //! in-game team/match/group voice chat packet routing.
 
 pub mod event_envelope;
+pub mod wire_reel;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
