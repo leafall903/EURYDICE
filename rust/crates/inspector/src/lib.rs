@@ -27,6 +27,9 @@ const SCRIPT: &str = include_str!("../assets/debug.js");
 
 pub use control::{HostConsoleAction, HostConsoleHandler, HostConsoleReply};
 pub use event_publication::EventPublicationHandler;
+pub use orpheus_core::{
+    MAX_SWITCH_VALUE_BYTES, SwitchDescriptor, SwitchEntry, SwitchError, SwitchSet,
+};
 
 /// Geometry sampling and dual-collision comparison provider supplied by the
 /// host server so `orpheus-inspector` stays decoupled from simulation internals.
@@ -68,6 +71,7 @@ pub struct InspectorOptions {
     pub actors: Option<ActorsHandler>,
     pub workshop_hud: Option<WorkshopHudHandler>,
     pub workshop_view: Option<WorkshopViewHandler>,
+    pub switches: Option<Arc<SwitchSet>>,
 }
 
 pub struct DebugHttp {
@@ -167,6 +171,7 @@ impl DebugHttp {
             actors: options.actors,
             workshop_hud: options.workshop_hud,
             workshop_view: options.workshop_view,
+            switches: options.switches,
         });
         let (stop, shutdown) = mpsc::channel();
         let worker = thread::Builder::new()
@@ -215,6 +220,7 @@ struct Endpoint {
     actors: Option<ActorsHandler>,
     workshop_hud: Option<WorkshopHudHandler>,
     workshop_view: Option<WorkshopViewHandler>,
+    switches: Option<Arc<SwitchSet>>,
 }
 
 struct ParsedHeaders {
@@ -371,6 +377,13 @@ fn serve_single_request(
             return error_response(socket, "404 Not Found");
         };
         return event_publication::serve(socket, handler, method, route, headers, initial_body);
+    }
+
+    if switches::is_route(route) {
+        let Some(store) = endpoint.switches.as_deref() else {
+            return error_response(socket, "404 Not Found");
+        };
+        return switches::serve(socket, store, method, query, headers, initial_body);
     }
 
     match method {
@@ -947,6 +960,7 @@ fn respond_inner(
 
 mod control;
 mod event_publication;
+mod switches;
 
 #[cfg(test)]
 mod tests {

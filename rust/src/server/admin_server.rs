@@ -308,6 +308,68 @@ impl AdminServer {
         );
     }
 
+    /// Registers `switch.list`, `switch.get`, and audited `switch.set` acts
+    /// backed by `switches` (OpenWatch `internal/switches/switches.go` contract).
+    pub fn register_switch_acts(&self, switches: Arc<orpheus_core::SwitchSet>) {
+        let list_store = Arc::clone(&switches);
+        self.handle(
+            "switch.list",
+            Arc::new(move |_args| {
+                Ok(serde_json::json!({
+                    "switches": list_store.list(),
+                    "generation": list_store.generation(),
+                }))
+            }),
+        );
+
+        let get_store = Arc::clone(&switches);
+        self.handle(
+            "switch.get",
+            Arc::new(move |args| {
+                let Some(name) = args
+                    .get("name")
+                    .map(String::as_str)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return Err("missing switch name".to_owned());
+                };
+                if !get_store.is_registered(name) {
+                    return Err(orpheus_core::SwitchError::Unknown(name.to_owned()).to_string());
+                }
+                let value = get_store.get(name);
+                let set = value.is_some();
+                Ok(serde_json::json!({
+                    "name": name,
+                    "value": value.unwrap_or_default(),
+                    "set": set,
+                    "generation": get_store.generation(),
+                }))
+            }),
+        );
+
+        self.handle_audited(
+            "switch.set",
+            Arc::new(move |args| {
+                let Some(name) = args
+                    .get("name")
+                    .map(String::as_str)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return Err("missing switch name".to_owned());
+                };
+                let value = args.get("value").map_or("", String::as_str);
+                switches.set(name, value).map_err(|err| err.to_string())?;
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "name": name,
+                    "value": switches.lookup(name),
+                    "generation": switches.generation(),
+                }))
+            }),
+            vec!["name".to_owned(), "value".to_owned()],
+        );
+    }
+
     /// Registers documentation metadata for registered acts.
     pub fn describe(&self, docs: Vec<ActDoc>) -> Result<(), String> {
         let mut acts = self.state.acts.write().unwrap_or_else(|e| e.into_inner());
@@ -1097,5 +1159,57 @@ mod tests {
         assert!(!constant_time_eq(b"abcdef", b"abcdeg"));
         assert!(!constant_time_eq(b"abcdef", b"abcde"));
         assert!(constant_time_eq(b"", b""));
+    }
+
+    #[test]
+    fn switch_acts_list_get_set_reset_and_audit() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let audit_path = dir.path().join("audit.log");
+        let log = Arc::new(AuditLog::open(&audit_path).expect("open audit"));
+        let switches = Arc::new(orpheus_core::SwitchSet::with_descriptors([
+            orpheus_core::SwitchDescriptor::new("zeta", "last", ""),
+            orpheus_core::SwitchDescriptor::new("alpha", "first", "off"),
+        ]));
+        let cfg = AdminConfig::new(dir.path()).with_audit_log(Arc::clone(&log));
+        let server = AdminServer::new(cfg);
+        server.register_switch_acts(Arc::clone(&switches));
+        server.register_audit_acts(audit_path);
+
+        let mut handle = server.start_default().expect("start");
+
+        let list = call(dir.path(), "switch.list", None).expect("switch.list");
+        let entries = list["switches"].as_array().expect("switches array");
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0]["name"], "alpha");
+        assert_eq!(entries[1]["name"], "zeta");
+
+        let mut set_args = BTreeMap::new();
+        set_args.insert("name".to_owned(), "alpha".to_owned());
+        set_args.insert("value".to_owned(), "on".to_owned());
+        let set_res = call(dir.path(), "switch.set", Some(&set_args)).expect("switch.set");
+        assert_eq!(set_res["ok"], true);
+        assert_eq!(set_res["value"], "on");
+
+        let mut get_args = BTreeMap::new();
+        get_args.insert("name".to_owned(), "alpha".to_owned());
+        let get_res = call(dir.path(), "switch.get", Some(&get_args)).expect("switch.get");
+        assert_eq!(get_res["set"], true);
+        assert_eq!(get_res["value"], "on");
+
+        let mut bad_args = BTreeMap::new();
+        bad_args.insert("name".to_owned(), "missing".to_owned());
+        bad_args.insert("value".to_owned(), "1".to_owned());
+        let err = call(dir.path(), "switch.set", Some(&bad_args)).expect_err("unknown must fail");
+        assert!(err.to_string().contains("no such switch"));
+
+        let mut reset_args = BTreeMap::new();
+        reset_args.insert("name".to_owned(), "alpha".to_owned());
+        reset_args.insert("value".to_owned(), String::new());
+        let reset_res = call(dir.path(), "switch.set", Some(&reset_args)).expect("switch.set");
+        assert_eq!(reset_res["value"], "");
+        assert_eq!(switches.get("alpha"), None);
+
+        handle.stop();
+        log.close();
     }
 }
