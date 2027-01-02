@@ -1,6 +1,8 @@
 //! Killcam & Play of the Game (POTG) highlight recording/scoring and
 //! in-game team/match/group voice chat packet routing.
 
+pub mod event_envelope;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use crate::static_ray::Vec3;

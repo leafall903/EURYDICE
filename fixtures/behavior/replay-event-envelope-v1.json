@@ -1,0 +1,83 @@
+{
+  "header": {
+    "version": 1,
+    "world_generation": 7,
+    "recording_id": "offline-envelope-smoke-01",
+    "keyframe_interval_ticks": 63,
+    "max_events": 16
+  },
+  "records": [
+    {
+      "sequence": 1,
+      "world_generation": 7,
+      "tick": 10,
+      "payload": {
+        "kind": "Sample",
+        "data": {
+          "sample_index": 0,
+          "is_keyframe": true,
+          "entity_count": 2
+        }
+      }
+    },
+    {
+      "sequence": 2,
+      "world_generation": 7,
+      "tick": 10,
+      "payload": {
+        "kind": "Input",
+        "data": {
+          "entity": 1,
+          "command_sequence": 1,
+          "input_tick": 10,
+          "input_mask": 1,
+          "payload_bytes": 12
+        }
+      }
+    },
+    {
+      "sequence": 3,
+      "world_generation": 7,
+      "tick": 12,
+      "payload": {
+        "kind": "Sample",
+        "data": {
+          "sample_index": 1,
+          "is_keyframe": false,
+          "entity_count": 2
+        }
+      }
+    },
+    {
+      "sequence": 4,
+      "world_generation": 7,
+      "tick": 14,
+      "payload": {
+        "kind": "Gap",
+        "data": {
+          "first_missing_sequence": 4,
+          "last_missing_sequence": 4,
+          "dropped_count": 1,
+          "first_missing_tick": 14,
+          "last_missing_tick": 14,
+          "reason": "QueueFull"
+        }
+      }
+    },
+    {
+      "sequence": 5,
+      "world_generation": 7,
+      "tick": 16,
+      "payload": {
+        "kind": "Exit",
+        "data": {
+          "entity": 2,
+          "reason": "Disconnected",
+          "drained_through_tick": 15
+        }
+      }
+    }
+  ],
+  "gaps": [],
+  "next_sequence": 6
+}
