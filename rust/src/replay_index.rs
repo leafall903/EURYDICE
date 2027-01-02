@@ -1014,7 +1014,11 @@ fn remove_if_exists(path: &Path) -> io::Result<()> {
 
 fn remove_if_exists_best_effort(path: &Path) {
     if let Err(err) = remove_if_exists(path) {
-        orpheus_core::log::warn!("replay_index cleanup failed for {}: {err}", path.display());
+        orpheus_core::log_warn!(
+            "replay_index",
+            "cleanup failed for {}: {err}",
+            path.display()
+        );
     }
 }
 

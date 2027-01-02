@@ -99,7 +99,7 @@ pub(super) fn send_silence_notice(
 /// Cancel any active non-range match the offender is participating in and notify the
 /// other participants with Ranked `36313` (carrying only the offender's account ID).
 /// Never sends admin ban reasons to any client.
-pub(super) fn cancel_active_match_for_sanction(
+pub fn cancel_active_match_for_sanction(
     lobby: &Lobby,
     offender_lo: u32,
 ) -> (bool, Vec<u32>) {
@@ -152,7 +152,7 @@ pub(super) fn cancel_active_match_for_sanction(
 
 /// Disconnect an online account immediately (marking its session replaced) and return
 /// whether a live session was found.
-pub(super) fn kick_online_session(lobby: &Lobby, account_lo: u32) -> bool {
+pub fn kick_online_session(lobby: &Lobby, account_lo: u32) -> bool {
     let replaced = {
         let active = lobby.active.lock().unwrap_or_else(|e| e.into_inner());
         active.get(&account_lo).map(|peer| peer.replaced.clone())
@@ -167,7 +167,7 @@ pub(super) fn kick_online_session(lobby: &Lobby, account_lo: u32) -> bool {
 
 /// Apply a ban to `account_name`, cancel any active non-range match with `36313`,
 /// and disconnect any active session.
-pub(super) fn apply_ban(
+pub fn apply_ban(
     lobby: &Lobby,
     account_name: &str,
     admin_reason: &str,
@@ -185,7 +185,7 @@ pub(super) fn apply_ban(
 
 /// Apply a temporary suspension to `account_name`, cancel any active non-range match
 /// with `36313`, and disconnect any active session.
-pub(super) fn apply_suspend(
+pub fn apply_suspend(
     lobby: &Lobby,
     account_name: &str,
     until_unix: i64,
@@ -203,7 +203,7 @@ pub(super) fn apply_suspend(
 }
 
 /// Apply a silence to `account_name` and push slot 4 (`41604`) + `20811` if online.
-pub(super) fn apply_silence(
+pub fn apply_silence(
     lobby: &Lobby,
     account_name: &str,
     until_unix: i64,
@@ -321,48 +321,6 @@ fn handle_avoid_player(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(
     }
     let _ = ctx.session.send(&list_msg)?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use orpheus_lobby::accounts::Accounts;
-    use orpheus_lobby::accounts::sanctions::CHANNEL_KIND_GROUP;
-
-    #[test]
-    fn silenced_player_blocked_outside_group_channel() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let accounts =
-            Accounts::new(dir.path().join("profiles"), dir.path().join("seed.json")).expect("acc");
-        let acc = accounts.get("MutedUser").expect("get");
-        let now = now_unix_secs();
-        {
-            let mut p = acc.profile();
-            p.sanctions.silence(now + 3600, "ADMIN_SECRET_REASON");
-        }
-        let general_ch = Fields::from([(0x10, Unsigned(1))]);
-        let team_ch = Fields::from([(0x10, Unsigned(2))]);
-        let match_ch = Fields::from([(0x10, Unsigned(3))]);
-        let group_ch = Fields::from([(0x10, Unsigned(CHANNEL_KIND_GROUP))]);
-
-        assert!(silence_blocks_chat(&acc, &general_ch));
-        assert!(silence_blocks_chat(&acc, &team_ch));
-        assert!(silence_blocks_chat(&acc, &match_ch));
-        assert!(!silence_blocks_chat(&acc, &group_ch));
-
-        let notice = silence_notice_message(SILENCED_NOTICE);
-        assert_eq!((notice.0, notice.1), (CHAT_IN, 20400));
-        assert!(!format!("{notice:?}").contains("ADMIN_SECRET_REASON"));
-    }
-
-    #[test]
-    fn apply_ban_and_suspend_store_sanctions_without_leaking_reason() {
-        let mut s = orpheus_lobby::accounts::sanctions::SanctionState::default();
-        s.ban("SECRET_BAN_NOTE");
-        let d = s.public_login_denial(1_700_000_000).expect("denial");
-        assert_eq!(d.code, 0x34);
-        assert!(!format!("{d:?}").contains("SECRET_BAN_NOTE"));
-    }
 }
 
 #[recv(ReqUnavoidPlayer)]

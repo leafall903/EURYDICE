@@ -1253,7 +1253,7 @@ mod tests {
     #[test]
     fn process_blocklist_and_basename_extraction() {
         assert_eq!(
-            extract_program_basename("", r#""C:\Users\alice\App\WerFault.exe" -u -p 123"#),
+            extract_program_basename("", r#""C:\Program Files\Example\WerFault.exe" -u -p 123"#),
             "WerFault.exe"
         );
         assert_eq!(

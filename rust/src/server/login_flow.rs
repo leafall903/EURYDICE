@@ -196,7 +196,7 @@ pub(super) fn post_login_messages(
         msgs.extend(
             profile
                 .sanctions
-                .restriction_messages(now_unix, current_season),
+                .restriction_messages(now_unix, current_season.number as i64),
         );
         msgs.push(profile.sanctions.letters_43000(now_unix));
         let avoid_list = profile.avoid_state.avoided_list_20821(now_unix);

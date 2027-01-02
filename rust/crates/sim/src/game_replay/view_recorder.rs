@@ -1156,7 +1156,7 @@ mod tests {
                 expected: 2,
             })
         );
-        rec.commit_frame(2, 10, &[], false).expect("tick 10");
+        let _ = rec.commit_frame(2, 10, &[], false).expect("tick 10");
         assert_eq!(
             rec.commit_frame(2, 9, &[], false),
             Err(ViewRecorderError::TickRegression {

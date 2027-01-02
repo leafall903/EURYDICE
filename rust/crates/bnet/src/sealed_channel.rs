@@ -148,7 +148,8 @@ pub fn derive_channel_keys(
 
 /// RFC 5869 HKDF-SHA256 expanding to `OKM_SIZE` (72) bytes.
 fn hkdf_sha256(ikm: &[u8], salt: &[u8], info: &[u8]) -> Result<[u8; OKM_SIZE], ChannelError> {
-    let mut extract = <HmacSha256 as Mac>::new_from_slice(salt).map_err(|_| ChannelError::KeyLength)?;
+    let mut extract =
+        <HmacSha256 as Mac>::new_from_slice(salt).map_err(|_| ChannelError::KeyLength)?;
     extract.update(ikm);
     let prk = extract.finalize().into_bytes();
 
@@ -159,7 +160,8 @@ fn hkdf_sha256(ikm: &[u8], salt: &[u8], info: &[u8]) -> Result<[u8; OKM_SIZE], C
     let mut counter: u8 = 1;
 
     while written < OKM_SIZE {
-        let mut expand = <HmacSha256 as Mac>::new_from_slice(&prk).map_err(|_| ChannelError::KeyLength)?;
+        let mut expand =
+            <HmacSha256 as Mac>::new_from_slice(&prk).map_err(|_| ChannelError::KeyLength)?;
         if has_prev {
             expand.update(&prev);
         }
