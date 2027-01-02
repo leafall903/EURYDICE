@@ -683,43 +683,53 @@ impl RoomScriptWorld<'_> {
                 .unwrap_or(0),
             frame => frame,
         };
-        let cooldown_key = (criterion, generation);
-        let global_key = (0, generation);
-        if tick > 0
-            && self.subject_comp().is_some_and(|sub| {
-                sub.voice_cooldowns
-                    .get(&cooldown_key)
-                    .is_some_and(|&last| tick.saturating_sub(last) < 90)
-                    || sub
-                        .voice_cooldowns
-                        .get(&global_key)
-                        .is_some_and(|&last| tick.saturating_sub(last) < 120)
-            })
-        {
-            return;
-        }
-        if let Some((cue, listeners)) = frame.actor_voice_request_with_audience(
+        let Some((cue, listeners)) = frame.actor_voice_request_with_audience(
             speaker,
             ActorVoiceQuery::Criterion(criterion),
             subject,
             audience,
             choose,
-        ) {
-            let queued = self.requests_mut().is_some_and(|outbox| {
-                outbox.script_requests.queue_speaker_cue(
-                    frame,
-                    site.entity,
-                    speaker,
-                    &listeners,
-                    cue,
-                )
-            });
-            if queued && tick > 0 {
-                if let Some(sub) = self.subject_comp_mut() {
-                    sub.voice_cooldowns
-                        .retain(|_, last| tick.saturating_sub(*last) < 120);
-                    sub.voice_cooldowns.insert(cooldown_key, tick);
-                    sub.voice_cooldowns.insert(global_key, tick);
+        ) else {
+            return;
+        };
+        let listener_key =
+            |listener: u32| generation.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ u64::from(listener);
+        let listeners: Vec<u32> = if tick > 0 {
+            let Some(sub) = self.subject_comp() else {
+                return;
+            };
+            listeners
+                .into_iter()
+                .filter(|&listener| {
+                    let key = listener_key(listener);
+                    !sub.voice_cooldowns
+                        .get(&(criterion, key))
+                        .is_some_and(|&last| tick.saturating_sub(last) < 90)
+                        && !sub
+                            .voice_cooldowns
+                            .get(&(0, key))
+                            .is_some_and(|&last| tick.saturating_sub(last) < 120)
+                })
+                .collect()
+        } else {
+            listeners
+        };
+        if listeners.is_empty() {
+            return;
+        }
+        let queued = self.requests_mut().is_some_and(|outbox| {
+            outbox
+                .script_requests
+                .queue_speaker_cue(frame, site.entity, speaker, &listeners, cue)
+        });
+        if queued && tick > 0 {
+            if let Some(sub) = self.subject_comp_mut() {
+                sub.voice_cooldowns
+                    .retain(|_, last| tick.saturating_sub(*last) < 120);
+                for &listener in &listeners {
+                    let key = listener_key(listener);
+                    sub.voice_cooldowns.insert((criterion, key), tick);
+                    sub.voice_cooldowns.insert((0, key), tick);
                 }
             }
         }

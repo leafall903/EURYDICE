@@ -16,6 +16,7 @@ const DEFAULT_VOICE_DURATION_SECS: f64 = 1.8;
 // Named .078 stimuli and .0D8 criteria from the 104319 voice catalog.
 pub const STIMULUS_HERO_SELECT: u64 = 0x0ee0_0000_0000_002b;
 pub const STIMULUS_RESPAWN: u64 = 0x0ee0_0000_0000_002c;
+pub const STIMULUS_BATTLE_OPENING: u64 = 0x0ee0_0000_0000_0013;
 pub const STIMULUS_HELLO: u64 = 0x0ee0_0000_0000_01cf;
 pub const STIMULUS_THANKS: u64 = 0x0ee0_0000_0000_01d0;
 pub const STIMULUS_FALL_SCREAM: u64 = 0x0ee0_0000_0000_001e;

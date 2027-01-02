@@ -22,7 +22,17 @@ impl RoomSimulation {
                             if delta > 1e-6 {
                                 self.apply_mod_heal(entity, delta);
                             } else if delta < -1e-6 {
-                                self.apply_mod_direct_damage(entity, 0, -delta, tick, now);
+                                self.apply_mod_direct_damage_with_options(
+                                    entity,
+                                    0,
+                                    -delta,
+                                    tick,
+                                    now,
+                                    crate::vitals::DamageOptions {
+                                        armor_rule: crate::vitals::ArmorRule::Ignore,
+                                        health_floor: None,
+                                    },
+                                );
                             }
                         }
                     }
@@ -928,6 +938,25 @@ impl RoomSimulation {
         tick: u32,
         now: Duration,
     ) {
+        self.apply_mod_direct_damage_with_options(
+            wire,
+            source,
+            amount,
+            tick,
+            now,
+            crate::vitals::DamageOptions::default(),
+        );
+    }
+
+    pub(super) fn apply_mod_direct_damage_with_options(
+        &mut self,
+        wire: u32,
+        source: u32,
+        amount: f64,
+        tick: u32,
+        now: Duration,
+        options: crate::vitals::DamageOptions,
+    ) {
         let death = Death {
             time: now.as_secs_f64(),
             frame: tick,
@@ -936,7 +965,7 @@ impl RoomSimulation {
         if let Some(id) = self.player_handle_for_wire(wire) {
             let victim_team = self.player_body(id).map_or(0, |s| s.team);
             if let Some((owner, outcome, health)) =
-                self.damage_player_body_by_wire(id, amount, death, None)
+                self.damage_player_body_with_options(id, amount, death, None, options)
             {
                 self.events_mut().scripted_health.extend(health);
                 if outcome.dealt > 0.0 || outcome.killed {
@@ -960,14 +989,8 @@ impl RoomSimulation {
             let result = self.world.get_mut::<BotState>(entity).and_then(|state| {
                 let state = state.into_inner();
                 let team = state.bot.spawn.team;
-                let dmg = Self::damage_bot_with_hit_options(
-                    state,
-                    amount,
-                    death,
-                    now,
-                    None,
-                    crate::vitals::DamageOptions::default(),
-                )?;
+                let dmg =
+                    Self::damage_bot_with_hit_options(state, amount, death, now, None, options)?;
                 if dmg.killed && state.respawn_at.is_none() {
                     state.respawn_at = Some(now.saturating_add(BOT_RESPAWN_TIME));
                 }

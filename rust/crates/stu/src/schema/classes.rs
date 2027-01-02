@@ -119,6 +119,8 @@ pub const NATIVE_ACTOR_HEALTH_RATIO: &str = "STU_DB742151";
 pub const NATIVE_EQUIPPED_COSMETIC: &str = "STU_E72F6348";
 /// Native query returning player on-fire / score metric.
 pub const NATIVE_ON_FIRE_METRIC: &str = "STU_EB216A0B";
+/// Native query returning actor death/respawn branch flag.
+pub const NATIVE_ACTOR_DEATH_BRANCH: &str = "STU_68F68CD7";
 /// Native query returning actor grounding / contact state.
 pub const NATIVE_ACTOR_GROUNDED: &str = "STU_ED45C5E8";
 /// Native query returning owner ability secondary target.

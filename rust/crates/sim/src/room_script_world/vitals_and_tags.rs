@@ -708,11 +708,52 @@ impl RoomScriptWorld<'_> {
         let Some(sub) = self.subject_comp() else {
             return false;
         };
-        if site.entity != sub.entity || effect.entity != sub.entity {
+        if site.entity != sub.entity {
             return false;
         }
-        self.tags_mods_mut()
-            .is_some_and(|t| t.target_tag_effects.apply(effect, active))
+        if effect.entity == sub.entity {
+            return self
+                .tags_mods_mut()
+                .is_some_and(|t| t.target_tag_effects.apply(effect, active));
+        }
+        // Allow a summoned pet status script (e.g., Zarya Particle/Projected Barrier
+        // applying tag 0x0B50 to its protected body) to apply or revoke a TargetTagEffect
+        // on its owner or attached carrier entity.
+        let authorized = self
+            .world
+            .get::<crate::game_combat::deployables::RoomPet>(self.subject)
+            .is_some_and(|pet| pet.authorizes_target_tag_for(effect.entity));
+        if !authorized {
+            return false;
+        }
+        let Some(actors) = self
+            .world
+            .get_resource::<crate::game_combat::RoomActorsIndexResource>()
+        else {
+            return false;
+        };
+        if let Some(&player_ecs) = actors.players_by_wire.get(&effect.entity) {
+            return self
+                .world
+                .get_mut::<crate::game_combat::PlayerBodyState>(player_ecs)
+                .and_then(|mut p| {
+                    p.runtime
+                        .as_mut()
+                        .map(|r| r.set_external_target_tag_effect(effect, active))
+                })
+                .is_some();
+        }
+        let target_ecs = actors
+            .by_wire
+            .get(&effect.entity)
+            .or_else(|| actors.pet_entities.get(&effect.entity))
+            .copied();
+        let Some(target_ecs) = target_ecs else {
+            return false;
+        };
+        self.world
+            .get_mut::<super::components::ScriptTagsAndModsComponent>(target_ecs)
+            .is_some_and(|mut t| t.target_tag_effects.apply(effect, active))
     }
 
     pub(super) fn ecs_set_combat_mod(&mut self, site: Site, entry: Option<CombatModEntry>) -> bool {

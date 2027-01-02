@@ -359,6 +359,15 @@ impl WorldDelivery {
         message: &Message,
     ) -> io::Result<()> {
         if !self.can_handle_game_message() {
+            #[cfg(feature = "inspector")]
+            if crate::owner_trace::playtest_enabled() {
+                crate::owner_trace::playtest(format_args!(
+                    "hero-pick event=defer owner={:08x} tick={tick} team={} ready={} can_handle=false",
+                    self.owner,
+                    viewer.team,
+                    self.world_started(),
+                ));
+            }
             self.defer_hero_pick(scene.heroes(), now, message.clone());
             return Ok(());
         }
@@ -377,6 +386,13 @@ impl WorldDelivery {
                 .body
                 .is_some_and(|body| body.id.entity == message.entity)
         {
+            #[cfg(feature = "inspector")]
+            if crate::owner_trace::playtest_enabled() {
+                crate::owner_trace::playtest(format_args!(
+                    "hero-pick event=drop-entity owner={:08x} msg_entity={:08x} tick={tick}",
+                    self.owner, message.entity,
+                ));
+            }
             return Ok(());
         }
         enum HeroSelectAction {
@@ -411,11 +427,25 @@ impl WorldDelivery {
                     .simulation()
                     .can_use_hero(self.owner, &hero, queued_role, category)
                 {
+                    #[cfg(feature = "inspector")]
+                    if crate::owner_trace::playtest_enabled() {
+                        crate::owner_trace::playtest(format_args!(
+                            "hero-pick event=rejected-rule owner={:08x} hero={:016x} team={} role={queued_role:?} cat={category}",
+                            self.owner, hero.guid, viewer.team,
+                        ));
+                    }
                     return Ok(());
                 }
                 self.assembly_selection_reset = false;
                 let assembling = scene.selected_phase() == Some(MatchPhase::Assemble);
                 if scene.holds_assembly_spawn(viewer.team) {
+                    #[cfg(feature = "inspector")]
+                    if crate::owner_trace::playtest_enabled() {
+                        crate::owner_trace::playtest(format_args!(
+                            "hero-pick event=held-assembly owner={:08x} hero={:016x} team={} assembling={assembling}",
+                            self.owner, hero.guid, viewer.team,
+                        ));
+                    }
                     self.assembly_choice = Some(hero.guid);
                     self.assembly_confirmed = assembling;
                     return self.queue_controller(scene, tick, true, Some(hero.guid));
@@ -574,6 +604,21 @@ impl WorldDelivery {
             })
             || self.mode.data_in_flight()
         {
+            #[cfg(feature = "inspector")]
+            if crate::owner_trace::playtest_enabled()
+                && scene.selected_phase() != Some(MatchPhase::Assemble)
+                && self.owner == 0xa000_0b00
+                && tick % 64 == 0
+            {
+                crate::owner_trace::playtest(format_args!(
+                    "assembly-wait owner={:08x} tick={tick} partial={} sel={:?} view={:?} mode_in_flight={}",
+                    self.owner,
+                    self.input.has_partial_command(),
+                    scene.selected_phase(),
+                    self.custom_mode_view.map(|(p, _)| p),
+                    self.mode.data_in_flight(),
+                ));
+            }
             return Ok(());
         }
         if self.body.is_some_and(|body| body.hero == guid) {

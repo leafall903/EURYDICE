@@ -1181,7 +1181,33 @@ impl RoomScriptWorld<'_> {
         // The current controller is bound before the owner's first spatial
         // sample. This host has no separate controller variable store yet.
         if entity == sub.controller && entity != sub.entity && valid_entity(entity) {
+            if matches!(
+                id,
+                crate::game_controller::PICKED_HERO | crate::game_controller::CURRENT_HERO
+            ) {
+                if let Some(hero) = self
+                    .spatial_frame()
+                    .and_then(|frame| frame.actor_hero(sub.entity))
+                {
+                    return Some(Value::Asset(hero));
+                }
+            }
             return Some(Value::Null);
+        }
+        // Foreign player controllers (e.g., Sombra's Hack graph 0x0B1F reading
+        // `entity_variable(caster_controller, PICKED_HERO)` on the victim body).
+        if entity != sub.entity && valid_entity(entity) {
+            if let Some(frame) = self.spatial_frame() {
+                if let Some(body) = frame.controller_body(entity) {
+                    if matches!(
+                        id,
+                        crate::game_controller::PICKED_HERO | crate::game_controller::CURRENT_HERO
+                    ) {
+                        return Some(frame.actor_hero(body).map_or(Value::Null, Value::Asset));
+                    }
+                    return Some(Value::Null);
+                }
+            }
         }
         if entity != GAME_MODE_ENTITY {
             if let Some(value) = self.owner_input().and_then(|o| {

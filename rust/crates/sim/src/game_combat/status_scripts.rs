@@ -256,8 +256,22 @@ impl RoomSimulation {
 
     pub(super) fn run_status_script(&mut self, wire: u32, op: StatusScriptOp<'_>) -> Option<u16> {
         match self.try_status_script(wire, op) {
-            Some(Ok(id)) => id,
+            Some(Ok(id)) => {
+                #[cfg(feature = "inspector")]
+                if crate::owner_trace::playtest_enabled() {
+                    crate::owner_trace::playtest(format_args!(
+                        "status-script event=ok target={wire:08x} instance={id:?}"
+                    ));
+                }
+                id
+            }
             Some(Err(err)) => {
+                #[cfg(feature = "inspector")]
+                if crate::owner_trace::playtest_enabled() {
+                    crate::owner_trace::playtest(format_args!(
+                        "status-script event=err target={wire:08x} err={err:?}"
+                    ));
+                }
                 orpheus_core::log_warn!(
                     "status_scripts",
                     "status script on {wire:08X} rolled back: {err}"

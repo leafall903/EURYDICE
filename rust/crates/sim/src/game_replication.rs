@@ -420,6 +420,13 @@ pub trait OwnerBodyRuntime: Send + Sync {
 
     fn set_ult_charge_inhibited(&mut self, _inhibited: bool) {}
 
+    fn set_external_target_tag_effect(
+        &mut self,
+        _effect: crate::script_init::TargetTagEffect,
+        _active: bool,
+    ) {
+    }
+
     fn is_ult_active(&self) -> bool {
         false
     }

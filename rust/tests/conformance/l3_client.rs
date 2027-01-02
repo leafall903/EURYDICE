@@ -743,7 +743,12 @@ impl L3SoloSession {
             return L3Result::fail("SETUP_FAILED", format!("SETUP_FAILED: {e}"));
         }
         let debug_addr = self.sess().debug_addr;
-        let pets_before = read_room_pets(debug_addr).len();
+        let pets_before_list = read_room_pets(debug_addr);
+        let pets_before = pets_before_list.len();
+        let before_ids: std::collections::HashSet<u64> = pets_before_list
+            .iter()
+            .filter_map(|p| p["entity"].as_u64())
+            .collect();
         let mut q_dn = false;
         let mut w_dn = false;
         let mut l_dn = false;
@@ -752,6 +757,7 @@ impl L3SoloSession {
         let mut tire_start: Option<[f32; 3]> = None;
         let mut tire_max_disp_xz = 0.0_f32;
         let mut tire_min_y = f32::INFINITY;
+        let mut tracked_tire_id: Option<u64> = None;
         let cands = self.active_trace_addrs();
         let trace = match record_closed_loop_trace_with_opts(
             self.sess(),
@@ -759,19 +765,32 @@ impl L3SoloSession {
             start_pos,
             Some(100.0),
             true,
-            2800,
+            3000,
             |ms, g| {
                 tap_key_once(g, ms, 80, 220, VK_Q, SC_Q, &mut q_dn);
-                tap_key_once(g, ms, 1100, 2350, VK_W, SC_W, &mut w_dn);
-                hold_mouse_once(g, ms, 2450, 2600, false, &mut l_dn);
-                // Sample live RIP-Tire pet BEFORE LMB detonation at 2450ms.
-                if (300..=2420).contains(&ms) && ms.saturating_sub(last_poll_ms) >= 80 {
+                tap_key_once(g, ms, 1100, 2650, VK_W, SC_W, &mut w_dn);
+                hold_mouse_once(g, ms, 2700, 2850, false, &mut l_dn);
+                // Sample live RIP-Tire pet BEFORE LMB detonation at 2700ms.
+                if (300..=2660).contains(&ms) && ms.saturating_sub(last_poll_ms) >= 80 {
                     last_poll_ms = ms;
                     let pets = read_room_pets(debug_addr);
                     if pets.len() > peak_pets {
                         peak_pets = pets.len();
                     }
-                    if let Some(pet) = pets.last() {
+                    let tire = tracked_tire_id
+                        .and_then(|id| pets.iter().find(|p| p["entity"].as_u64() == Some(id)))
+                        .or_else(|| {
+                            pets.iter().find(|p| {
+                                !p["possessed_by"].is_null()
+                                    || p["entity"]
+                                        .as_u64()
+                                        .is_some_and(|id| !before_ids.contains(&id))
+                            })
+                        });
+                    if let Some(pet) = tire {
+                        if tracked_tire_id.is_none() {
+                            tracked_tire_id = pet["entity"].as_u64();
+                        }
                         if let Some(p) = pet["position"].as_array() {
                             if p.len() == 3 {
                                 let pos = [
@@ -1058,10 +1077,14 @@ impl L3SoloSession {
             return L3Result::fail(
                 "VISUAL_SPATIAL_MISMATCH",
                 format!(
-                    "BARRIER_O4_MISMATCH matched={} mean={:.1}cm (>20.0) max={:.1}cm (>50.0)",
+                    "BARRIER_O4_MISMATCH addr={:#x} matched={} p95={:.1}cm mean={:.1}cm (>20.0) max={:.1}cm (>50.0) cli_xz={:.2}m srv_xz={:.2}m",
+                    sum.best_addr,
                     sum.aligned_o4.matched_samples,
+                    sum.aligned_o4.p95_err_cm,
                     sum.aligned_o4.mean_err_cm,
-                    sum.aligned_o4.max_err_cm
+                    sum.aligned_o4.max_err_cm,
+                    sum.client_peak_xz,
+                    sum.server_peak_xz,
                 ),
             );
         }

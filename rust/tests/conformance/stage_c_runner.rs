@@ -685,7 +685,7 @@ fn run_12p_concurrency_case(
             evidence: format!("start_custom_game failed: {e}"),
         };
     }
-    let mut clients = Vec::with_capacity(12);
+    let mut pending: Vec<(LobbyClient, GameClient, u64)> = Vec::with_capacity(12);
     for (i, mut lobby) in lobbies.into_iter().enumerate() {
         let (handoff, port) = match lobby.receive_handoff(Duration::from_secs(20)) {
             Ok(pair) => pair,
@@ -711,7 +711,7 @@ fn run_12p_concurrency_case(
                 };
             }
         };
-        let mut game = match GameClient::connect(game_addr, &handoff, Arc::clone(game_schemas)) {
+        let game = match GameClient::connect(game_addr, &handoff, Arc::clone(game_schemas)) {
             Ok(g) => g,
             Err(e) => {
                 return StageCCase {
@@ -729,16 +729,114 @@ fn run_12p_concurrency_case(
             2 => crate::roster::hero_guid("zarya"),
             _ => crate::roster::hero_guid("wrecking_ball"),
         };
-        let _ = (game.send_pick_hero(hero)).ok();
-        if game.wait_until_spawned(Duration::from_secs(12)).is_ok() {
+        pending.push((lobby, game, hero));
+    }
+    // Wait for controllers, pick heroes, and spawn all 12 clients concurrently
+    // so early players do not push the match into Assemble before client 11 picks.
+    let mut picked = vec![false; pending.len()];
+    let mut spawned = vec![false; pending.len()];
+    let spawn_deadline = Instant::now() + Duration::from_secs(55);
+    while Instant::now() < spawn_deadline {
+        let mut all_spawned = true;
+        for (i, ((_l, game, hero), (did_pick, is_spawned))) in pending
+            .iter_mut()
+            .zip(picked.iter_mut().zip(spawned.iter_mut()))
+            .enumerate()
+        {
+            if let Err(err) = game.poll_drain() {
+                eprintln!("[stage_c 12P] client {i} spawn poll_drain: {err}");
+            }
+            if !*did_pick && game.telemetry.local_controller.is_some() {
+                *did_pick = true;
+                if let Err(err) = game.send_pick_hero(*hero) {
+                    eprintln!("[stage_c 12P] client {i} send_pick_hero: {err}");
+                }
+            }
+            if !*is_spawned {
+                if let Some(ctrl) = game.telemetry.local_controller {
+                    if let Some(body) = game
+                        .telemetry
+                        .entities
+                        .get(&ctrl)
+                        .and_then(|e| e.possessed_body)
+                    {
+                        if body != 0 {
+                            game.cmd_seq = game.telemetry.server_tick.saturating_add(1);
+                            *is_spawned = true;
+                        }
+                    }
+                }
+            }
+            if !*is_spawned {
+                all_spawned = false;
+                if let Err(err) = game.send_reliable_only() {
+                    eprintln!("[stage_c 12P] client {i} keepalive: {err}");
+                }
+            } else if let Err(err) = game.send_frame_with_messages(0, 0, 0, 0, 0) {
+                eprintln!("[stage_c 12P] client {i} idle frame: {err}");
+            }
+            let _ = i;
+        }
+        if all_spawned {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    let mut clients: Vec<(LobbyClient, GameClient)> = Vec::with_capacity(pending.len());
+    for (i, ((lobby, game, hero), is_spawned)) in pending.into_iter().zip(spawned).enumerate() {
+        if is_spawned {
             clients.push((lobby, game));
+        } else {
+            eprintln!(
+                "[stage_c 12P] client {i} (hero={hero:#x}) failed to spawn within 20s (tick={}, frames={}, ctrl={:?}, ents={})",
+                game.telemetry.server_tick,
+                game.telemetry.frames_received,
+                game.telemetry.local_controller,
+                game.telemetry.entities.len()
+            );
         }
     }
     let spawned_count = clients.len();
+    let start_ticks: Vec<u32> = clients
+        .iter_mut()
+        .map(|(_l, c)| {
+            if let Err(err) = c.poll_drain() {
+                eprintln!("[stage_c 12P] initial poll_drain: {err}");
+            }
+            c.telemetry.server_tick
+        })
+        .collect();
     let mut pump_errors = 0usize;
-    for (_l, c) in &mut clients {
-        if let Err(err) = c.pump_ticks(20, BTN_PRIMARY, 0, 127, 49152, 0) {
-            eprintln!("[stage_c 12P] pump_ticks failed: {err}");
+    let pump_deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < pump_deadline {
+        let mut all_done = true;
+        for ((_l, c), &start) in clients.iter_mut().zip(start_ticks.iter()) {
+            if c.telemetry.server_tick.saturating_sub(start) < 20 {
+                all_done = false;
+            }
+            if let Err(err) = c.send_frame_with_messages(BTN_PRIMARY, 0, 127, 49152, 0) {
+                eprintln!("[stage_c 12P] send failed: {err}");
+                pump_errors += 1;
+            }
+        }
+        if all_done {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(16));
+        for (_l, c) in &mut clients {
+            if let Err(err) = c.poll_drain() {
+                eprintln!("[stage_c 12P] poll_drain failed: {err}");
+                pump_errors += 1;
+            }
+        }
+    }
+    for (i, ((_l, c), &start)) in clients.iter().zip(start_ticks.iter()).enumerate() {
+        let advanced = c.telemetry.server_tick.saturating_sub(start);
+        if advanced < 20 {
+            eprintln!(
+                "[stage_c 12P] client {i} timed out: server_tick advanced {advanced}/20 (start={start}, now={})",
+                c.telemetry.server_tick
+            );
             pump_errors += 1;
         }
     }

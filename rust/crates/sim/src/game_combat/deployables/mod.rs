@@ -280,6 +280,10 @@ impl RoomPet {
             .then_some(self.authored_owner.unwrap_or(self.owner))
     }
 
+    pub(crate) fn authorizes_target_tag_for(&self, target: u32) -> bool {
+        self.owner == target || self.pet_owner() == Some(target) || self.attach == Some(target)
+    }
+
     pub(super) fn presentation_movement(&self) -> Movement {
         self.control_mover
             .as_ref()

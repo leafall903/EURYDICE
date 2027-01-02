@@ -168,6 +168,20 @@ impl RoomSpatialFrame {
             ActorVoiceQuery::EquippedEffect(effect) => catalog.equipped_options(hero, skin, effect),
             ActorVoiceQuery::Stimulus(stimulus) => catalog.stimulus_options(hero, skin, stimulus),
         }?;
+        let ally_heroes: Vec<u64> = self
+            .candidates
+            .iter()
+            .filter(|cand| cand.entity != source && team.is_some() && team == cand.team)
+            .filter_map(|cand| self.script_targets.get(&cand.entity)?.voice.map(|(h, _)| h))
+            .collect();
+        let ctx = crate::actor_voice::VoiceContext {
+            map: self.map_guid,
+            target_hero: subject
+                .and_then(|wire| self.script_targets.get(&wire)?.voice.map(|(hero, _)| hero)),
+            ally_heroes: &ally_heroes,
+            ..Default::default()
+        };
+        let (stimulus, line) = options.choose_with_context(&ctx, choose)?;
         let mut listeners: Vec<_> = match explicit_audience {
             Some(audience) => {
                 let mut seen = HashSet::with_capacity(audience.len());
@@ -184,10 +198,9 @@ impl RoomSpatialFrame {
                     .collect()
             }
             None => {
-                let team_only = matches!(
-                    query,
-                    ActorVoiceQuery::Criterion(_) | ActorVoiceQuery::OwnerDeath(_)
-                );
+                let team_only = matches!(query, ActorVoiceQuery::OwnerDeath(_))
+                    || (matches!(query, ActorVoiceQuery::Criterion(_))
+                        && stimulus == crate::actor_voice::STIMULUS_BATTLE_OPENING);
                 self.candidates
                     .iter()
                     .filter(|listener| {
@@ -211,20 +224,6 @@ impl RoomSpatialFrame {
         if listeners.is_empty() || listeners.len() > RoomCue::MAX_TARGETS {
             return None;
         }
-        let ally_heroes: Vec<u64> = self
-            .candidates
-            .iter()
-            .filter(|cand| cand.entity != source && team.is_some() && team == cand.team)
-            .filter_map(|cand| self.script_targets.get(&cand.entity)?.voice.map(|(h, _)| h))
-            .collect();
-        let ctx = crate::actor_voice::VoiceContext {
-            map: self.map_guid,
-            target_hero: subject
-                .and_then(|wire| self.script_targets.get(&wire)?.voice.map(|(hero, _)| hero)),
-            ally_heroes: &ally_heroes,
-            ..Default::default()
-        };
-        let (stimulus, line) = options.choose_with_context(&ctx, choose)?;
         Some((
             RoomCue {
                 stimulus,

@@ -923,9 +923,10 @@ impl GameClient {
                 if pkt.kind == KIND_FRAME && !pkt.payload.is_empty() {
                     self.decode_world_frame(&pkt.payload)?;
                     let _ = (self.send_packet(ACK, Vec::new())).ok();
-                    return Ok(true);
                 }
-                Ok(false)
+                // Return Ok(true) for any received datagram so poll_drain keeps
+                // draining until WouldBlock instead of stopping on control ACKs.
+                Ok(true)
             }
             Err(e)
                 if e.kind() == std::io::ErrorKind::WouldBlock
@@ -963,7 +964,10 @@ impl GameClient {
         yaw: u16,
         pitch: i16,
     ) -> Result<(), String> {
-        let _ = (self.poll_drain()).ok();
+        let mut last_poll_err: Option<String> = None;
+        if let Err(err) = self.poll_drain() {
+            last_poll_err = Some(err);
+        }
         let start_tick = self.telemetry.server_tick;
         let deadline = Instant::now() + Duration::from_millis(u64::from(ticks) * 60 + 2500);
         while self.telemetry.server_tick.saturating_sub(start_tick) < ticks
@@ -971,12 +975,14 @@ impl GameClient {
         {
             self.send_frame_with_messages(buttons, move_x, move_y, yaw, pitch)?;
             std::thread::sleep(Duration::from_millis(16));
-            let _ = (self.poll_drain()).ok();
+            if let Err(err) = self.poll_drain() {
+                last_poll_err = Some(err);
+            }
         }
         let elapsed = self.telemetry.server_tick.saturating_sub(start_tick);
         if elapsed < ticks {
             return Err(format!(
-                "pump_ticks timed out: server_tick advanced {elapsed}/{ticks} (start={start_tick}, now={})",
+                "pump_ticks timed out: server_tick advanced {elapsed}/{ticks} (start={start_tick}, now={}, last_poll_err={last_poll_err:?})",
                 self.telemetry.server_tick
             ));
         }
@@ -1799,12 +1805,13 @@ fn extract_entity(fields: &Fields, key: u32) -> Option<u32> {
 
 fn skip_projectile_launches(reader: &mut BitReader<'_>) -> usize {
     fn escape(r: &mut BitReader<'_>, short: usize, long: usize) -> Option<()> {
-        if r.bit().ok()? {
+        if !r.bit().ok()? {
             let _ = r.bits(short).ok()?;
-        } else if r.bit().ok()? {
-            let _ = r.bits(long).ok()?;
         } else {
-            let _ = r.bits(32).ok()?;
+            let mid = r.bits(long).ok()?;
+            if mid == (1u64 << long) - 1 {
+                let _ = r.bits(32).ok()?;
+            }
         }
         Some(())
     }
@@ -1860,6 +1867,9 @@ fn skip_projectile_launches(reader: &mut BitReader<'_>) -> usize {
                     }
                 }
             }
+        } else {
+            // A shot record with no entity IDs still represents one launched shot.
+            launched += 1;
         }
     }
     launched

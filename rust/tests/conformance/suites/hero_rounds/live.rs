@@ -285,11 +285,14 @@ fn arrange(
     let [idle] = others.as_slice() else {
         return Err("expected one idle player".into());
     };
+    // Move the idle player away from the lane FIRST so its capsule does not
+    // block the new caster's teleport to `from` during the same tick.
+    // If another actor currently occupies `waiting` (e.g. a peer still at its
+    // spawn point), move that actor toward the lane first so `waiting` is clear.
     let mut actions = vec![format!(
         "{{kind='reset_cooldowns',entity={}}}",
         v.caster.entity
     )];
-    actions.push(teleport(idle.entity, waiting));
     if key == Key::Ultimate {
         actions.push(format!(
             "{{kind='set_ult_charge',entity={},percent=100.0}}",
@@ -350,6 +353,127 @@ fn arrange(
         actions.push(health(actor.entity, hp));
         setup.push((point, hp));
     }
+    let actors_now = Room::load(rig)?.actors()?;
+    let waiting_blockers: Vec<Actor> = [v.caster, v.ally, v.enemy]
+        .into_iter()
+        .filter(|a| horizontal(a.position, waiting) < 2.5)
+        .collect();
+    if !waiting_blockers.is_empty() {
+        let dir = [target[0] - from[0], target[2] - from[2]];
+        let staging_candidates = [
+            from,
+            ally,
+            enemy,
+            [from[0] + dir[0] * 0.5, from[1], from[2] + dir[1] * 0.5],
+            [from[0] - dir[0] * 0.75, from[1], from[2] - dir[1] * 0.75],
+            [from[0] + dir[0] * 1.35, from[1], from[2] + dir[1] * 1.35],
+            [from[0] - dir[1] * 0.6, from[1], from[2] + dir[0] * 0.6],
+            [from[0] + dir[1] * 0.6, from[1], from[2] - dir[0] * 0.6],
+        ];
+        let mut moves = Vec::new();
+        let mut reserved: Vec<[f32; 3]> = actors_now
+            .iter()
+            .filter(|a| !waiting_blockers.iter().any(|b| b.entity == a.entity))
+            .map(|a| a.position)
+            .collect();
+        for b in &waiting_blockers {
+            let dst = staging_candidates
+                .into_iter()
+                .find(|p| reserved.iter().all(|r| horizontal(*p, *r) >= 1.8))
+                .unwrap_or(from);
+            reserved.push(dst);
+            moves.push(teleport(b.entity, dst));
+        }
+        once(rig, &moves)?;
+        wait_for(rig, seats, "waiting spawn to clear", |_, room| {
+            room.actors().is_ok_and(|actors| {
+                actors
+                    .iter()
+                    .all(|a| a.entity == idle.entity || horizontal(a.position, waiting) >= 2.5)
+            })
+        })?;
+        rig.clear_lua_mod()?;
+    }
+    if horizontal(idle.position, from) <= 12. || horizontal(idle.position, target) <= 12. {
+        once(rig, &[teleport(idle.entity, waiting)])?;
+        wait_for(rig, seats, "idle player to leave the test lane", |_, room| {
+            room.actors().is_ok_and(|actors| {
+                actors.iter().any(|a| {
+                    a.entity == idle.entity
+                        && horizontal(a.position, from) > 12.
+                        && horizontal(a.position, target) > 12.
+                })
+            })
+        })
+        .map_err(|err| {
+            let cur = Room::load(rig).ok().and_then(|r| {
+                r.actors()
+                    .ok()
+                    .and_then(|actors| actors.into_iter().find(|a| a.entity == idle.entity))
+            });
+            format!(
+                "{err} (idle entity={} cur={:?} waiting={waiting:?} from={from:?} target={target:?})",
+                idle.entity,
+                cur.map(|a| (a.position, a.alive, a.buttons))
+            )
+        })?;
+        rig.clear_lua_mod()?;
+    }
+    // Stage any actor that would block another participant's destination
+    // (e.g. a 2-swap between `from` and `front` when changing seats).
+    let actors_after_idle = Room::load(rig)?.actors()?;
+    let conflicts: Vec<Actor> = [(v.caster, from), (v.ally, ally), (v.enemy, enemy)]
+        .into_iter()
+        .flat_map(|(moving, dst)| {
+            actors_after_idle.iter().copied().filter(move |other| {
+                other.entity != moving.entity && horizontal(other.position, dst) < 1.8
+            })
+        })
+        .fold(Vec::new(), |mut acc, a| {
+            if !acc.iter().any(|x| x.entity == a.entity) {
+                acc.push(a);
+            }
+            acc
+        });
+    if !conflicts.is_empty() {
+        let dir = [target[0] - from[0], target[2] - from[2]];
+        let staging_candidates = [
+            [from[0] - dir[1] * 0.9, from[1], from[2] + dir[0] * 0.9],
+            [from[0] + dir[1] * 0.9, from[1], from[2] - dir[0] * 0.9],
+            [from[0] - dir[0] * 0.9, from[1], from[2] - dir[1] * 0.9],
+            [from[0] + dir[0] * 1.6, from[1], from[2] + dir[1] * 1.6],
+            [from[0] - dir[1] * 1.5, from[1], from[2] + dir[0] * 1.5],
+            [from[0] + dir[1] * 1.5, from[1], from[2] - dir[0] * 1.5],
+        ];
+        let mut moves = Vec::new();
+        let mut reserved: Vec<[f32; 3]> = actors_after_idle
+            .iter()
+            .filter(|a| !conflicts.iter().any(|c| c.entity == a.entity))
+            .map(|a| a.position)
+            .collect();
+        reserved.extend([from, ally, enemy]);
+        for c in &conflicts {
+            let dst = staging_candidates
+                .into_iter()
+                .find(|p| reserved.iter().all(|r| horizontal(*p, *r) >= 1.8))
+                .unwrap_or(staging_candidates[0]);
+            reserved.push(dst);
+            moves.push(teleport(c.entity, dst));
+        }
+        once(rig, &moves)?;
+        wait_for(rig, seats, "test lane destinations to clear", |_, room| {
+            room.actors().is_ok_and(|actors| {
+                [(v.caster, from), (v.ally, ally), (v.enemy, enemy)]
+                    .into_iter()
+                    .all(|(moving, dst)| {
+                        actors.iter().all(|other| {
+                            other.entity == moving.entity || horizontal(other.position, dst) >= 1.8
+                        })
+                    })
+            })
+        })?;
+        rig.clear_lua_mod()?;
+    }
     once(rig, &actions)?;
     wait_for(rig, seats, "placement, health and charge", |v, _| {
         [v.caster, v.ally, v.enemy]
@@ -361,6 +485,29 @@ fn arrange(
                     && (actor.health - hp).abs() < 1.
             })
             && (key != Key::Ultimate || v.caster.ult_charge.is_some_and(|n| n >= 99.))
+    })
+    .map_err(|err| {
+        if let Ok(room) = Room::load(rig) {
+            if let Ok(Some(v)) = seats.players(rig, &room) {
+                return format!(
+                    "{err} (caster pos={:?} target={:?} hp={:.1}/{:.1} ult={:?}; ally pos={:?} target={:?} hp={:.1}/{:.1}; enemy pos={:?} target={:?} hp={:.1}/{:.1})",
+                    v.caster.position,
+                    setup[0].0,
+                    v.caster.health,
+                    setup[0].1,
+                    v.caster.ult_charge,
+                    v.ally.position,
+                    setup[1].0,
+                    v.ally.health,
+                    setup[1].1,
+                    v.enemy.position,
+                    setup[2].0,
+                    v.enemy.health,
+                    setup[2].1,
+                );
+            }
+        }
+        err
     })?;
     rig.clear_lua_mod()?;
     // Drain setup packets before measuring the action. Require two clean
@@ -575,8 +722,15 @@ fn fire(
     if last.is_none_or(|tick| tick < cast.2) {
         return Err("wire frame clock stalled".into());
     }
-    for _ in 0..4 {
+    for _ in 0..12 {
         pump(rig, |_| (0, 0, 0))?;
+        let room = Room::load(rig)?;
+        seen.record_objects(
+            room.objects(),
+            &prior,
+            owner,
+            &rig.wire_peers[observer].game.telemetry,
+        );
     }
     if let Some(shot) = comparison {
         seen.test_shots = Some([shot.normal, shot.measured(rig)?]);
@@ -594,6 +748,14 @@ fn fire(
         (before.enemy.entity, c.entity)
     };
     for viewer in [observer, seats.enemy] {
+        // Ensure any newly switched body Create/Component 26 packet has drained.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if rig.assert_team_coloring(viewer, &[side0], &[side1]).is_ok() {
+                break;
+            }
+            pump(rig, |_| (0, 0, 0))?;
+        }
         rig.assert_team_coloring(viewer, &[side0], &[side1])?;
     }
     Ok(seen)
@@ -699,6 +861,7 @@ pub(super) fn play(
         match verdict {
             Ok(()) => report.push(format!("{label} PASS {observation}")),
             Err(reason) => {
+                eprintln!("[hero_rounds] {label} FAIL {reason} {observation}");
                 report.push(format!("{label} FAIL {reason} {observation}"));
                 errors.push(format!("{label} {reason}"));
             }

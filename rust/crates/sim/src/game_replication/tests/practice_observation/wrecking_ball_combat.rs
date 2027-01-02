@@ -380,7 +380,8 @@ fn prepared_wrecking_ball_fireball_swings_into_enemy_for_damage_and_knockback() 
     let mut max_tier = 0i64;
     let mut saw_boost = false;
     let mut entered_fireball = false;
-    let mut fireball_hits = Vec::new();
+    let mut fireball_hits: Vec<(u32, f64)> = Vec::new();
+    let mut pit_kills: Vec<(u32, f64)> = Vec::new();
     let mut bot_moved = 0.0_f64;
     let mut placed_bot_at = None;
     let mut bot_origin = None;
@@ -517,11 +518,19 @@ fn prepared_wrecking_ball_fireball_swings_into_enemy_for_damage_and_knockback() 
             .unwrap();
         for cue in room.take_player_cues() {
             if cue.owner == viewer.entity {
-                if let crate::game_combat_messages::CombatNotice::Hit { target, dealt, .. } =
-                    cue.notice
+                if let crate::game_combat_messages::CombatNotice::Hit {
+                    target,
+                    dealt,
+                    killed,
+                    ..
+                } = cue.notice
                 {
                     if target == bot {
-                        fireball_hits.push((step, dealt));
+                        if killed && !fireball_hits.is_empty() && step >= fireball_hits[0].0 + 30 {
+                            pit_kills.push((step, dealt));
+                        } else {
+                            fireball_hits.push((step, dealt));
+                        }
                     }
                 }
             }
@@ -533,7 +542,7 @@ fn prepared_wrecking_ball_fireball_swings_into_enemy_for_damage_and_knockback() 
         }
     }
     eprintln!(
-        "WB Fireball probe: max_speed={max_speed:.2} max_tier={max_tier} saw_boost={saw_boost} entered_fireball={entered_fireball} placed_bot_at={placed_bot_at:?} hits={fireball_hits:?} bot_moved={bot_moved:.3}m"
+        "WB Fireball probe: max_speed={max_speed:.2} max_tier={max_tier} saw_boost={saw_boost} entered_fireball={entered_fireball} placed_bot_at={placed_bot_at:?} hits={fireball_hits:?} pit_kills={pit_kills:?} bot_moved={bot_moved:.3}m"
     );
     assert!(
         entered_fireball,

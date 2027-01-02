@@ -126,6 +126,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             .and_then(pool_number)
             .filter(|w| w.is_finite() && *w > 0.0)
         else {
+            self.report(site, Issue::UnsupportedField("recall history window"));
             return Ok(());
         };
         if !self
@@ -157,6 +158,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             .and_then(pool_number)
             .filter(|f| f.is_finite() && *f > 0.0)
         else {
+            self.report(site, Issue::UnsupportedField("recall lookback duration"));
             return Ok(());
         };
         let Some(duration_secs) = self
@@ -169,6 +171,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             .and_then(pool_number)
             .filter(|f| f.is_finite() && *f > 0.0)
         else {
+            self.report(site, Issue::UnsupportedField("recall rewind duration"));
             return Ok(());
         };
         if self

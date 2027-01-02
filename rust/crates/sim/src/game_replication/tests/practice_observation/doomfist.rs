@@ -12,6 +12,7 @@ struct Trial {
 #[derive(Default)]
 struct Impact {
     notices: Vec<(u32, f64)>,
+    pit_kills: Vec<(u32, f64)>,
     health_before: f64,
     health_after: f64,
     max_rise: f64,
@@ -390,12 +391,20 @@ fn exercise_target(trial: Trial, selected: Option<&str>) -> Impact {
         for cue in room.take_player_cues() {
             if cue.owner == OWNER {
                 if let crate::game_combat_messages::CombatNotice::Hit {
-                    target: bot, dealt, ..
+                    target: bot,
+                    dealt,
+                    killed,
+                    ..
                 } = cue.notice
                 {
                     if bot == target && dealt > 0.0 {
                         assert!(step >= press, "target hit before the ability was pressed");
-                        impact.notices.push((step, dealt));
+                        if killed && !impact.notices.is_empty() && step >= impact.notices[0].0 + 30
+                        {
+                            impact.pit_kills.push((step, dealt));
+                        } else {
+                            impact.notices.push((step, dealt));
+                        }
                         let dx = pos[0] - caster_pos[0];
                         let dz = pos[2] - caster_pos[2];
                         let length = dx.hypot(dz);

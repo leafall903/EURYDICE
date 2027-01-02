@@ -507,6 +507,16 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
             .snapshot(self.tags_mods().base_target_tags.as_ref())
     }
 
+    fn set_external_target_tag_effect(
+        &mut self,
+        effect: crate::script_init::TargetTagEffect,
+        active: bool,
+    ) {
+        self.tags_mods_mut()
+            .target_tag_effects
+            .apply(effect, active);
+    }
+
     fn target_filter_flags(&self) -> Option<u64> {
         Some(self.own_filter_flags())
     }

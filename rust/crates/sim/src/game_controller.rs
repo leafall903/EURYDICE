@@ -20,7 +20,7 @@ const SELECT_SHOWN: u32 = 31435;
 pub(crate) const CURRENT_HERO: u32 = 940;
 const TARGET_PICKER_ENTITY: u32 = 25456;
 const PICKED: u32 = 2114;
-const PICKED_HERO: u32 = 13161;
+pub(crate) const PICKED_HERO: u32 = 13161;
 const OBJECTIVE_TEXT: u32 = 8975;
 const OBJECTIVE_COLOR_TEAM: u32 = 6999;
 
