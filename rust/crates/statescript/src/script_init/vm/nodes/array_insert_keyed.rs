@@ -152,7 +152,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
     /// Index and `m_addOnlyIfUnique` are ignored when `m_key` is set, matching
     /// OpenWatch `0x1b6b7fb..0x1b6b96e`. `m_value` is evaluated once as a single
     /// entry defaulting to `Value::Integer(0)`.
-    pub(super) fn insert_array_keyed(
+    pub(in crate::script_init) fn insert_array_keyed(
         &mut self,
         id: u16,
         node: &Node,

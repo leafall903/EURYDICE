@@ -411,6 +411,7 @@ pub fn compare_scene_baselines(
     }
     if baseline.seed != candidate.seed {
         return Ok(SceneCompareReport::SeedMismatch {
+            scene_id: baseline.scene_id,
             expected_seed: baseline.seed,
             actual_seed: candidate.seed,
         });

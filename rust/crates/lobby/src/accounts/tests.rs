@@ -1,3 +1,6 @@
+use super::achievement_settlement::{
+    ChallengeGrantRequest, SettlementKeyKind, settlement_report_key,
+};
 use super::*;
 use serde_json::json;
 

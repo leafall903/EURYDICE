@@ -1442,7 +1442,7 @@ impl Component {
     }
 
     /// Active collision-animation clip gated by `Hidden` and `Invisible` states.
-    pub fn collision_clip(&self, now_ms: u64) -> Option<CollisionClip> {
+    pub fn collision_clip(&self, now_ms: u64) -> Option<super::CollisionClip> {
         self.machine.collision_anim.active_clip(now_ms)
     }
 }

@@ -31,12 +31,12 @@ impl Mover {
             gravity_scale: self.pose.gravity,
             ..*self.effective_base()
         };
-        let world = Arc::clone(self.body.world());
+        let world = self.body.world();
         // Pass no stale `landing_recovery` or `previous_support` so the probe evaluates
         // strictly the post-teleport / post-relocation surface.
         let probe = self.probe.probe_body(
             rays,
-            &world,
+            world,
             &self.body,
             &settings,
             ProbePose {

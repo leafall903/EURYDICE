@@ -142,10 +142,7 @@ impl CorrectionHistory {
     ///
     /// OpenWatch provenance: `internal/game/mover/parent.go` (`HeldOn`).
     pub fn set_held_on(&mut self, parent: u32, sub: u32, local: [f64; 3], faced: bool) {
-        let Some(last) = self.poses.back_mut() else {
-            return;
-        };
-        let Some(frame) = last.frame else {
+        let Some(frame) = self.poses.back().and_then(|last| last.frame) else {
             return;
         };
         let prev_state = self
@@ -154,6 +151,9 @@ impl CorrectionHistory {
             .checked_sub(2)
             .and_then(|idx| self.poses.get(idx))
             .and_then(|prev| Some((prev.frame?, prev.air_ticks)));
+        let Some(last) = self.poses.back_mut() else {
+            return;
+        };
         let follows =
             prev_state.is_some_and(|(prev_frame, _)| prev_frame.saturating_add(1) == frame);
         let held_air_ticks = if faced {

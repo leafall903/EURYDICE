@@ -4423,13 +4423,13 @@ fn teleport_onto_and_off_moving_platform_relinks_parent_same_tick() {
     let rays = TriangleIndex::new(
         tris.iter()
             .copied()
-            .map(|points| SceneTriangle {
-                points,
+            .map(|vertices| SceneTriangle {
+                vertices,
                 mask: category,
                 surface: 0,
-            })
-            .collect(),
-    );
+            }),
+    )
+    .unwrap();
     let platform = platform_slab_mesh(8.0, 12.0, 0.5, -2.0, 2.0, category);
     let world = Arc::new(
         ContactWorld::new(vec![
@@ -4503,13 +4503,13 @@ fn relocation_off_moving_platform_clears_parent_and_carry_remainder_same_tick() 
     let rays = TriangleIndex::new(
         tris.iter()
             .copied()
-            .map(|points| SceneTriangle {
-                points,
+            .map(|vertices| SceneTriangle {
+                vertices,
                 mask: category,
                 surface: 0,
-            })
-            .collect(),
-    );
+            }),
+    )
+    .unwrap();
     let platform = platform_slab_mesh(-2.0, 2.0, 0.5, -2.0, 2.0, category);
     let world = Arc::new(
         ContactWorld::new(vec![
@@ -4559,10 +4559,11 @@ fn teleport_between_two_moving_platforms_switches_parent_same_tick() {
     };
     let category = 0x18;
     let rays = TriangleIndex::new(vec![SceneTriangle {
-        points: [[-20.0, 0.0, -20.0], [-20.0, 0.0, 20.0], [20.0, 0.0, -20.0]],
+        vertices: [[-20.0, 0.0, -20.0], [-20.0, 0.0, 20.0], [20.0, 0.0, -20.0]],
         mask: category,
         surface: 0,
-    }]);
+    }])
+    .unwrap();
     let platform_a = platform_slab_mesh(-2.0, 2.0, 0.5, -2.0, 2.0, category);
     let platform_b = platform_slab_mesh(8.0, 12.0, 0.5, -2.0, 2.0, category);
     let world = Arc::new(
