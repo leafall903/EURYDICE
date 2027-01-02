@@ -388,10 +388,10 @@ impl ClientViewShadow {
             self.apply_chunk_and_edges(id, sent);
         }
 
-        if let Some(movement) = &update.movement
-            && let Some(entity) = self.entities.get_mut(&id)
-        {
-            entity.position = Some(movement.position.map(|axis| axis as f32));
+        if let Some(movement) = &update.movement {
+            if let Some(entity) = self.entities.get_mut(&id) {
+                entity.position = Some(movement.position.map(|axis| axis as f32));
+            }
         }
     }
 

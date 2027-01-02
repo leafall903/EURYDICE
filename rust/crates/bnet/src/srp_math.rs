@@ -262,9 +262,9 @@ impl MontCtx {
     /// CIOS Montgomery multiplication: returns `a * b * R^-1 mod modulus`.
     fn mont_mul(&self, a: &U3072, b: &U3072) -> U3072 {
         let mut t = [0u64; LIMBS + 2];
-        for i in 0..LIMBS {
+        for &limb in &a.0 {
             let mut carry: u128 = 0;
-            let ai = u128::from(a.0[i]);
+            let ai = u128::from(limb);
             for (j, slot) in t.iter_mut().enumerate().take(LIMBS) {
                 let prod = u128::from(*slot) + ai * u128::from(b.0[j]) + carry;
                 *slot = prod as u64;
