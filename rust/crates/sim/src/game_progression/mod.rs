@@ -11,7 +11,9 @@ use std::{
 mod onfire_table;
 
 pub use onfire_table::{
-    GAME_ONFIRE_FILE, GAME_ONFIRE_VERSION, OnFireTable, OnFireToast, STAT_EVENT_ASSIST_SHARE_A,
+    GAME_ONFIRE_FILE, GAME_ONFIRE_VERSION, ON_FIRE_DECAY_PER_SEC, ON_FIRE_EXIT_THRESHOLD,
+    ON_FIRE_IDLE_DELAY_SECS, ON_FIRE_MAX_SCORE, ON_FIRE_MIN_BURN_SECS, ON_FIRE_THRESHOLD,
+    OnFireConfig, OnFireState, OnFireTable, OnFireToast, STAT_EVENT_ASSIST_SHARE_A,
     STAT_EVENT_ASSIST_SHARE_B, STAT_EVENT_CAPTURE_POINT, STAT_EVENT_DEFENSIVE_ASSIST,
     STAT_EVENT_ELIMINATION, STAT_EVENT_HEALING_DONE, STAT_EVENT_KILL_SHARE,
     STAT_EVENT_OBJECTIVE_DEFENSE, STAT_EVENT_OFFENSIVE_ASSIST, STAT_EVENT_PAYLOAD,
@@ -34,12 +36,6 @@ use crate::{
 };
 
 pub const MULTIKILL_WINDOW_SECS: f64 = 3.0;
-
-pub const ON_FIRE_THRESHOLD: f32 = 250.0;
-pub const ON_FIRE_EXIT_THRESHOLD: f32 = 200.0;
-pub const ON_FIRE_MAX_SCORE: f32 = 350.0;
-pub const ON_FIRE_DECAY_PER_SEC: f32 = 5.0;
-pub const ON_FIRE_IDLE_DELAY_SECS: f64 = 3.0;
 pub const ASSIST_WINDOW_SECS: f64 = 5.0;
 pub use orpheus_content::game_progression::{
     CareerEventKey, CareerMatchRecord, CareerParticipant, HeroCareerDelta, MatchXpBreakdown,
@@ -113,71 +109,6 @@ impl PopupBucket {
             return Some(emit);
         }
         None
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct OnFireState {
-    pub score: f32,
-    pub threshold: f32,
-    pub on_fire: bool,
-    pub last_gain_secs: f64,
-    pub total_on_fire_secs: f64,
-    pub last_published_score: f32,
-    pub last_published_on_fire: bool,
-}
-
-impl Default for OnFireState {
-    fn default() -> Self {
-        Self {
-            score: 0.0,
-            threshold: ON_FIRE_THRESHOLD,
-            on_fire: false,
-            last_gain_secs: 0.0,
-            total_on_fire_secs: 0.0,
-            last_published_score: 0.0,
-            last_published_on_fire: false,
-        }
-    }
-}
-
-impl OnFireState {
-    /// Add fire points and return `true` if the player just transitioned into On-Fire.
-    pub fn add_score(&mut self, points: f32, now_secs: f64) -> bool {
-        if !points.is_finite() || points <= 0.0 {
-            return false;
-        }
-        let was_on_fire = self.on_fire;
-        self.score = (self.score + points).min(ON_FIRE_MAX_SCORE);
-        self.last_gain_secs = now_secs;
-        if self.score >= self.threshold {
-            self.on_fire = true;
-        }
-        !was_on_fire && self.on_fire
-    }
-
-    /// Decay idle fire score and return `true` if the HUD meter or flame flag needs publishing.
-    pub fn tick(&mut self, dt_secs: f64, now_secs: f64) -> bool {
-        if dt_secs <= 0.0 || !dt_secs.is_finite() {
-            return false;
-        }
-        if self.on_fire {
-            self.total_on_fire_secs += dt_secs;
-        }
-        if self.score > 0.0 && now_secs - self.last_gain_secs >= ON_FIRE_IDLE_DELAY_SECS {
-            self.score = (self.score - ON_FIRE_DECAY_PER_SEC * dt_secs as f32).max(0.0);
-            if self.on_fire && self.score < ON_FIRE_EXIT_THRESHOLD {
-                self.on_fire = false;
-            }
-        }
-        self.on_fire != self.last_published_on_fire
-            || (self.score - self.last_published_score).abs() >= 1.0
-            || (self.score == 0.0 && self.last_published_score > 0.0)
-    }
-
-    pub fn mark_published(&mut self) {
-        self.last_published_score = self.score;
-        self.last_published_on_fire = self.on_fire;
     }
 }
 
@@ -430,13 +361,18 @@ pub struct MatchScoreboard {
 
 impl MatchScoreboard {
     /// Attach a derived `game_onfire_174.json` table to drive event weights,
-    /// per-hero overrides, and toast batching parameters.
+    /// per-hero overrides, toast batching parameters, and optional burn-hold config.
     pub fn set_onfire_table(&mut self, table: Arc<OnFireTable>) {
+        if let Some(cfg) = table.config() {
+            for board in self.players.values_mut() {
+                board.on_fire.apply_config(cfg);
+            }
+        }
         self.onfire_table = Some(table);
     }
 
     pub fn with_onfire_table(mut self, table: Arc<OnFireTable>) -> Self {
-        self.onfire_table = Some(table);
+        self.set_onfire_table(table);
         self
     }
 
@@ -451,7 +387,11 @@ impl MatchScoreboard {
     pub fn load_onfire_table(&mut self, path: impl AsRef<Path>) -> io::Result<bool> {
         let table = OnFireTable::load_optional(path)?;
         let loaded = table.is_some();
-        self.onfire_table = table.map(Arc::new);
+        if let Some(table) = table {
+            self.set_onfire_table(Arc::new(table));
+        } else {
+            self.onfire_table = None;
+        }
         Ok(loaded)
     }
     pub fn register_player(
@@ -463,10 +403,14 @@ impl MatchScoreboard {
         now_secs: f64,
     ) {
         self.match_start_secs.get_or_insert(now_secs);
-        let entry = self
-            .players
-            .entry(owner)
-            .or_insert_with(|| TrackedPlayerBoard::new(owner, team, hero, name.clone()));
+        let onfire_cfg = self.onfire_table.as_deref().and_then(OnFireTable::config);
+        let entry = self.players.entry(owner).or_insert_with(|| {
+            let mut board = TrackedPlayerBoard::new(owner, team, hero, name.clone());
+            if let Some(cfg) = onfire_cfg {
+                board.on_fire.apply_config(cfg);
+            }
+            board
+        });
         if entry.career_departed {
             // The TAB board, medals and Workshop queries remain match-wide.
             // Exclude the gap (including passive updates) from career deltas.

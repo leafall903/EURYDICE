@@ -22,6 +22,204 @@ use serde::Deserialize;
 pub const GAME_ONFIRE_FILE: &str = "game_onfire_174.json";
 pub const GAME_ONFIRE_VERSION: u32 = 1;
 
+pub const ON_FIRE_THRESHOLD: f32 = 250.0;
+pub const ON_FIRE_EXIT_THRESHOLD: f32 = 200.0;
+pub const ON_FIRE_MAX_SCORE: f32 = 350.0;
+pub const ON_FIRE_DECAY_PER_SEC: f32 = 5.0;
+pub const ON_FIRE_IDLE_DELAY_SECS: f64 = 3.0;
+/// Minimum seconds a player stays On-Fire after igniting before score can decay below threshold.
+///
+/// Provenance: minimum burn hold semantics informed by OpenWatch
+/// `internal/game/onfire/tracker.go` (Copyright (C) 2026 OpenWatch Team,
+/// LicenseRef-OpenWatch-Snapshot-1.0), combined with EURYDICE's exit hysteresis band.
+pub const ON_FIRE_MIN_BURN_SECS: f64 = 5.0;
+
+/// Tunable On-Fire hysteresis and burn-hold parameters loaded from `game_onfire_174.json`
+/// or supplied by callers.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct OnFireConfig {
+    pub threshold: f32,
+    pub exit_threshold: f32,
+    pub max_score: f32,
+    pub decay_per_sec: f32,
+    pub idle_delay_secs: f64,
+    pub min_burn_secs: f64,
+}
+
+impl Default for OnFireConfig {
+    fn default() -> Self {
+        Self {
+            threshold: ON_FIRE_THRESHOLD,
+            exit_threshold: ON_FIRE_EXIT_THRESHOLD,
+            max_score: ON_FIRE_MAX_SCORE,
+            decay_per_sec: ON_FIRE_DECAY_PER_SEC,
+            idle_delay_secs: ON_FIRE_IDLE_DELAY_SECS,
+            min_burn_secs: ON_FIRE_MIN_BURN_SECS,
+        }
+    }
+}
+
+impl OnFireConfig {
+    /// Validate finiteness and hysteresis ordering (`0 <= exit_threshold <= threshold <= max_score`).
+    pub fn validate(self) -> io::Result<Self> {
+        if !self.threshold.is_finite() || self.threshold <= 0.0 {
+            return Err(invalid_data(
+                "onfire config threshold must be finite and > 0",
+            ));
+        }
+        if !self.exit_threshold.is_finite()
+            || self.exit_threshold < 0.0
+            || self.exit_threshold > self.threshold
+        {
+            return Err(invalid_data(
+                "onfire config exit_threshold must be in [0, threshold]",
+            ));
+        }
+        if !self.max_score.is_finite() || self.max_score < self.threshold {
+            return Err(invalid_data(
+                "onfire config max_score must be finite and >= threshold",
+            ));
+        }
+        if !self.decay_per_sec.is_finite() || self.decay_per_sec < 0.0 {
+            return Err(invalid_data(
+                "onfire config decay_per_sec must be finite and >= 0",
+            ));
+        }
+        if !self.idle_delay_secs.is_finite() || self.idle_delay_secs < 0.0 {
+            return Err(invalid_data(
+                "onfire config idle_delay_secs must be finite and >= 0",
+            ));
+        }
+        if !self.min_burn_secs.is_finite() || self.min_burn_secs < 0.0 {
+            return Err(invalid_data(
+                "onfire config min_burn_secs must be finite and >= 0",
+            ));
+        }
+        Ok(self)
+    }
+}
+
+/// Per-player On-Fire score state with minimum burn hold and exit hysteresis.
+#[derive(Clone, Debug)]
+pub struct OnFireState {
+    pub score: f32,
+    pub threshold: f32,
+    pub exit_threshold: f32,
+    pub max_score: f32,
+    pub decay_per_sec: f32,
+    pub idle_delay_secs: f64,
+    pub min_burn_secs: f64,
+    pub burn_hold_remaining: f64,
+    pub on_fire: bool,
+    pub last_gain_secs: f64,
+    pub total_on_fire_secs: f64,
+    pub last_published_score: f32,
+    pub last_published_on_fire: bool,
+}
+
+impl Default for OnFireState {
+    fn default() -> Self {
+        Self::from_config(OnFireConfig::default())
+    }
+}
+
+impl OnFireState {
+    pub fn from_config(config: OnFireConfig) -> Self {
+        Self {
+            score: 0.0,
+            threshold: config.threshold,
+            exit_threshold: config.exit_threshold,
+            max_score: config.max_score,
+            decay_per_sec: config.decay_per_sec,
+            idle_delay_secs: config.idle_delay_secs,
+            min_burn_secs: config.min_burn_secs,
+            burn_hold_remaining: 0.0,
+            on_fire: false,
+            last_gain_secs: 0.0,
+            total_on_fire_secs: 0.0,
+            last_published_score: 0.0,
+            last_published_on_fire: false,
+        }
+    }
+
+    /// Update thresholds and decay parameters without resetting accumulated score.
+    pub fn apply_config(&mut self, config: OnFireConfig) {
+        self.threshold = config.threshold;
+        self.exit_threshold = config.exit_threshold;
+        self.max_score = config.max_score;
+        self.decay_per_sec = config.decay_per_sec;
+        self.idle_delay_secs = config.idle_delay_secs;
+        self.min_burn_secs = config.min_burn_secs;
+        self.score = self.score.min(self.max_score);
+        self.burn_hold_remaining = self.burn_hold_remaining.min(self.min_burn_secs);
+    }
+
+    /// Add fire points and return `true` if the player just transitioned into On-Fire.
+    pub fn add_score(&mut self, points: f32, now_secs: f64) -> bool {
+        if !points.is_finite() || points <= 0.0 {
+            return false;
+        }
+        let was_on_fire = self.on_fire;
+        self.score = (self.score + points).min(self.max_score);
+        self.last_gain_secs = now_secs;
+        if !was_on_fire && self.score >= self.threshold {
+            self.on_fire = true;
+            self.burn_hold_remaining = self.min_burn_secs;
+        }
+        !was_on_fire && self.on_fire
+    }
+
+    /// Advance burn-hold and idle decay timers.
+    ///
+    /// While `burn_hold_remaining > 0`, score decay cannot drop below `threshold`.
+    /// After the hold expires, the player remains On-Fire until score falls strictly
+    /// below `exit_threshold` (hysteresis band).
+    pub fn tick(&mut self, dt_secs: f64, now_secs: f64) -> bool {
+        if dt_secs <= 0.0 || !dt_secs.is_finite() {
+            return false;
+        }
+        if self.on_fire {
+            self.total_on_fire_secs += dt_secs;
+        }
+        let idle = self.score > 0.0 && now_secs - self.last_gain_secs >= self.idle_delay_secs;
+        if self.burn_hold_remaining > 0.0 {
+            let held = dt_secs.min(self.burn_hold_remaining);
+            self.burn_hold_remaining = (self.burn_hold_remaining - held).max(0.0);
+            if idle {
+                self.score = (self.score - self.decay_per_sec * held as f32).max(self.threshold);
+            }
+            let after_hold = dt_secs - held;
+            if after_hold > 0.0 && idle {
+                self.score = (self.score - self.decay_per_sec * after_hold as f32).max(0.0);
+                if self.on_fire && self.score < self.exit_threshold {
+                    self.on_fire = false;
+                }
+            }
+        } else if idle {
+            self.score = (self.score - self.decay_per_sec * dt_secs as f32).max(0.0);
+            if self.on_fire && self.score < self.exit_threshold {
+                self.on_fire = false;
+            }
+        }
+        self.on_fire != self.last_published_on_fire
+            || (self.score - self.last_published_score).abs() >= 1.0
+            || (self.score == 0.0 && self.last_published_score > 0.0)
+    }
+
+    pub fn mark_published(&mut self) {
+        self.last_published_score = self.score;
+        self.last_published_on_fire = self.on_fire;
+    }
+
+    /// Clear fire state and any remaining minimum burn hold (e.g. death or reset).
+    pub fn reset(&mut self) {
+        self.score = 0.0;
+        self.burn_hold_remaining = 0.0;
+        self.on_fire = false;
+    }
+}
+
 /// Retail 1.74 `STUStatEvent` numeric IDs weighed in `003F.054`.
 pub const STAT_EVENT_ELIMINATION: i32 = 1;
 pub const STAT_EVENT_HEALING_DONE: i32 = 7;
@@ -65,6 +263,8 @@ impl OnFireToast {
 struct RawOnFireFile {
     version: u32,
     #[serde(default)]
+    config: Option<OnFireConfig>,
+    #[serde(default)]
     events: BTreeMap<String, f32>,
     #[serde(default)]
     flagged: Vec<i32>,
@@ -92,6 +292,7 @@ struct RawToastRow {
 /// Indexed retail 1.74 On-Fire scoring table loaded from `game_onfire_174.json`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct OnFireTable {
+    config: Option<OnFireConfig>,
     events: BTreeMap<i32, f32>,
     flagged: BTreeSet<i32>,
     heroes: BTreeMap<u64, BTreeMap<i32, f32>>,
@@ -139,6 +340,10 @@ impl OnFireTable {
             )));
         }
 
+        let config = match raw.config {
+            Some(cfg) => Some(cfg.validate()?),
+            None => None,
+        };
         let events = parse_weights(raw.events, "base")?;
         let flagged: BTreeSet<i32> = raw.flagged.into_iter().collect();
 
@@ -187,12 +392,24 @@ impl OnFireTable {
         }
 
         Ok(Self {
+            config,
             events,
             flagged,
             heroes,
             event_toasts,
             action_toasts,
         })
+    }
+
+    /// Optional hysteresis/burn-hold config bundled with the table.
+    pub fn config(&self) -> Option<OnFireConfig> {
+        self.config
+    }
+
+    /// Return a copy of this table with an explicit [`OnFireConfig`].
+    pub fn with_config(mut self, config: OnFireConfig) -> io::Result<Self> {
+        self.config = Some(config.validate()?);
+        Ok(self)
     }
 
     /// Return the per-unit weight for `(hero, event)`: hero override if present,
@@ -397,5 +614,80 @@ mod tests {
         }
         assert_eq!(OnFireTable::load_optional(&missing).unwrap(), None);
         assert!(OnFireTable::load(&missing).is_err());
+    }
+
+    #[test]
+    fn on_fire_min_burn_hold_clamps_to_threshold_then_uses_hysteresis() {
+        let cfg = OnFireConfig {
+            threshold: 250.0,
+            exit_threshold: 200.0,
+            max_score: 350.0,
+            decay_per_sec: 50.0,
+            idle_delay_secs: 0.0,
+            min_burn_secs: 4.0,
+        };
+        let mut fire = OnFireState::from_config(cfg);
+        assert!(fire.add_score(270.0, 0.0));
+        assert!(fire.on_fire);
+        assert_eq!(fire.burn_hold_remaining, 4.0);
+
+        // During the 4s minimum burn hold, even steep decay clamps score at threshold (250).
+        fire.tick(2.0, 2.0);
+        assert_eq!(fire.score, 250.0);
+        assert!(fire.on_fire);
+        assert_eq!(fire.burn_hold_remaining, 2.0);
+
+        // After the hold expires, 0.8s * 50 = 40 -> score 210 stays On-Fire (above exit_threshold 200).
+        fire.tick(2.8, 4.8);
+        assert!((fire.score - 210.0).abs() < 1e-3);
+        assert!(fire.on_fire);
+
+        // Dropping strictly below exit_threshold extinguishes On-Fire.
+        fire.tick(0.3, 5.1);
+        assert!(fire.score < 200.0);
+        assert!(!fire.on_fire);
+
+        // Reset clears both score and burn hold.
+        fire.add_score(300.0, 6.0);
+        assert!(fire.on_fire);
+        fire.reset();
+        assert_eq!(fire.score, 0.0);
+        assert_eq!(fire.burn_hold_remaining, 0.0);
+        assert!(!fire.on_fire);
+    }
+
+    #[test]
+    fn on_fire_table_validates_optional_config_bounds() {
+        let valid = r#"{
+            "version": 1,
+            "config": {
+                "threshold": 240.0,
+                "exit_threshold": 180.0,
+                "max_score": 320.0,
+                "decay_per_sec": 10.0,
+                "idle_delay_secs": 2.0,
+                "min_burn_secs": 6.0
+            },
+            "events": { "1": 10 }
+        }"#;
+        let table = OnFireTable::from_json(valid).unwrap();
+        let cfg = table.config().unwrap();
+        assert_eq!(cfg.threshold, 240.0);
+        assert_eq!(cfg.exit_threshold, 180.0);
+        assert_eq!(cfg.min_burn_secs, 6.0);
+
+        // exit_threshold > threshold rejected.
+        let bad_hysteresis = r#"{
+            "version": 1,
+            "config": { "threshold": 200.0, "exit_threshold": 250.0 }
+        }"#;
+        assert!(OnFireTable::from_json(bad_hysteresis).is_err());
+
+        // Negative min_burn_secs rejected.
+        let bad_hold = r#"{
+            "version": 1,
+            "config": { "min_burn_secs": -1.0 }
+        }"#;
+        assert!(OnFireTable::from_json(bad_hold).is_err());
     }
 }

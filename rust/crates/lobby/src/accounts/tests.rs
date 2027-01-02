@@ -586,3 +586,97 @@ fn achievement_settlement_contract_deduplicates_replays_failures_and_isolates_ac
     );
     assert!(p2.profile().achievement_receipts.is_empty());
 }
+
+#[test]
+fn settlement_keys_separate_achievements_from_seasonal_challenges() {
+    let dir = tempfile::tempdir().unwrap();
+    let accounts = Accounts::new(dir.path().join("profiles"), dir.path().join("seed")).unwrap();
+    let p1 = accounts.get("Challenger").unwrap();
+    let p2 = accounts.get("Other").unwrap();
+    let match_id = [0x0123_4567_89AB_CDEF, 0xFEDC_BA98_7654_3210];
+
+    // Exact OpenWatch key format: `{match_id[0]:016X}{match_id[1]:016X}/{kind}`.
+    assert_eq!(
+        settlement_report_key(match_id, SettlementKeyKind::Result),
+        "0123456789ABCDEFFEDCBA9876543210/result"
+    );
+    assert_eq!(
+        settlement_report_key(match_id, SettlementKeyKind::Leaver),
+        "0123456789ABCDEFFEDCBA9876543210/leaver"
+    );
+    assert_eq!(
+        settlement_report_key(match_id, SettlementKeyKind::Leave),
+        "0123456789ABCDEFFEDCBA9876543210/leave"
+    );
+    assert_eq!(
+        settlement_report_key(match_id, SettlementKeyKind::ChallengeResult),
+        "0123456789ABCDEFFEDCBA9876543210/challenge-result"
+    );
+
+    // Same match + unlock item in achievement ledger and challenge ledger are isolated.
+    let shared_unlock = "0x0250000000009999".to_owned();
+    let ach_req = AchievementGrantRequest {
+        settlement_key: settlement_report_key(match_id, SettlementKeyKind::Leaver),
+        account_lo: p1.account_lo,
+        match_canceled: false,
+        eligible: true,
+        unlock_item: shared_unlock.clone(),
+    };
+    let ch_req = ChallengeGrantRequest {
+        match_id,
+        kind: SettlementKeyKind::ChallengeResult,
+        account_lo: p1.account_lo,
+        match_canceled: false,
+        eligible: true,
+        unlock_item: shared_unlock.clone(),
+    };
+
+    assert_eq!(p1.settle_achievements(&[ach_req]).unwrap().len(), 1);
+    assert_eq!(
+        p1.settle_seasonal_challenges(&[ch_req.clone()])
+            .unwrap()
+            .len(),
+        1
+    );
+    // Replaying challenge grant deduplicates within challenge_receipts.
+    assert!(p1.settle_seasonal_challenges(&[ch_req]).unwrap().is_empty());
+    assert_eq!(p1.profile().achievement_receipts.len(), 1);
+    assert_eq!(p1.profile().challenge_receipts.len(), 1);
+
+    // A leaver key does NOT count as a completed keyResult.
+    assert!(!p1.has_settled_match_result(match_id));
+    assert!(!p1.should_ignore_early_leave(match_id));
+
+    // Recording a completed keyResult suppresses subsequent early-leave penalties.
+    p1.settle_achievements(&[AchievementGrantRequest {
+        settlement_key: settlement_report_key(match_id, SettlementKeyKind::Result),
+        account_lo: p1.account_lo,
+        match_canceled: false,
+        eligible: true,
+        unlock_item: "0x025000000000AAAA".to_owned(),
+    }])
+    .unwrap();
+    assert!(p1.has_settled_match_result(match_id));
+    assert!(p1.should_ignore_early_leave(match_id));
+
+    // Negative: non-challenge kind and cross-account request are rejected.
+    let bad_kind = p1.settle_seasonal_challenges(&[ChallengeGrantRequest {
+        match_id,
+        kind: SettlementKeyKind::Result,
+        account_lo: p1.account_lo,
+        match_canceled: false,
+        eligible: true,
+        unlock_item: "0x025000000000BBBB".to_owned(),
+    }]);
+    assert!(bad_kind.is_err());
+
+    let cross_account = p1.settle_seasonal_challenges(&[ChallengeGrantRequest {
+        match_id,
+        kind: SettlementKeyKind::ChallengeLeave,
+        account_lo: p2.account_lo,
+        match_canceled: false,
+        eligible: true,
+        unlock_item: "0x025000000000BBBB".to_owned(),
+    }]);
+    assert!(cross_account.is_err());
+}

@@ -149,6 +149,11 @@ pub struct Profile {
     pub custom_share_codes: std::collections::BTreeMap<String, LocalCustomCodeRecord>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub achievement_receipts: Vec<AchievementSettlementReceipt>,
+    /// Separate receipt ledger for seasonal challenges so challenge settlement keys
+    /// (`challenge-result`/`challenge-leaver`/`challenge-leave`) never collide with
+    /// achievement settlement receipts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub challenge_receipts: Vec<AchievementSettlementReceipt>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
@@ -226,6 +231,7 @@ impl Default for Profile {
             career_reports: Vec::new(),
             custom_share_codes: std::collections::BTreeMap::new(),
             achievement_receipts: Vec::new(),
+            challenge_receipts: Vec::new(),
         }
     }
 }

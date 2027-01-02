@@ -51,6 +51,7 @@ pub mod lobby_player_messages;
 pub mod lobby_presence;
 pub mod lobby_queue;
 pub mod lobby_ranked;
+pub mod lobby_router;
 pub mod lobby_session;
 pub mod lobby_social;
 pub mod lobby_transport;

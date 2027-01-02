@@ -28,6 +28,7 @@ use crate::{
     lobby_passes, lobby_player_messages as player,
     lobby_presence::Presence,
     lobby_ranked::{LeaderboardPlaces, Ranked},
+    lobby_router::{RouteClass, RouteDecision, SessionFloodLimiter},
     lobby_transport::{Event, LobbyMessage, LobbyTransport},
     retail_templates::{CONFIG, IN_CONNECT, LOBBY, RetailTemplates},
     service_tcp::PeerStream,
@@ -50,6 +51,7 @@ pub struct LobbySession<'a> {
     local_ipv4: Ipv4Addr,
     peer_ipv4: Ipv4Addr,
     authenticated: bool,
+    flood_limiter: SessionFloodLimiter,
 }
 
 pub enum LoginRequest {
@@ -153,6 +155,7 @@ impl<'a> LobbySession<'a> {
             local_ipv4,
             peer_ipv4,
             authenticated: false,
+            flood_limiter: SessionFloodLimiter::default(),
         }))
     }
 
@@ -281,6 +284,16 @@ impl<'a> LobbySession<'a> {
 
     pub fn announces(&self, crc: u32) -> bool {
         self.transport.wire_for(crc).is_some()
+    }
+
+    /// Check the per-session flood limiter for an incoming route class.
+    pub fn check_route_flood(&mut self, class: RouteClass, now: Instant) -> RouteDecision {
+        self.flood_limiter.check(class, now)
+    }
+
+    /// Number of requests dropped by this session's flood limiter.
+    pub fn dropped_requests(&self) -> u32 {
+        self.flood_limiter.dropped_count()
     }
 
     /// Send the disconnect reason. The caller manages the grace period and socket shutdown.
