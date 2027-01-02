@@ -6,6 +6,7 @@
 //! hook boundary in `win_relay`.
 
 pub mod client_guard;
+pub mod crashdump;
 pub mod gallery_patch;
 pub mod gallery_policy;
 pub mod net_policy;
