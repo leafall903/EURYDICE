@@ -405,16 +405,11 @@ impl WorldDelivery {
         };
         match action {
             Some(HeroSelectAction::Pick(hero)) if message.entity == self.owner => {
-                if viewer
-                    .card
-                    .role
-                    .is_some_and(|role| role != 0 && hero.role_number() != u8::try_from(role).ok())
-                {
-                    return Ok(());
-                }
+                let queued_role = crate::hero_select::role_lock_from_i8(viewer.card.role);
+                let category = hero.role_number().map(u64::from).unwrap_or(0);
                 if !scene
                     .simulation()
-                    .workshop_allows_hero(self.owner, hero.guid)
+                    .can_use_hero(self.owner, &hero, queued_role, category)
                 {
                     return Ok(());
                 }

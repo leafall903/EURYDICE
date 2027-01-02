@@ -544,6 +544,85 @@ impl RoomSimulation {
             .into_inner()
     }
 
+    /// Sets or removes a `STUStatescriptStateHeroSelect` filter on `owner`'s stack.
+    pub fn set_hero_filter(
+        &mut self,
+        owner: u32,
+        key: crate::hero_select::HeroFilterKey,
+        filter: Option<crate::hero_select::HeroSelectFilter>,
+    ) {
+        let map = &mut self.services_mut().hero_filters;
+        match filter {
+            Some(f) => {
+                map.entry(owner).or_default().set(key, Some(f));
+            }
+            None => {
+                if let Some(stack) = map.get_mut(&owner) {
+                    stack.set(key, None);
+                    if stack.is_empty() {
+                        map.remove(&owner);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Returns `owner`'s active hero-select filter stack, if any.
+    pub fn hero_filters(&self, owner: u32) -> Option<&crate::hero_select::HeroSelectFilters> {
+        self.services().hero_filters.get(&owner)
+    }
+
+    /// Authoritative server check for whether `owner` may pick `hero` under
+    /// role lock, StateScript filters, and Workshop/custom roster rules.
+    pub fn can_use_hero(
+        &self,
+        owner: u32,
+        hero: &crate::game_heroes::Hero,
+        queued_role: Option<u8>,
+        category: u64,
+    ) -> bool {
+        let ctx = crate::hero_select::HeroPermissionContext {
+            queued_role,
+            filters: self.hero_filters(owner),
+            custom_roster_allows: self.workshop_allows_hero(owner, hero.guid),
+            ..crate::hero_select::HeroPermissionContext::default()
+        };
+        crate::hero_select::can_use_hero(hero, category, ctx, true)
+    }
+
+    /// Authoritative check for hero-copy abilities (`check_role = false`).
+    pub fn can_play_copy(
+        &self,
+        owner: u32,
+        hero: &crate::game_heroes::Hero,
+        category: u64,
+    ) -> bool {
+        let ctx = crate::hero_select::HeroPermissionContext {
+            queued_role: None,
+            filters: self.hero_filters(owner),
+            custom_roster_allows: self.workshop_allows_hero(owner, hero.guid),
+            ..crate::hero_select::HeroPermissionContext::default()
+        };
+        crate::hero_select::can_play_copy(hero, category, ctx)
+    }
+
+    /// Client option emission helper sharing [`RoomSimulation::can_use_hero`].
+    pub fn usable_heroes(
+        &self,
+        owner: u32,
+        catalog: &crate::game_heroes::HeroCatalog,
+        queued_role: Option<u8>,
+        category_of: impl Fn(&crate::game_heroes::Hero) -> u64,
+    ) -> Vec<orpheus_core::HeroGuid> {
+        crate::hero_select::usable_heroes(
+            catalog,
+            queued_role,
+            self.hero_filters(owner),
+            category_of,
+            |guid| self.workshop_allows_hero(owner, guid.raw()),
+        )
+    }
+
     pub(crate) fn record_diagnostic(&mut self, message: impl Into<String>) {
         const MAX_RUNTIME_DIAGNOSTICS: usize = 256;
         let diags = &mut self.services_mut().runtime_diagnostics;

@@ -29,6 +29,7 @@ pub mod deadeye;
 pub mod ecs;
 pub mod entity_script_host;
 pub mod facing;
+pub mod hero_select;
 pub mod linked_aim;
 pub mod pipeline;
 pub mod pvp_rules;

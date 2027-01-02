@@ -230,6 +230,7 @@ pub(super) struct RoomServicesResource {
     pub(super) last_pvp_hud_key: Option<(u8, i32, u8, u8)>,
     pub(super) last_mode_clock_second: Option<u32>,
     pub(super) workshop_state: RoomWorkshopState,
+    pub(super) hero_filters: HashMap<u32, crate::hero_select::HeroSelectFilters>,
     #[cfg(feature = "lua-mods")]
     pub(super) mod_host: Option<Arc<std::sync::Mutex<crate::mod_script::ModHost>>>,
     #[cfg(feature = "lua-mods")]
