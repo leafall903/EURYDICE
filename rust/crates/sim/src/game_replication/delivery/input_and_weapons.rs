@@ -509,6 +509,12 @@ impl WorldDelivery {
                     self.sync_target_console(scene, tick)?;
                     return Ok(());
                 }
+                if self.practice_target_picker_open {
+                    // Pressing H away from the console (including near the spawn-room
+                    // table) clears any stale target-picker state before normal hero select.
+                    self.practice_target_picker_open = false;
+                    self.sync_target_console(scene, tick)?;
+                }
                 let in_spawn_room = self
                     .body
                     .is_some_and(|body| scene.player_in_spawn_room(body.id.entity));

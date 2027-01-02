@@ -45,14 +45,18 @@ impl WorldDelivery {
                 wire
             }
         };
-        let target_console_overlay = self.can_use_console(simulation, id).then(|| {
-            let picker_body = if self.practice_target_picker_open {
-                id.entity
-            } else {
-                0
-            };
-            (simulation.practice_target_hero(), picker_body)
-        });
+        let target_console_overlay =
+            self.can_use_console(simulation, id)
+                .then(|| TargetConsoleOverlay {
+                    target_hero: simulation.practice_target_hero(),
+                    picker_body: if self.practice_target_picker_open {
+                        id.entity
+                    } else {
+                        0
+                    },
+                    near_console: true,
+                    picker_open: self.practice_target_picker_open,
+                });
         let (health, next) = {
             let Some(runtime) = simulation
                 .player_body_mut(id)

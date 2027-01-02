@@ -74,7 +74,7 @@ impl WorldDelivery {
         let console_placeable = scene.map().hero_target_console.map(|c| c.placeable);
         if let Some(placeable) = console_placeable {
             if self.identity_ready(crate::room_primitives::MAP_ENTITY_BIT | placeable) {
-                let picker_body = if self.practice_target_picker_open {
+                let picker_body = if self.practice_target_picker_open && near_console {
                     self.body.map_or(0, |b| b.id.entity)
                 } else {
                     0

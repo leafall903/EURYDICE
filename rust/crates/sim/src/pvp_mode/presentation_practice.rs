@@ -163,20 +163,31 @@ pub(crate) fn practice_target_console(
     placeable: u32,
     target_hero: Option<u64>,
     picker_body: u32,
-    _near_console: bool,
+    near_console: bool,
 ) -> io::Result<ProjectedSnapshot> {
     let (graph, console_states) = target_console_states(graphs)?;
+    let picker_open = near_console && picker_body != 0;
+    let effective_picker_body = if picker_open { picker_body } else { 0 };
     let vars = Variables::from([
-        (25456, Value::Entity(picker_body)),
+        (25456, Value::Entity(effective_picker_body)),
         (940, Value::Asset(target_hero.unwrap_or(0))),
     ]);
     let mut out = ProjectedSnapshot::scene(MAP_ENTITY_BIT | placeable, vars.clone());
-    let mut states: Vec<(u16, StatePayload)> = Vec::with_capacity(3);
+    let mut states: Vec<(u16, StatePayload)> = Vec::with_capacity(5);
     if let Some(track) = console_states.track_sub {
         states.push(plain(track));
     }
     states.push(plain(console_states.effect));
     states.push(plain(console_states.sync_vars));
+    if near_console {
+        if picker_open {
+            states.push(plain(console_states.picker_ux));
+            states.push(plain(console_states.picker_lock));
+        } else {
+            states.push(plain(console_states.prompt_ux));
+            states.push(plain(console_states.suppress_h));
+        }
+    }
     out.mount(1, graph, None, vars, states).map_err(invalid)?;
     Ok(out)
 }
@@ -199,4 +210,175 @@ pub(crate) fn practice_target_pedestal(
     out.mount(1, graph, None, Variables::new(), [plain(stack_state)])
         .map_err(invalid)?;
     Ok(out)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::game_parameters::{CLOSE_TARGET_HERO, OPEN_TARGET_HERO};
+    use crate::schema::{classes, fields};
+    use serde_json::json;
+
+    pub(crate) fn synthetic_console_graphs() -> GraphStore {
+        let node = |pos: u16, class: &str, state: Option<u16>, remote: i32, node_fields| {
+            json!({
+                "pos": pos,
+                "class": class,
+                "uid": u32::from(pos) + 1,
+                "rid": pos + 1,
+                "remote": remote,
+                "state": state,
+                "client_only": false,
+                "server_only": false,
+                "fields": node_fields,
+            })
+        };
+        let overlay = |pos: u16, state: u16, children: Vec<u64>| {
+            node(
+                pos,
+                classes::OBJECTIVE_OVERLAY_STATE,
+                Some(state),
+                pos as i32,
+                json!({
+                    fields::SUBGRAPH_PLUG_WRAPPER: {
+                        fields::SUBGRAPH_PLUG_GRAPH: children
+                    }
+                }),
+            )
+        };
+        let msg_child = |pos: u16, state: u16, msg_id: u64| {
+            node(
+                pos,
+                classes::PRESENTER_BINDING_STATE,
+                Some(state),
+                -1,
+                json!({
+                    "m_gameMessage": {
+                        "$": "STUConfigVarGameMessage",
+                        "m_gameMessage": format!("0x{msg_id:016X}"),
+                    }
+                }),
+            )
+        };
+        let nodes = vec![
+            node(
+                0,
+                classes::PRACTICE_CONSOLE_STATE,
+                Some(0),
+                0,
+                json!({
+                    fields::PRESENTER_BINDING_VAR: [{
+                        fields::HEALTH_POOL_DESCRIPTOR: "0x0000000000000177"
+                    }]
+                }),
+            ),
+            node(1, classes::PRESENTER_EFFECT_STATE, Some(1), 1, json!({})),
+            node(2, classes::MODE_ASSET_DESCRIPTOR, Some(2), 2, json!({})),
+            overlay(3, 3, vec![7, 8]),
+            overlay(4, 4, vec![9]),
+            overlay(5, 5, vec![10, 11]),
+            overlay(6, 6, vec![12]),
+            node(7, "STUStatescriptStateUXPresenter", Some(7), -1, json!({})),
+            node(
+                8,
+                "STUStatescriptStateBooleanSwitch",
+                Some(8),
+                -1,
+                json!({ "m_condition": { "$": classes::NATIVE_ENTITY_STATE_QUERY } }),
+            ),
+            msg_child(9, 9, OPEN_TARGET_HERO),
+            node(
+                10,
+                "STUStatescriptStateUXPresenter",
+                Some(10),
+                -1,
+                json!({}),
+            ),
+            node(
+                11,
+                "STUStatescriptStateBooleanSwitch",
+                Some(11),
+                -1,
+                json!({ "m_condition": { "$": classes::PRACTICE_PICKER_STATE } }),
+            ),
+            msg_child(12, 12, CLOSE_TARGET_HERO),
+        ];
+        let states: Vec<u16> = (0..nodes.len() as u16).collect();
+        let remote: Vec<u16> = (0..=6).collect();
+        let bundle = json!({
+            "version": 1,
+            "missing": [],
+            "bodies": {},
+            "graphs": [{
+                "index": 1,
+                "header": {
+                    "m_nodesBitCount": 4,
+                    "m_statesBitCount": 4,
+                    "m_remoteSyncNodesBitCount": 4,
+                    "m_syncVarsBitCount": 4
+                },
+                "fields": {},
+                "items": 0,
+                "containers": {},
+                "unknown_nodes": [],
+                "nodes": nodes,
+                "states": states,
+                "entries": [],
+                "remote": remote,
+                "sync_vars": [
+                    [25456, 0, 0],
+                    [29635, 0, 0]
+                ]
+            }]
+        });
+        GraphStore::from_json(&serde_json::to_vec(&bundle).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn practice_target_console_away_omits_prompt_picker_and_suppress_h() {
+        let graphs = synthetic_console_graphs();
+        let (_, cs) = target_console_states(&graphs).unwrap();
+
+        for picker_body in [0, 0x42] {
+            let snap =
+                practice_target_console(&graphs, 267, Some(0x1234), picker_body, false).unwrap();
+            assert_eq!(snap.entity_variable(25456), Some(&Value::Entity(0)));
+            assert!(snap.state_payload(1, cs.effect).is_some());
+            assert!(snap.state_payload(1, cs.sync_vars).is_some());
+            assert!(snap.state_payload(1, cs.prompt_ux).is_none());
+            assert!(snap.state_payload(1, cs.suppress_h).is_none());
+            assert!(snap.state_payload(1, cs.picker_ux).is_none());
+            assert!(snap.state_payload(1, cs.picker_lock).is_none());
+        }
+    }
+
+    #[test]
+    fn practice_target_console_near_closed_mounts_prompt_and_suppress_h() {
+        let graphs = synthetic_console_graphs();
+        let (_, cs) = target_console_states(&graphs).unwrap();
+
+        let snap = practice_target_console(&graphs, 267, Some(0x1234), 0, true).unwrap();
+        assert_eq!(snap.entity_variable(25456), Some(&Value::Entity(0)));
+        assert!(snap.state_payload(1, cs.effect).is_some());
+        assert!(snap.state_payload(1, cs.sync_vars).is_some());
+        assert!(snap.state_payload(1, cs.prompt_ux).is_some());
+        assert!(snap.state_payload(1, cs.suppress_h).is_some());
+        assert!(snap.state_payload(1, cs.picker_ux).is_none());
+        assert!(snap.state_payload(1, cs.picker_lock).is_none());
+    }
+
+    #[test]
+    fn practice_target_console_near_open_mounts_picker_without_suppress_h() {
+        let graphs = synthetic_console_graphs();
+        let (_, cs) = target_console_states(&graphs).unwrap();
+
+        let snap = practice_target_console(&graphs, 267, Some(0x1234), 0x42, true).unwrap();
+        assert_eq!(snap.entity_variable(25456), Some(&Value::Entity(0x42)));
+        assert!(snap.state_payload(1, cs.effect).is_some());
+        assert!(snap.state_payload(1, cs.sync_vars).is_some());
+        assert!(snap.state_payload(1, cs.picker_ux).is_some());
+        assert!(snap.state_payload(1, cs.picker_lock).is_some());
+        assert!(snap.state_payload(1, cs.prompt_ux).is_none());
+        assert!(snap.state_payload(1, cs.suppress_h).is_none());
+    }
 }

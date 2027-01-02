@@ -98,10 +98,18 @@ pub fn validate_body_baselines(runtime: &dyn OwnerBodyRuntime, entity: u32) -> i
 const SPAWN_ROOM_PROMPT_INSTANCE: u16 = 200;
 const TARGET_CONSOLE_OVERLAY_INSTANCE: u16 = 201;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct TargetConsoleOverlay {
+    pub(super) target_hero: Option<u64>,
+    pub(super) picker_body: u32,
+    pub(super) near_console: bool,
+    pub(super) picker_open: bool,
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct OwnerBodyOverlays {
     pub(super) spawn_room_prompt: Option<(u32, u16)>,
-    pub(super) target_console: Option<(Option<u64>, u32)>,
+    pub(super) target_console: Option<TargetConsoleOverlay>,
 }
 
 fn apply_owner_overlays(
@@ -124,29 +132,43 @@ fn apply_owner_overlays(
             }
         }
     }
-    if let Some((target_hero, picker_body)) = overlays.target_console {
-        if !snapshot.has_instance(TARGET_CONSOLE_OVERLAY_INSTANCE) {
+    if let Some(overlay) = overlays.target_console {
+        if overlay.near_console && !snapshot.has_instance(TARGET_CONSOLE_OVERLAY_INSTANCE) {
             if let Ok((graph, console_states)) =
                 crate::pvp_mode::presentation::target_console_states(graphs)
             {
+                let picker_body = if overlay.picker_open {
+                    overlay.picker_body
+                } else {
+                    0
+                };
                 let vars = crate::script_wire::Variables::from([
                     (25456, crate::script_wire::Value::Entity(picker_body)),
                     (
                         940,
-                        crate::script_wire::Value::Asset(target_hero.unwrap_or(0)),
+                        crate::script_wire::Value::Asset(overlay.target_hero.unwrap_or(0)),
                     ),
                 ]);
                 let mut states = Vec::with_capacity(2);
-                if picker_body == 0 {
+                if overlay.picker_open {
+                    states.push((
+                        console_states.picker_ux,
+                        crate::script_codecs::StatePayload::new(),
+                    ));
+                    states.push((
+                        console_states.picker_lock,
+                        crate::script_codecs::StatePayload::new(),
+                    ));
+                } else {
                     states.push((
                         console_states.prompt_ux,
                         crate::script_codecs::StatePayload::new(),
                     ));
+                    states.push((
+                        console_states.suppress_h,
+                        crate::script_codecs::StatePayload::new(),
+                    ));
                 }
-                states.push((
-                    console_states.suppress_h,
-                    crate::script_codecs::StatePayload::new(),
-                ));
                 snapshot
                     .mount(TARGET_CONSOLE_OVERLAY_INSTANCE, graph, None, vars, states)
                     .map_err(invalid)?;
@@ -507,7 +529,7 @@ impl BodyScript {
         created: bool,
         references: &scripted_projectiles::ProjectileReferences,
         resolve: &impl Fn(u32) -> u32,
-        target_console_overlay: Option<(Option<u64>, u32)>,
+        target_console_overlay: Option<TargetConsoleOverlay>,
     ) -> io::Result<Option<(Record, Option<u32>)>> {
         if !created {
             return Ok(None);
@@ -838,5 +860,120 @@ impl InputQueue {
         self.work.clear();
         self.admitted = self.processed;
         self.closing = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn empty_body_snapshot() -> ProjectedSnapshot {
+        ProjectedSnapshot::scene(0x100, crate::script_wire::Variables::new())
+    }
+
+    #[test]
+    fn owner_overlay_away_from_console_omits_suppress_h_and_instance() {
+        let graphs = crate::pvp_mode::presentation::synthetic_console_graphs();
+        for picker_open in [false, true] {
+            let mut snap = empty_body_snapshot();
+            apply_owner_overlays(
+                &mut snap,
+                &graphs,
+                OwnerBodyOverlays {
+                    spawn_room_prompt: None,
+                    target_console: Some(TargetConsoleOverlay {
+                        target_hero: Some(0x1234),
+                        picker_body: 0x42,
+                        near_console: false,
+                        picker_open,
+                    }),
+                },
+            )
+            .unwrap();
+            assert!(
+                !snap.has_instance(TARGET_CONSOLE_OVERLAY_INSTANCE),
+                "away from console must not mount instance 201 or suppress_h (picker_open={picker_open})"
+            );
+        }
+
+        let mut snap = empty_body_snapshot();
+        apply_owner_overlays(&mut snap, &graphs, OwnerBodyOverlays::default()).unwrap();
+        assert!(!snap.has_instance(TARGET_CONSOLE_OVERLAY_INSTANCE));
+    }
+
+    #[test]
+    fn owner_overlay_near_console_closed_mounts_prompt_and_suppress_h() {
+        let graphs = crate::pvp_mode::presentation::synthetic_console_graphs();
+        let (_, cs) = crate::pvp_mode::presentation::target_console_states(&graphs).unwrap();
+        let mut snap = empty_body_snapshot();
+        apply_owner_overlays(
+            &mut snap,
+            &graphs,
+            OwnerBodyOverlays {
+                spawn_room_prompt: None,
+                target_console: Some(TargetConsoleOverlay {
+                    target_hero: Some(0x1234),
+                    picker_body: 0x42,
+                    near_console: true,
+                    picker_open: false,
+                }),
+            },
+        )
+        .unwrap();
+        assert!(snap.has_instance(TARGET_CONSOLE_OVERLAY_INSTANCE));
+        assert!(
+            snap.state_payload(TARGET_CONSOLE_OVERLAY_INSTANCE, cs.prompt_ux)
+                .is_some()
+        );
+        assert!(
+            snap.state_payload(TARGET_CONSOLE_OVERLAY_INSTANCE, cs.suppress_h)
+                .is_some()
+        );
+        assert!(
+            snap.state_payload(TARGET_CONSOLE_OVERLAY_INSTANCE, cs.picker_ux)
+                .is_none()
+        );
+        assert!(
+            snap.state_payload(TARGET_CONSOLE_OVERLAY_INSTANCE, cs.picker_lock)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn owner_overlay_near_console_open_mounts_picker_without_suppress_h() {
+        let graphs = crate::pvp_mode::presentation::synthetic_console_graphs();
+        let (_, cs) = crate::pvp_mode::presentation::target_console_states(&graphs).unwrap();
+        let mut snap = empty_body_snapshot();
+        apply_owner_overlays(
+            &mut snap,
+            &graphs,
+            OwnerBodyOverlays {
+                spawn_room_prompt: None,
+                target_console: Some(TargetConsoleOverlay {
+                    target_hero: Some(0x1234),
+                    picker_body: 0x42,
+                    near_console: true,
+                    picker_open: true,
+                }),
+            },
+        )
+        .unwrap();
+        assert!(snap.has_instance(TARGET_CONSOLE_OVERLAY_INSTANCE));
+        assert!(
+            snap.state_payload(TARGET_CONSOLE_OVERLAY_INSTANCE, cs.picker_ux)
+                .is_some()
+        );
+        assert!(
+            snap.state_payload(TARGET_CONSOLE_OVERLAY_INSTANCE, cs.picker_lock)
+                .is_some()
+        );
+        assert!(
+            snap.state_payload(TARGET_CONSOLE_OVERLAY_INSTANCE, cs.prompt_ux)
+                .is_none()
+        );
+        assert!(
+            snap.state_payload(TARGET_CONSOLE_OVERLAY_INSTANCE, cs.suppress_h)
+                .is_none()
+        );
     }
 }

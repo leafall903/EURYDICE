@@ -25,6 +25,8 @@ pub(crate) mod control;
 pub(super) mod overtime;
 #[path = "presentation_practice.rs"]
 mod practice;
+#[cfg(test)]
+pub(crate) use practice::tests::synthetic_console_graphs;
 pub(crate) use practice::{
     practice_target_console, practice_target_pedestal, target_console_states,
 };
