@@ -11,6 +11,8 @@ mod anchors;
 mod control;
 #[path = "conformance/dual_receivers.rs"]
 mod dual_receivers;
+#[path = "conformance/fixture_consumers.rs"]
+mod fixture_consumers;
 #[path = "conformance/l3_client.rs"]
 mod l3_client;
 #[path = "conformance/live_harness.rs"]
