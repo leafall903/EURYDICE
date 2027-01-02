@@ -388,6 +388,7 @@ impl RoomSimulation {
                     if let Some(e) = self.actor_entity_for_wire(wire) {
                         if let Ok(mut ent) = self.world.get_entity_mut(e) {
                             ent.remove::<super::RecentAttackerComponent>();
+                            ent.remove::<super::PushCreditComponent>();
                         }
                     }
                     self.record_enemy_elimination(source.killer, wire, victim_team, source.frame);
@@ -580,6 +581,7 @@ impl RoomSimulation {
                         if let Some(e) = self.actor_entity_for_wire(wire) {
                             if let Ok(mut ent) = self.world.get_entity_mut(e) {
                                 ent.remove::<super::RecentAttackerComponent>();
+                                ent.remove::<super::PushCreditComponent>();
                             }
                         }
                         self.events_mut().player_deaths.push(PlayerDeath {

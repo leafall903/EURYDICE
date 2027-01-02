@@ -1240,7 +1240,14 @@ impl RoomSimulation {
                 if let Some(delta) =
                     kb.radial_delta([shot.direction[0], shot.direction[2]], hit_dist, true, 1.0)
                 {
-                    self.queue_combat_impulse(target_wire, context.tick, delta)?;
+                    self.queue_attributed_impulse(
+                        shot.source,
+                        target_wire,
+                        context.tick,
+                        delta,
+                        impact.loadout,
+                        impact.tags,
+                    )?;
                 }
             }
         }

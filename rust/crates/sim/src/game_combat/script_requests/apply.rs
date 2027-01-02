@@ -555,8 +555,14 @@ impl RoomSimulation {
                     }
                 }
                 if let Some(delta) = impulse {
-                    self.record_recent_attacker(source.wire, request.wire, tick);
-                    self.queue_combat_impulse(request.wire, tick, delta)?;
+                    self.queue_attributed_impulse(
+                        attacker.wire,
+                        request.wire,
+                        tick,
+                        delta,
+                        loadout,
+                        tags,
+                    )?;
                 }
             }
             ScriptEffect::Play {

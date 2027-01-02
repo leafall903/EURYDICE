@@ -345,6 +345,7 @@ impl RoomSimulation {
             if let Some(e) = self.actor_entity_for_wire(entity) {
                 if let Ok(mut ent) = self.world.get_entity_mut(e) {
                     ent.remove::<RecentAttackerComponent>();
+                    ent.remove::<super::PushCreditComponent>();
                 }
             }
             self.record_enemy_elimination(source, entity, victim_team, context.tick);
@@ -1210,7 +1211,13 @@ impl RoomSimulation {
                         .and_then(|state| state.enemy.as_ref());
                     for impact in end.impacts {
                         if let Some(delta) = impact.impulse {
-                            impulses.push((impact.entity, delta));
+                            impulses.push((
+                                source,
+                                impact.entity,
+                                delta,
+                                impact.loadout,
+                                impact.tags,
+                            ));
                         }
                         if impact.damage > 0.0 {
                             damage.push(EnemyDamage {
@@ -1252,8 +1259,8 @@ impl RoomSimulation {
             self.world
                 .spawn((projectile, EnemyFlightOrderComponent(order)));
         }
-        for (target, delta) in impulses {
-            self.queue_combat_impulse(target, tick, delta)?;
+        for (source, target, delta, loadout, tags) in impulses {
+            self.queue_attributed_impulse(source, target, tick, delta, loadout, tags)?;
         }
         Ok(())
     }

@@ -4,7 +4,10 @@ use std::time::Duration;
 
 use crate::{map_environment::MapEnvironment, vitals::Death};
 
-use super::{CombatError, JumpPadCooldownComponent, PlayerBodyState, RoomSimulation};
+use super::{
+    CombatError, JumpPadCooldownComponent, PlayerBodyState, PushCreditComponent,
+    RecentAttackerComponent, RoomSimulation,
+};
 
 #[cfg(test)]
 mod tests;
@@ -355,9 +358,12 @@ impl RoomSimulation {
 
         victims.sort_unstable();
         for wire in victims {
-            let killer = self
-                .recent_attacker_for_environmental_kill(wire, tick)
+            let push_credit = self.push_credit_for_environmental_kill(wire, tick);
+            let killer = push_credit
+                .map(|credit| credit.source)
+                .or_else(|| self.recent_attacker_for_environmental_kill(wire, tick))
                 .unwrap_or(0);
+            let loadout = push_credit.and_then(|credit| credit.loadout);
             let cause = Death {
                 time: now.as_secs_f64(),
                 frame: tick,
@@ -383,12 +389,191 @@ impl RoomSimulation {
                         (-outcome.delta).max(1.0),
                         true,
                         outcome.elim_fire,
-                        None,
+                        loadout,
                     );
                 }
             }
         }
+        // Clear landed/jumped/expired push credits after kill volumes so a
+        // landing directly inside a lethal floor still credits the pusher.
+        self.step_push_credits(tick);
         Ok(())
+    }
+
+    /// Record a hostile displacement knockback for environmental kill credit.
+    ///
+    /// Provenance: adapted from OpenWatch `internal/game/combat/credits.go`
+    /// (`RecordPush`). Preserves the prior loadout when the same instigator
+    /// follows up with a knockback that omits `m_loadout`.
+    pub(super) fn record_push_credit(
+        &mut self,
+        attacker_wire: u32,
+        victim_wire: u32,
+        loadout: Option<u64>,
+        tags: crate::game_hitscan::DamageTags,
+        tick: u32,
+    ) {
+        if attacker_wire == victim_wire || !crate::script_expr::valid_entity(attacker_wire) {
+            return;
+        }
+        let body_wire = self
+            .resolve_player_owner(attacker_wire)
+            .map_or(attacker_wire, |(_, b)| b);
+        if body_wire == victim_wire {
+            return;
+        }
+        let hostile = self.config().free_for_all
+            || match (self.actor_team(body_wire), self.actor_team(victim_wire)) {
+                (Some(a), Some(b)) => a != b,
+                _ => true,
+            };
+        if !hostile {
+            return;
+        }
+        let Some(entity) = self.actor_entity_for_wire(victim_wire) else {
+            return;
+        };
+        let (seen_airborne, was_jumped) = self.push_ground_flags(victim_wire);
+        let previous = self.world.get::<PushCreditComponent>(entity).copied();
+        let effective_loadout = loadout.or_else(|| {
+            previous
+                .filter(|prev| prev.source == body_wire)
+                .and_then(|prev| prev.loadout)
+        });
+        self.world.entity_mut(entity).insert(PushCreditComponent {
+            source: body_wire,
+            loadout: effective_loadout,
+            tags,
+            tick,
+            seen_airborne,
+            was_jumped,
+        });
+    }
+
+    /// Return the active `PushCreditComponent` for `victim_wire` if it is
+    /// still within the environmental kill attribution window.
+    pub(super) fn push_credit_for_environmental_kill(
+        &self,
+        victim_wire: u32,
+        tick: u32,
+    ) -> Option<PushCreditComponent> {
+        const PUSH_CREDIT_MAX_TICKS: u32 = 625; // 10 seconds at 62.5 Hz
+        let entity = self.actor_entity_for_wire(victim_wire)?;
+        let credit = *self.world.get::<PushCreditComponent>(entity)?;
+        (tick.saturating_sub(credit.tick) <= PUSH_CREDIT_MAX_TICKS).then_some(credit)
+    }
+
+    pub(super) fn clear_push_credit(&mut self, victim_wire: u32) {
+        let Some(entity) = self.actor_entity_for_wire(victim_wire) else {
+            return;
+        };
+        let cleared_source = self
+            .world
+            .get::<PushCreditComponent>(entity)
+            .map(|credit| credit.source);
+        if let Ok(mut ent) = self.world.get_entity_mut(entity) {
+            ent.remove::<PushCreditComponent>();
+            if let Some(source) = cleared_source {
+                if ent
+                    .get::<RecentAttackerComponent>()
+                    .is_some_and(|recent| recent.attacker_wire == source)
+                {
+                    ent.remove::<RecentAttackerComponent>();
+                }
+            }
+        }
+    }
+
+    fn push_ground_flags(&self, victim_wire: u32) -> (bool, bool) {
+        use crate::mover_posture::{IN_AIR, JUMPED};
+        if let Some(id) = self.player_handle_for_wire(victim_wire) {
+            if let Some(player) = self.player_body(id) {
+                let flags = player.mover.pose().flags;
+                return (flags & IN_AIR != 0, flags & JUMPED != 0);
+            }
+        }
+        if let Some(&entity) = self.actors_index().by_wire.get(&victim_wire) {
+            if let Some(state) = self.world.get::<super::BotState>(entity) {
+                let flags = state.bot.movement_flags;
+                return (flags & IN_AIR != 0, flags & JUMPED != 0);
+            }
+        }
+        (false, false)
+    }
+
+    /// Advance push-credit airborne state and clear credits on safe landing,
+    /// self-jump, death, or expiry.
+    ///
+    /// Provenance: mirrors OpenWatch `internal/game/match/pushes.go` (`stepPushes`).
+    pub(super) fn step_push_credits(&mut self, tick: u32) {
+        const PUSH_CREDIT_MAX_TICKS: u32 = 625; // 10 seconds at 62.5 Hz
+        use crate::mover_posture::{IN_AIR, JUMPED};
+
+        let mut updates: Vec<(bevy_ecs::entity::Entity, bool, bool)> = Vec::new();
+        let mut to_clear: Vec<u32> = Vec::new();
+
+        for (&wire, &entity) in &self.actors_index().players_by_wire {
+            let Some(&credit) = self.world.get::<PushCreditComponent>(entity) else {
+                continue;
+            };
+            let Some(player) = self.world.get::<PlayerBodyState>(entity) else {
+                to_clear.push(wire);
+                continue;
+            };
+            if !player.alive() || tick.saturating_sub(credit.tick) > PUSH_CREDIT_MAX_TICKS {
+                to_clear.push(wire);
+                continue;
+            }
+            let flags = player.mover.pose().flags;
+            let airborne = flags & IN_AIR != 0;
+            let jumped = flags & JUMPED != 0;
+            if (jumped && !credit.was_jumped) || (credit.seen_airborne && !airborne) {
+                to_clear.push(wire);
+            } else {
+                let next_seen = credit.seen_airborne || airborne;
+                if next_seen != credit.seen_airborne || jumped != credit.was_jumped {
+                    updates.push((entity, next_seen, jumped));
+                }
+            }
+        }
+
+        for (&wire, &entity) in &self.actors_index().by_wire {
+            let Some(&credit) = self.world.get::<PushCreditComponent>(entity) else {
+                continue;
+            };
+            let Some(state) = self.world.get::<super::BotState>(entity) else {
+                to_clear.push(wire);
+                continue;
+            };
+            if state.bot.dead
+                || state.vitals.death().is_some()
+                || tick.saturating_sub(credit.tick) > PUSH_CREDIT_MAX_TICKS
+            {
+                to_clear.push(wire);
+                continue;
+            }
+            let flags = state.bot.movement_flags;
+            let airborne = flags & IN_AIR != 0;
+            let jumped = flags & JUMPED != 0;
+            if (jumped && !credit.was_jumped) || (credit.seen_airborne && !airborne) {
+                to_clear.push(wire);
+            } else {
+                let next_seen = credit.seen_airborne || airborne;
+                if next_seen != credit.seen_airborne || jumped != credit.was_jumped {
+                    updates.push((entity, next_seen, jumped));
+                }
+            }
+        }
+
+        for (entity, seen_airborne, was_jumped) in updates {
+            if let Some(mut credit) = self.world.get_mut::<PushCreditComponent>(entity) {
+                credit.seen_airborne = seen_airborne;
+                credit.was_jumped = was_jumped;
+            }
+        }
+        for wire in to_clear {
+            self.clear_push_credit(wire);
+        }
     }
 
     fn step_environment_motion(&mut self, tick: u32, now: Duration) -> Result<(), CombatError> {

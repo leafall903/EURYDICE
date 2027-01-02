@@ -111,6 +111,26 @@ pub(crate) struct RecentAttackerComponent {
     pub(crate) tick: u32,
 }
 
+/// Tracks the most recent hostile displacement knockback on a victim entity
+/// for environmental kill attribution, cleared on safe landing, self-jump, or
+/// death/respawn.
+///
+/// Provenance: semantics informed by OpenWatch `internal/game/combat/credits.go`
+/// (`RecordPush`, `EndPush`, `pushCredit`) and `internal/game/match/pushes.go`
+/// (`stepPushes`), adapted to EURYDICE's ECS component model and
+/// `apply_boundary_death` routing.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PushCreditComponent {
+    pub(crate) source: u32,
+    pub(crate) loadout: Option<u64>,
+    pub(crate) tags: crate::game_hitscan::DamageTags,
+    pub(crate) tick: u32,
+    /// Whether the victim has been observed airborne since this push was applied.
+    pub(crate) seen_airborne: bool,
+    /// Last observed `JUMPED` mover flag bit to detect a fresh self-jump edge.
+    pub(crate) was_jumped: bool,
+}
+
 /// Ownership and deterministic launch order for a player `AdmittedFlight` projectile entity.
 #[derive(Component, Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct FlightOwnerComponent {

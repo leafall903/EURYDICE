@@ -438,3 +438,260 @@ fn actor_dropping_below_barred_height_triggers_boundary_death() {
     assert_eq!(deaths[0].owner, owner);
     assert_eq!(deaths[0].source, 0);
 }
+
+fn push_credit_test_room() -> (RoomSimulation, BodyId, BodyId, u32) {
+    let barred_height = -10.0;
+    let map = crate::game_content::MapEntry {
+        guid: 0x0800_0000_0000_7777,
+        name: "Push credit pit fixture".into(),
+        en_name: None,
+        modes: Vec::new(),
+        environment: 0,
+    };
+    let catalog = EnvironmentCatalog::from_json(
+        &json!({
+            "version": 1,
+            "maps": {
+                format!("0x{:016X}", map.guid): {
+                    "barred_height": barred_height,
+                    "lethal_volumes": []
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let bots = fixture_bots();
+    let victim_bot = bots[0].entity;
+    let mut room = RoomSimulation::new(bots).unwrap();
+    room.config_mut().combat_active = true;
+    room.set_environment(catalog.for_map(map));
+    let pools = HealthPools {
+        health: 200.0,
+        armour: 0.0,
+        shields: 0.0,
+    };
+    let (hero, factory) = environment_player(pools);
+    let spawn_attacker = |room: &mut RoomSimulation, owner: u32, wire: u32, slot: u8, team: u8| {
+        let id = BodyId {
+            entity: wire,
+            generation: 1,
+        };
+        let spawn = OwnerBodySpawn {
+            controller: owner,
+            entity: wire,
+            skin: 0,
+            body_filter: team_bit(team).unwrap(),
+            slot,
+            frame: 1,
+            pose: Movement::default(),
+            eye_position: None,
+            quanta: RETAIL_QUANTA,
+        };
+        room.spawn_player_body(PlayerBodyState::new(
+            id,
+            owner,
+            slot,
+            team,
+            hero.guid,
+            environment_mover([0.0, 0.0, 0.0]),
+            Some(Box::new(factory.start(spawn).unwrap())),
+            1,
+            None,
+        ))
+        .unwrap();
+        id
+    };
+    let attacker_a = spawn_attacker(&mut room, 0xa000_0300, 0xa000_0301, 0, 0);
+    let attacker_b = spawn_attacker(&mut room, 0xa000_0400, 0xa000_0401, 1, 0);
+    (room, attacker_a, attacker_b, victim_bot)
+}
+
+#[test]
+fn push_credit_environmental_kill_preserves_loadout_and_tags_before_landing() {
+    use crate::mover_posture::IN_AIR;
+    let (mut room, attacker_a, attacker_b, victim) = push_credit_test_room();
+    const SYNTH_LOADOUT: u64 = 0x0b90_0000_0000_9999;
+    const SYNTH_TAG: u64 = 0x0c00_0000_0000_1111;
+
+    // Attacker A dealt ordinary non-knockback damage first.
+    room.record_recent_attacker(attacker_a.entity, victim, 100);
+    assert_eq!(
+        room.recent_attacker_for_environmental_kill(victim, 105),
+        Some(attacker_a.entity)
+    );
+
+    // Attacker B applies displacement knockback with loadout and tags.
+    let mut tags = crate::game_hitscan::DamageTags::EMPTY;
+    assert!(tags.push(SYNTH_TAG));
+    room.queue_attributed_impulse(
+        attacker_b.entity,
+        victim,
+        110,
+        [12.0, 6.0, 0.0],
+        Some(SYNTH_LOADOUT),
+        tags,
+    )
+    .unwrap();
+
+    // PushCreditComponent takes precedence over the 10s any-damage window.
+    let credit = room
+        .push_credit_for_environmental_kill(victim, 120)
+        .expect("push credit must be active");
+    assert_eq!(credit.source, attacker_b.entity);
+    assert_eq!(credit.loadout, Some(SYNTH_LOADOUT));
+    assert_eq!(credit.tags, tags);
+    assert_eq!(
+        room.recent_attacker_for_environmental_kill(victim, 120),
+        Some(attacker_b.entity)
+    );
+
+    // Victim becomes airborne and falls straight into the pit before landing.
+    let state = room.state_mut(victim).unwrap().unwrap();
+    state.bot.movement_flags |= IN_AIR;
+    state.bot.position = [0.0, -12.0, 0.0];
+    room.settle_environment(130, Duration::from_secs(2))
+        .unwrap();
+
+    let death = room
+        .state_mut(victim)
+        .unwrap()
+        .unwrap()
+        .vitals
+        .death()
+        .expect("victim must die in lethal volume");
+    assert_eq!(death.killer, attacker_b.entity);
+    assert!(
+        room.push_credit_for_environmental_kill(victim, 130)
+            .is_none(),
+        "death must clear push credit for next life"
+    );
+}
+
+#[test]
+fn safe_landing_clears_push_credit_so_later_cliff_jump_is_self_death() {
+    use crate::mover_posture::IN_AIR;
+    let (mut room, attacker_a, _attacker_b, victim) = push_credit_test_room();
+    const SYNTH_LOADOUT: u64 = 0x0b90_0000_0000_8888;
+
+    // Damage + knockback boop from attacker_a.
+    room.record_recent_attacker(attacker_a.entity, victim, 100);
+    room.queue_attributed_impulse(
+        attacker_a.entity,
+        victim,
+        100,
+        [8.0, 5.0, 0.0],
+        Some(SYNTH_LOADOUT),
+        crate::game_hitscan::DamageTags::EMPTY,
+    )
+    .unwrap();
+
+    // Victim is knocked airborne (safe height).
+    room.state_mut(victim).unwrap().unwrap().bot.movement_flags |= IN_AIR;
+    room.settle_environment(105, Duration::from_millis(1680))
+        .unwrap();
+    assert!(
+        room.push_credit_for_environmental_kill(victim, 105)
+            .is_some(),
+        "credit must stay active while airborne"
+    );
+
+    // Victim lands safely on flat ground.
+    room.state_mut(victim).unwrap().unwrap().bot.movement_flags &= !IN_AIR;
+    room.settle_environment(115, Duration::from_millis(1840))
+        .unwrap();
+    assert!(
+        room.push_credit_for_environmental_kill(victim, 115)
+            .is_none(),
+        "safe landing must clear push credit"
+    );
+    assert_eq!(
+        room.recent_attacker_for_environmental_kill(victim, 115),
+        None,
+        "safe landing must also clear the pusher's matching recent-attacker entry"
+    );
+
+    // Later self-inflicted cliff jump must NOT credit the old pusher.
+    room.state_mut(victim).unwrap().unwrap().bot.position = [0.0, -12.0, 0.0];
+    room.settle_environment(130, Duration::from_secs(2))
+        .unwrap();
+    let death = room
+        .state_mut(victim)
+        .unwrap()
+        .unwrap()
+        .vitals
+        .death()
+        .expect("victim must die in lethal volume");
+    assert_eq!(death.killer, 0);
+}
+
+#[test]
+fn self_jump_clears_push_credit_and_followup_preserves_loadout() {
+    use crate::mover_posture::JUMPED;
+    let (mut room, attacker_a, _attacker_b, victim) = push_credit_test_room();
+    const SYNTH_LOADOUT: u64 = 0x0b90_0000_0000_7777;
+
+    // First push carries loadout; follow-up push from same instigator omits it.
+    room.queue_attributed_impulse(
+        attacker_a.entity,
+        victim,
+        100,
+        [4.0, 2.0, 0.0],
+        Some(SYNTH_LOADOUT),
+        crate::game_hitscan::DamageTags::EMPTY,
+    )
+    .unwrap();
+    room.queue_attributed_impulse(
+        attacker_a.entity,
+        victim,
+        102,
+        [5.0, 2.0, 0.0],
+        None,
+        crate::game_hitscan::DamageTags::EMPTY,
+    )
+    .unwrap();
+    let credit = room
+        .push_credit_for_environmental_kill(victim, 102)
+        .expect("follow-up push must stay active");
+    assert_eq!(credit.loadout, Some(SYNTH_LOADOUT));
+
+    // A fresh self-jump clears push credit.
+    room.state_mut(victim).unwrap().unwrap().bot.movement_flags |= JUMPED;
+    room.step_push_credits(104);
+    assert!(
+        room.push_credit_for_environmental_kill(victim, 104)
+            .is_none(),
+        "self-jump must clear push credit"
+    );
+}
+
+#[test]
+fn allied_or_self_impulse_does_not_record_push_credit() {
+    let (mut room, attacker_a, attacker_b, _victim) = push_credit_test_room();
+    room.queue_attributed_impulse(
+        attacker_a.entity,
+        attacker_a.entity,
+        100,
+        [0.0, 4.0, 0.0],
+        Some(1),
+        crate::game_hitscan::DamageTags::EMPTY,
+    )
+    .unwrap();
+    room.queue_attributed_impulse(
+        attacker_a.entity,
+        attacker_b.entity,
+        100,
+        [4.0, 2.0, 0.0],
+        Some(2),
+        crate::game_hitscan::DamageTags::EMPTY,
+    )
+    .unwrap();
+    assert!(
+        room.push_credit_for_environmental_kill(attacker_a.entity, 100)
+            .is_none()
+    );
+    assert!(
+        room.push_credit_for_environmental_kill(attacker_b.entity, 100)
+            .is_none()
+    );
+}

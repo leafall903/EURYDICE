@@ -221,15 +221,39 @@ impl RoomSimulation {
         tick: u32,
         delta: Vec3,
     ) -> Result<(), CombatError> {
+        self.queue_combat_impulse_checked(wire, tick, delta)
+            .map(|_| ())
+    }
+
+    pub(super) fn queue_attributed_impulse(
+        &mut self,
+        attacker_wire: u32,
+        target_wire: u32,
+        tick: u32,
+        delta: Vec3,
+        loadout: Option<u64>,
+        tags: crate::game_hitscan::DamageTags,
+    ) -> Result<(), CombatError> {
+        if self.queue_combat_impulse_checked(target_wire, tick, delta)? {
+            self.record_push_credit(attacker_wire, target_wire, loadout, tags, tick);
+        }
+        Ok(())
+    }
+
+    fn queue_combat_impulse_checked(
+        &mut self,
+        wire: u32,
+        tick: u32,
+        delta: Vec3,
+    ) -> Result<bool, CombatError> {
         let change = VelocityChange::Impulse(delta);
         if !change.valid() {
-            return Ok(());
+            return Ok(false);
         }
-        #[cfg(test)]
         let mut accepted = false;
         if let Some(id) = self.player_handle_for_wire(wire) {
             if self.actor_is_cc_immune(wire, tick) {
-                return Ok(());
+                return Ok(false);
             }
             if let Some(player) = self.player_body_mut(id).filter(|state| state.alive()) {
                 // Input frames can run ahead of the room clock. Apply once at
@@ -238,13 +262,10 @@ impl RoomSimulation {
                 player
                     .mover
                     .queue_velocity_change(frame.saturating_add(1), change);
-                #[cfg(test)]
-                {
-                    accepted = true;
-                }
+                accepted = true;
             }
         } else if self.actor_is_cc_immune(wire, tick) {
-            return Ok(());
+            return Ok(false);
         } else if let Some(state) = self.state_mut(wire)? {
             if !state.bot.dead && state.vitals.death().is_none() {
                 let frame = tick.saturating_add(1);
@@ -256,10 +277,7 @@ impl RoomSimulation {
                 if !applied {
                     state.bot.queue_velocity_changes(vec![(frame, change)]);
                 }
-                #[cfg(test)]
-                {
-                    accepted = true;
-                }
+                accepted = true;
             }
         }
         #[cfg(test)]
@@ -268,7 +286,7 @@ impl RoomSimulation {
                 .combat_impulse_trace
                 .push((wire, tick, delta));
         }
-        Ok(())
+        Ok(accepted)
     }
 
     pub(crate) fn enable_movement_contacts(

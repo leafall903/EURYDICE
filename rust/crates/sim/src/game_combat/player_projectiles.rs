@@ -869,7 +869,14 @@ impl RoomSimulation {
                                 None => true,
                             };
                             if allow {
-                                self.queue_combat_impulse(impact.entity, context.tick, delta)?;
+                                self.queue_attributed_impulse(
+                                    owner.entity,
+                                    impact.entity,
+                                    context.tick,
+                                    delta,
+                                    impact.loadout,
+                                    impact.tags,
+                                )?;
                             }
                         }
                         let is_ally_heal = policy.healing

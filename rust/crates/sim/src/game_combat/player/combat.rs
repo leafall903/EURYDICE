@@ -840,6 +840,7 @@ impl RoomSimulation {
             if let Some(e) = self.actor_entity_for_wire(id.entity) {
                 if let Ok(mut ent) = self.world.get_entity_mut(e) {
                     ent.remove::<super::super::RecentAttackerComponent>();
+                    ent.remove::<super::super::PushCreditComponent>();
                 }
             }
             self.events_mut().player_deaths.push(PlayerDeath {

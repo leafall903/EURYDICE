@@ -302,6 +302,9 @@ impl RoomSimulation {
         victim_wire: u32,
         tick: u32,
     ) -> Option<u32> {
+        if let Some(credit) = self.push_credit_for_environmental_kill(victim_wire, tick) {
+            return Some(credit.source);
+        }
         const ENVIRONMENTAL_CREDIT_TICKS: u32 = 625; // 10 seconds at 62.5 Hz
         let entity = self.actor_entity_for_wire(victim_wire)?;
         let recent = self.world.get::<RecentAttackerComponent>(entity)?;
