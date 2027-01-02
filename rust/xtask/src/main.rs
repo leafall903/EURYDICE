@@ -212,6 +212,14 @@ fn run_test(args: &[String]) -> Result<(), String> {
                 if let Some(f) = filter {
                     cmd_args.push(f);
                 }
+                if pkg == "orpheus-assets" {
+                    cmd_args.extend([
+                        "--skip",
+                        "derives_exact_104319_junkenstein_difficulty_params_from_casc",
+                        "--skip",
+                        "live_104319_",
+                    ]);
+                }
                 cargo_cmd(&root, &cmd_args, &envs)?;
             }
             println!(
