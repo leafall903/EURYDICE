@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 pub mod arcade_cards;
+pub mod archives;
 pub mod cache;
 pub mod client;
 pub mod codecs;
@@ -221,6 +222,11 @@ pub const DERIVATIONS: &[Derivation] = &[
         name: "spawners",
         deps: &[],
         derive: spawners::derive,
+    },
+    Derivation {
+        name: "archives",
+        deps: &["maps"],
+        derive: archives::derive,
     },
     Derivation {
         name: "queues",

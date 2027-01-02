@@ -78,6 +78,7 @@ const DERIVATION_SOURCES: &[(&str, &[&str])] = &[
     ),
     ("navigation", &["src/navigation.rs"]),
     ("spawners", &["src/spawners.rs", "src/maps"]),
+    ("archives", &["src/archives.rs", "src/model.rs", "src/maps"]),
     ("queues", &["src/queues.rs", "src/lobby_templates.rs"]),
     ("junkenstein", &["src/junkenstein.rs"]),
     (

@@ -364,6 +364,103 @@ pub(crate) struct BoneFirstFrame {
     pub scale: Option<[f32; 3]>,
 }
 
+/// Full sampled position track for one bone in a `0x006` `teAnimation`.
+#[derive(Clone, Debug)]
+pub(crate) struct AnimationPositionTrack {
+    pub duration: f64,
+    pub fps: f64,
+    /// Monotonically ordered `(frame_index, [x, y, z])` samples.
+    pub samples: Vec<(i32, [f32; 3])>,
+}
+
+/// Parse a `0x006` `teAnimation` and return the full position keyframe track
+/// for `target_bone_id`, ordered by frame index with non-finite samples skipped.
+pub(crate) fn parse_animation_bone_positions(
+    data: &[u8],
+    target_bone_id: u32,
+) -> Option<AnimationPositionTrack> {
+    if data.len() < 80 {
+        return None;
+    }
+    let bone_count = usize::from(u16::from_le_bytes(data[2..4].try_into().ok()?));
+    if bone_count == 0 {
+        return None;
+    }
+    let duration = f32::from_le_bytes(data[16..20].try_into().ok()?);
+    let fps = f32::from_le_bytes(data[24..28].try_into().ok()?);
+    if !duration.is_finite() || duration < 0.0 || !fps.is_finite() || fps <= 0.0 {
+        return None;
+    }
+    let info_table_size_f = f64::from(fps) * f64::from(duration);
+    if !info_table_size_f.is_finite() || info_table_size_f < 0.0 || info_table_size_f > 1_000_000.0
+    {
+        return None;
+    }
+    let info_table_size = (info_table_size_f as i32) + 1;
+    if info_table_size <= 0 {
+        return None;
+    }
+    let bone_list_offset =
+        usize::try_from(i64::from_le_bytes(data[48..56].try_into().ok()?)).ok()?;
+    let info_table_offset =
+        usize::try_from(i64::from_le_bytes(data[72..80].try_into().ok()?)).ok()?;
+
+    let mut target_index = None;
+    for bi in 0..bone_count {
+        let at = bone_list_offset.checked_add(4 * bi)?;
+        let id = i32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?) as u32;
+        if id == target_bone_id {
+            target_index = Some(bi);
+            break;
+        }
+    }
+    let bi = target_index?;
+
+    let stream_pos = info_table_offset.checked_add(32 * bi)?;
+    let tbl = data.get(stream_pos..stream_pos + 32)?;
+    let pos_count = usize::from(u16::from_le_bytes(tbl[2..4].try_into().ok()?));
+    if pos_count == 0 {
+        return None;
+    }
+    let pos_idx_off = i32::from_le_bytes(tbl[12..16].try_into().ok()?);
+    let pos_data_off = i32::from_le_bytes(tbl[24..28].try_into().ok()?);
+
+    let rel_pos = |base: usize, offset_dwords: i32| -> Option<usize> {
+        let signed = (base as i64).checked_add(i64::from(offset_dwords) * 4)?;
+        usize::try_from(signed).ok()
+    };
+    let idx_base = rel_pos(stream_pos, pos_idx_off)?;
+    let data_base = rel_pos(stream_pos, pos_data_off)?;
+
+    let mut map = BTreeMap::new();
+    for j in 0..pos_count {
+        let raw_idx = if info_table_size <= 255 {
+            i32::from(*data.get(idx_base.checked_add(j)?)?)
+        } else {
+            let at = idx_base.checked_add(2 * j)?;
+            i32::from(i16::from_le_bytes(data.get(at..at + 2)?.try_into().ok()?))
+        };
+        let frame = raw_idx.wrapping_abs() % info_table_size;
+        let at = data_base.checked_add(12 * j)?;
+        let p = data.get(at..at + 12)?;
+        let x = f32::from_le_bytes(p[0..4].try_into().ok()?);
+        let y = f32::from_le_bytes(p[4..8].try_into().ok()?);
+        let z = f32::from_le_bytes(p[8..12].try_into().ok()?);
+        if x.is_finite() && y.is_finite() && z.is_finite() {
+            map.insert(frame, [x, y, z]);
+        }
+    }
+    if map.is_empty() {
+        return None;
+    }
+
+    Some(AnimationPositionTrack {
+        duration: f64::from(duration),
+        fps: f64::from(fps),
+        samples: map.into_iter().collect(),
+    })
+}
+
 /// Parse a `0x006` `teAnimation` and return the earliest-frame `(pos, rot, scale)`
 /// keyed by bone ID (`u32`).
 pub(crate) fn parse_animation_first_frames(data: &[u8]) -> Option<HashMap<u32, BoneFirstFrame>> {
